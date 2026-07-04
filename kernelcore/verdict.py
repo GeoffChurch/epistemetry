@@ -2,9 +2,11 @@
 docs/superpowers/specs/2026-07-04-kernelcore-refactor-design.md, in the consumer repo). TWO
 pieces, per the task brief:
 
-  (a) `ConsensusResult` / `consensus_anomaly` -- relocated VERBATIM from consumer/scorer.py
-      (~121-161): the dataclass and function bodies are copied byte-for-byte, including
-      `frozen=True` and `__post_init__`'s shape validation. Only the imports are rewired:
+  (a) `ConsensusResult` / `consensus_anomaly` -- `ConsensusResult` relocated VERBATIM from the
+      former consumer/scorer.py (~121-161): the dataclass is copied byte-for-byte, including
+      `frozen=True` and `__post_init__`'s shape validation. `consensus_anomaly` was likewise a
+      verbatim relocation, then VECTORIZED in P2.1 (one last-axis `weighted_quantile` reduction,
+      per-language loop removed) -- external contract unchanged. Only the imports are rewired:
       `frame_reliability` and `weighted_quantile` now come from `kernelcore.moments` (Task 1.2,
       itself a verbatim relocation from consumer/relational.py, byte-verified there) instead of
       `consumer.relational` -- resolving `frame_reliability`'s former dual-home. Neither
@@ -15,8 +17,8 @@ pieces, per the task brief:
   (b) `verdict(opinion)` -- BUILD-NEW: the same readout, but over a stored `kernelcore.opinion.
       Opinion` (Task 1.3) instead of a transient `(scores, noise_floors)` pair. `consensus_anomaly`
       builds S/W, reduces them, and DISCARDS them; `Opinion` is that fiber kept instead of discarded
-      (see opinion.py's module docstring), so `verdict` re-runs the identical per-language
-      reduction directly over `opinion.values`/`opinion.weights`. `opinion.weights` is already the
+      (see opinion.py's module docstring), so `verdict` re-runs the identical reduction
+      directly over `opinion.values`/`opinion.weights`. `opinion.weights` is already the
       reliability-weighted `W` (`Opinion.from_fiber` takes the caller's own
       `frame_reliability(noise_floors)` output, not raw noise floors), so `verdict` does not call
       `frame_reliability` a second time. `confidence` is read off the cached `opinion.sum_w`
@@ -46,8 +48,9 @@ from kernelcore.moments import frame_reliability, weighted_quantile
 from kernelcore.opinion import Opinion
 
 # ---------------------------------------------------------------------------------------------
-# (a) Relocated verbatim from consumer/scorer.py (~121-161). Do not hand-edit bodies here --
-# any behavior change belongs upstream, then re-relocated.
+# (a) `ConsensusResult` relocated verbatim from the former consumer/scorer.py (~121-161).
+# `consensus_anomaly` was relocated then vectorized in P2.1 (last-axis reduction) -- the former
+# "upstream" consumer.scorer no longer exists; this is the canonical implementation.
 # ---------------------------------------------------------------------------------------------
 
 

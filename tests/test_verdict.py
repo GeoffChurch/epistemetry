@@ -2,10 +2,11 @@
 docs/superpowers/specs/2026-07-04-kernelcore-refactor-design.md, in the consumer repo). TWO
 pieces under one module, mirroring verdict.py itself:
 
-  (a) `ConsensusResult` / `consensus_anomaly` -- relocated VERBATIM from consumer/scorer.py
-      (~121-161): dataclass + function bodies copied byte-for-byte; only the `frame_reliability` /
-      `weighted_quantile` imports are rewired to `kernelcore.moments` (Task 1.2), which Task 1.2's
-      own tests already proved byte-identical to `consumer.relational`'s originals.
+  (a) `ConsensusResult` / `consensus_anomaly` -- `ConsensusResult` relocated VERBATIM from the
+      former consumer/scorer.py (~121-161): dataclass copied byte-for-byte. `consensus_anomaly`
+      was relocated then VECTORIZED in P2.1 (last-axis reduction, per-language loop removed);
+      external contract unchanged. The `frame_reliability` / `weighted_quantile` imports resolve to
+      `kernelcore.moments` (Task 1.2).
   (b) `verdict(opinion)` -- BUILD-NEW: the Scorer-basis readout over a stored
       `kernelcore.opinion.Opinion` (Task 1.3), computing the SAME moment triple `consensus_anomaly`
       computes from a transient fiber, but from the stored one. `verdict` must reproduce

@@ -1,6 +1,7 @@
 """Shared numeric primitives for the Scorer basis: median/MAD standardization, continuous frame
-reliability, and reliability-weighted quantiles/medians. Relocated VERBATIM from
-consumer/relational.py (consumer repo, lines ~23-70) -- both residual.py and verdict.py will
+reliability, and reliability-weighted quantiles/medians. `robust_z`/`frame_reliability` relocated
+VERBATIM from the former consumer/relational.py (lines ~23-70); `weighted_quantile`/`weighted_median`
+were relocated then vectorized to a last-axis rank-agnostic form in P2.1. Both residual.py and verdict.py
 import from here, resolving frame_reliability's former dual-home (Task 1.2 of
 docs/superpowers/specs/2026-07-04-kernelcore-refactor-design.md, in the consumer repo). Only
 numpy is imported here (tests/test_hygiene.py enforces that repo-wide).
