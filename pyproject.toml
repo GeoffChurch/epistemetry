@@ -1,0 +1,19 @@
+[project]
+name = "kernelcore"
+version = "0.0.1"
+description = "Numpy-only Scorer-basis QC engine (deviation generators + opinion object + verdict readout)."
+requires-python = ">=3.12"
+dependencies = ["numpy"]
+
+[project.optional-dependencies]
+# Placeholder for the future panel subpackage (frame/frames/report + run-artifact loaders, Task 1.11):
+# those pull in torch/transformers/sentence-transformers/fasttext, which the numpy-only core (guarded
+# by tests/test_hygiene.py) must never depend on. Left empty until panel/ lands.
+panel = []
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["kernelcore"]
