@@ -54,7 +54,7 @@ from kernelcore.opinion import Opinion
 # ---------------------------------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)     # eq=False: don't autogenerate the raising __eq__
 class ConsensusResult:
     """The cross-frame consensus verdict as a bilattice element per cell (docs/2026-06-20-scorer-codomain
     §5): `score` is the truth coordinate (the reliability-weighted-median anomaly); `confidence` (per
@@ -73,6 +73,19 @@ class ConsensusResult:
             raise ValueError(f"conflict {self.conflict.shape} != score {(N, C)}")
         if self.confidence.shape != (N,):
             raise ValueError(f"confidence {self.confidence.shape} != ({N},)")
+
+    def __eq__(self, other: object) -> bool:
+        """Content equality, exact (atol=0) -- NOT the dataclass-default field-tuple `==`, which
+        raises on ndarray fields (comparing two unequal-identity ndarrays via `==` yields an
+        array, and tuple equality then tries to `bool()` it, ambiguous for >1 element). Mirrors
+        kernelcore.opinion.Opinion.__eq__."""
+        if not isinstance(other, ConsensusResult):
+            return NotImplemented
+        return (
+            np.array_equal(self.score, other.score)
+            and np.array_equal(self.confidence, other.confidence)
+            and np.array_equal(self.conflict, other.conflict)
+        )
 
 
 def consensus_anomaly(scores: list[np.ndarray], noise_floors: np.ndarray) -> ConsensusResult:

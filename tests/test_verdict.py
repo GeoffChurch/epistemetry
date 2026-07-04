@@ -132,6 +132,38 @@ def test_consensus_result_post_init_validates_shapes(field, bad_value):
         ConsensusResult(**kwargs)
 
 
+# -------------------------------------------------------------------------------------------
+# `==` must be content equality (P2.2 ndarray-dataclass eq footgun): the dataclass-DEFAULT
+# field-tuple `==` raises on ndarray fields (comparing two unequal-identity ndarrays via `==`
+# yields an array, and tuple equality then tries to `bool()` it, ambiguous for >1 element) --
+# mirrors kernelcore.opinion.Opinion's __eq__ (isinstance guard + np.array_equal per field).
+# -------------------------------------------------------------------------------------------
+
+
+def test_consensus_result_eq_equal_content_distinct_instances():
+    def _make():
+        return ConsensusResult(score=np.array([[1.0, 2.0], [3.0, 4.0]]),
+                                confidence=np.array([5.0, 6.0]),
+                                conflict=np.array([[0.1, 0.2], [0.3, 0.4]]))
+    a, b = _make(), _make()
+    assert a is not b
+    assert a == b
+
+
+def test_consensus_result_eq_detects_differences():
+    a = ConsensusResult(score=np.array([[1.0, 2.0]]), confidence=np.array([5.0]),
+                        conflict=np.array([[0.1, 0.2]]))
+    b = ConsensusResult(score=np.array([[9.0, 9.0]]), confidence=np.array([5.0]),
+                        conflict=np.array([[0.1, 0.2]]))
+    assert a != b
+
+
+def test_consensus_result_eq_against_non_consensus_result_is_false_not_raise():
+    a = ConsensusResult(score=np.array([[1.0, 2.0]]), confidence=np.array([5.0]),
+                        conflict=np.array([[0.1, 0.2]]))
+    assert (a == "not a result") is False
+
+
 def test_consensus_anomaly_vectorized_matches_perlang_loop_atol0():
     """The vectorized (last-axis) reduction inside `consensus_anomaly` must match an independent
     per-language reference loop built directly from `kernelcore.moments` primitives, atol=0 --

@@ -328,6 +328,37 @@ def test_embedder_scorer_rejects_non_2d():
         EmbedderScorer("L", np.ones(8))
 
 
+# -------------------------------------------------------------------------------------------
+# `==` must be content equality (P2.2 ndarray-dataclass eq footgun): the dataclass-DEFAULT
+# field-tuple `==` raises on the ndarray `emb` field. Mirrors kernelcore.opinion.Opinion.__eq__
+# (isinstance guard + np.array_equal per ndarray field, plain `==` per scalar field). Compatible
+# with EmbedderScorer's `slots=True` -- a custom __eq__ is just another class-body method.
+# -------------------------------------------------------------------------------------------
+
+
+def test_embedder_scorer_eq_equal_content_distinct_instances():
+    def _make():
+        return EmbedderScorer("L0", _frame(4, 3, seed=7), provenance="golden")
+    a, b = _make(), _make()
+    assert a is not b
+    assert a == b
+
+
+def test_embedder_scorer_eq_detects_differences():
+    a = EmbedderScorer("L0", _frame(4, 3, seed=7))
+    diff_emb = EmbedderScorer("L0", _frame(4, 3, seed=8))
+    diff_frame = EmbedderScorer("L1", _frame(4, 3, seed=7))
+    diff_provenance = EmbedderScorer("L0", _frame(4, 3, seed=7), provenance="forward:x")
+    assert a != diff_emb
+    assert a != diff_frame
+    assert a != diff_provenance
+
+
+def test_embedder_scorer_eq_against_non_embedder_scorer_is_false_not_raise():
+    a = EmbedderScorer("L0", _frame(4, 3, seed=7))
+    assert (a == "not a scorer") is False
+
+
 def test_stack_matrices_shape_and_values():
     scorers = [EmbedderScorer(str(i), _frame(5, 4, seed=i)) for i in range(3)]
     stacked = stack_matrices(scorers)
@@ -357,6 +388,42 @@ def test_anomaly_result_post_init_validates_shapes(field, bad_value):
     kwargs[field] = bad_value
     with pytest.raises(ValueError):
         AnomalyResult(**kwargs)
+
+
+# -------------------------------------------------------------------------------------------
+# `==` must be content equality (P2.2 ndarray-dataclass eq footgun): the dataclass-DEFAULT
+# field-tuple `==` raises on AnomalyResult's ndarray fields. Mirrors
+# kernelcore.opinion.Opinion.__eq__ (isinstance guard + np.array_equal per field).
+# -------------------------------------------------------------------------------------------
+
+_AR_KWARGS = dict(
+    score=np.array([[1.0, 2.0], [3.0, 4.0]]),
+    discrepancy=np.array([[0.1, 0.2], [0.3, 0.4]]),
+    noise_floor=np.array([0.5, 0.6]),
+    reliability=np.array([0.7, 0.8]),
+    consensus=np.array([[1.0, 0.0], [0.0, 1.0]]),
+)
+
+
+def test_anomaly_result_eq_equal_content_distinct_instances():
+    def _make():
+        return AnomalyResult(**{k: v.copy() for k, v in _AR_KWARGS.items()})
+    a, b = _make(), _make()
+    assert a is not b
+    assert a == b
+
+
+def test_anomaly_result_eq_detects_differences():
+    a = AnomalyResult(**{k: v.copy() for k, v in _AR_KWARGS.items()})
+    perturbed = {k: v.copy() for k, v in _AR_KWARGS.items()}
+    perturbed["reliability"] = perturbed["reliability"] + 1.0  # differs ONLY here
+    b = AnomalyResult(**perturbed)
+    assert a != b
+
+
+def test_anomaly_result_eq_against_non_anomaly_result_is_false_not_raise():
+    a = AnomalyResult(**{k: v.copy() for k, v in _AR_KWARGS.items()})
+    assert (a == "not a result") is False
 
 
 def test_fit_psd_lowrank_is_psd_and_matches_full_rank_reconstruction():

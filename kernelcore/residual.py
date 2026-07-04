@@ -67,7 +67,7 @@ def two_way_spike(disc: np.ndarray) -> np.ndarray:
 # ---------------------------------------------------------------------------------------------
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, eq=False, slots=True)   # eq=False: don't autogenerate the raising __eq__
 class EmbedderScorer:
     """An embedder applied to one frame's sentences → the symmetric cosine kernel (the binary scorer
     the relational engine operates on). `emb` rows MUST be L2-normalized — matrix() is a cosine kernel
@@ -86,8 +86,22 @@ class EmbedderScorer:
     def matrix(self) -> np.ndarray:
         return self.emb @ self.emb.T
 
+    def __eq__(self, other: object) -> bool:
+        """Content equality, exact (atol=0) -- NOT the dataclass-default field-tuple `==`, which
+        raises on the ndarray `emb` field (comparing two unequal-identity ndarrays via `==` yields
+        an array, and tuple equality then tries to `bool()` it, ambiguous for >1 element). Mirrors
+        kernelcore.opinion.Opinion.__eq__; compatible with `slots=True` (a custom __eq__ is just
+        another class-body method, not an instance attribute)."""
+        if not isinstance(other, EmbedderScorer):
+            return NotImplemented
+        return (
+            self.frame == other.frame
+            and np.array_equal(self.emb, other.emb)
+            and self.provenance == other.provenance
+        )
 
-@dataclass(frozen=True)
+
+@dataclass(frozen=True, eq=False)     # eq=False: don't autogenerate the raising __eq__
 class AnomalyResult:
     """Output of the relational engine. A struct, not a positional tuple — adding a field never shifts
     an existing one (the 5-tuple it replaced was routinely unpacked with `_` at positions 2 and 4)."""
@@ -106,6 +120,21 @@ class AnomalyResult:
                              f"{self.noise_floor.shape}/{self.reliability.shape}")
         if self.consensus.shape != (C, C):
             raise ValueError(f"consensus {self.consensus.shape} != ({C}, {C})")
+
+    def __eq__(self, other: object) -> bool:
+        """Content equality, exact (atol=0) -- NOT the dataclass-default field-tuple `==`, which
+        raises on ndarray fields (comparing two unequal-identity ndarrays via `==` yields an
+        array, and tuple equality then tries to `bool()` it, ambiguous for >1 element). Mirrors
+        kernelcore.opinion.Opinion.__eq__."""
+        if not isinstance(other, AnomalyResult):
+            return NotImplemented
+        return (
+            np.array_equal(self.score, other.score)
+            and np.array_equal(self.discrepancy, other.discrepancy)
+            and np.array_equal(self.noise_floor, other.noise_floor)
+            and np.array_equal(self.reliability, other.reliability)
+            and np.array_equal(self.consensus, other.consensus)
+        )
 
 
 def stack_matrices(scorers: list[EmbedderScorer]) -> np.ndarray:
