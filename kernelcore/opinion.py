@@ -1,0 +1,188 @@
+"""The mergeable Opinion object -- the Scorer basis's stored primitive (design doc
+docs/superpowers/specs/2026-07-04-kernelcore-refactor-design.md §2 `opinion.py`, theory
+neural-free-mt.md §12.3, both in the consumer repo). BUILD-NEW, not a relocation: today
+`consumer.scorer.consensus_anomaly` (consumer/scorer.py:142-161) builds the per-cell
+facet-fiber transiently --
+
+    S = np.stack(scores)                            # (F, N, C) per-frame anomaly
+    W = frame_reliability(np.asarray(noise_floors))  # (F, N)    per-frame-per-language reliability
+
+-- reduces it per language via weighted_quantile (median for `score`, IQR width for `conflict`)
+and `W.sum(0)` for `confidence`, then DISCARDS S/W. `Opinion` is that fiber turned into a stored,
+mergeable object: it keeps S (`values`) and W (`weights`) EXACTLY, so a verdict-time reduction
+(Task 1.8's `verdict.py`) reproduces consensus_anomaly bit-for-bit -- lossy sketches are a
+documented, NOT-built, future swap-point (YAGNI today) -- plus the moment sufficient statistics
+(`n`, `sum_w` == Σw, `sum_wx` == Σw·x, `sum_wx2` == Σw·x²) that make confidence/mean cheap and give
+`merge` an O(1) stat-combination step alongside the unavoidable O(F) fiber concatenation.
+
+Per §12.3: in moment coordinates (Σw, Σw·x, Σw·x²) is an exact commutative monoid -- the
+sufficient statistic of a Normal-Inverse-Gamma opinion (subjective-logic style, fused by
+addition). The ROBUST verdict functionals (weighted median / IQR) are NOT exactly mergeable in
+fixed dimension (median-of-merged != f(medians)), so the exact fiber is kept ALONGSIDE the
+moments: laws live in this object, robustness lives in the verdict-time readout (out of scope
+here -- Task 1.8).
+
+Only numpy is imported here (tests/test_hygiene.py enforces that repo-wide; `kernelcore.moments`
+would also be permitted -- same package -- but opinion.py doesn't need it: `from_fiber` takes
+ALREADY-reliability-weighted `weights`, not raw noise floors, and the exact-quantile verdict
+readout is Task 1.8's job, not this module's).
+"""
+from __future__ import annotations
+
+import dataclasses
+from dataclasses import dataclass
+
+import numpy as np
+
+
+@dataclass(frozen=True, eq=False)
+class Opinion:
+    """The per-cell facet-fiber, lossless + mergeable. `values` (F,N,C) and `weights` (F,N) are
+    consensus_anomaly's S/W kept instead of discarded: feeding `values[:, lang, :]` /
+    `weights[:, lang]` through kernelcore.moments.weighted_quantile at q in {0.5, 0.75, 0.25}
+    reproduces `score[lang]` / `conflict[lang]` exactly, and `sum_w` IS `confidence`
+    (`W.sum(0)` in the source) directly, no reduction needed.
+
+    `n` / `sum_w` / `sum_wx` / `sum_wx2` are stored fields, not derived properties, so `merge`
+    combines them by O(1) addition rather than an O(F) recompute over the (already O(F) to
+    concatenate) fiber. They are redundant with `values`/`weights` TODAY -- nothing here ever
+    summarizes away a frame -- but that redundancy is deliberate: it is the swap-point the design
+    doc flags for a future lossy/sketch representation that keeps the moments but drops the exact
+    fiber (documented, not built -- YAGNI).
+
+    Fields:
+        values:   (F, N, C) per-frame anomaly stack (== consensus_anomaly's `S`).
+        weights:  (F, N)    per-frame-per-language reliability (== consensus_anomaly's `W`,
+                  ALREADY passed through frame_reliability -- see `from_fiber`).
+        n:        frames folded into this opinion (== values.shape[0]); an unweighted raw count,
+                  distinct from `sum_w`'s reliability-weighted total.
+        sum_w:    (N,)    Σ weights over frames == `confidence` in ConsensusResult.
+        sum_wx:   (N, C)  Σ weights·values over frames (sufficient stat for the weighted mean).
+        sum_wx2:  (N, C)  Σ weights·values² over frames (sufficient stat for the weighted variance).
+    """
+
+    values: np.ndarray
+    weights: np.ndarray
+    n: int
+    sum_w: np.ndarray
+    sum_wx: np.ndarray
+    sum_wx2: np.ndarray
+
+    def __post_init__(self) -> None:
+        if self.values.ndim != 3:
+            raise ValueError(f"values must be 3-D (F,N,C), got shape {self.values.shape}")
+        F, N, C = self.values.shape
+        if self.weights.shape != (F, N):
+            raise ValueError(f"weights shape {self.weights.shape} != values.shape[:2] {(F, N)}")
+        if self.n != F:
+            raise ValueError(f"n={self.n} != values.shape[0]={F}")
+        if self.sum_w.shape != (N,):
+            raise ValueError(f"sum_w shape {self.sum_w.shape} != (N,)={(N,)}")
+        if self.sum_wx.shape != (N, C):
+            raise ValueError(f"sum_wx shape {self.sum_wx.shape} != (N,C)={(N, C)}")
+        if self.sum_wx2.shape != (N, C):
+            raise ValueError(f"sum_wx2 shape {self.sum_wx2.shape} != (N,C)={(N, C)}")
+
+    def __eq__(self, other: object) -> bool:
+        """Content equality, exact (atol=0) -- NOT the dataclass-default field-tuple `==`, which
+        raises on ndarray fields (comparing two unequal-identity ndarrays via `==` yields an
+        array, and tuple equality then tries to `bool()` it, ambiguous for >1 element)."""
+        if not isinstance(other, Opinion):
+            return NotImplemented
+        return (
+            self.n == other.n
+            and np.array_equal(self.values, other.values)
+            and np.array_equal(self.weights, other.weights)
+            and np.array_equal(self.sum_w, other.sum_w)
+            and np.array_equal(self.sum_wx, other.sum_wx)
+            and np.array_equal(self.sum_wx2, other.sum_wx2)
+        )
+
+    @staticmethod
+    def from_fiber(scores, weights) -> "Opinion":
+        """Build an Opinion from exactly what `consensus_anomaly` stacks-and-discards: `scores`
+        is its per-frame (N,C) anomaly list (`np.stack`-ed here into `values`, `S` in the
+        source); `weights` is its ALREADY-reliability-weighted (F,N) array (`W` in the source,
+        i.e. the caller's own `frame_reliability(noise_floors)`) -- this function does not call
+        frame_reliability itself, mirroring consensus_anomaly's own line order (`S =
+        np.stack(scores)` then `W = frame_reliability(noise_floors)`, computed by the caller)."""
+        values = np.stack(scores)
+        w = np.asarray(weights)
+        if values.ndim != 3:
+            raise ValueError(f"scores must stack to 3-D (F,N,C), got shape {values.shape}")
+        if w.shape != values.shape[:2]:
+            raise ValueError(f"weights shape {w.shape} != values.shape[:2] {values.shape[:2]}")
+        sum_w = w.sum(axis=0)
+        sum_wx = np.einsum("fn,fnc->nc", w, values)
+        sum_wx2 = np.einsum("fn,fnc->nc", w, values**2)
+        return Opinion(
+            values=values,
+            weights=w,
+            n=int(values.shape[0]),
+            sum_w=sum_w,
+            sum_wx=sum_wx,
+            sum_wx2=sum_wx2,
+        )
+
+    def to_dict(self) -> dict:
+        """Lossless wire-boundary serialization (owner convention: a dataclass in memory,
+        `dataclasses.asdict()` at the boundary -- never a bespoke hand-rolled dict)."""
+        return dataclasses.asdict(self)
+
+    @staticmethod
+    def from_dict(d: dict) -> "Opinion":
+        """Inverse of `to_dict`: `Opinion.from_dict(o.to_dict())` reproduces `o` exactly.
+        `np.asarray` is a no-op when `to_dict`'s values are already ndarrays (the normal
+        in-process path) and defends against a dict that came back through a serialization
+        layer (json/npz) that turned arrays into nested lists."""
+        return Opinion(
+            values=np.asarray(d["values"]),
+            weights=np.asarray(d["weights"]),
+            n=int(d["n"]),
+            sum_w=np.asarray(d["sum_w"]),
+            sum_wx=np.asarray(d["sum_wx"]),
+            sum_wx2=np.asarray(d["sum_wx2"]),
+        )
+
+
+def merge(a: Opinion, b: Opinion) -> Opinion:
+    """The monoid op (§12.3): concatenate the exact fibers along the frame axis + add the
+    sufficient stats. Short-circuits on either side being the empty/identity opinion (`n == 0`,
+    returning the OTHER operand directly) rather than concatenating: `EMPTY`'s `values`/`weights`
+    carry degenerate (0,0)-language/concept dims by construction (see `EMPTY` below), which would
+    fail a same-trailing-shape `np.concatenate` against a real `(F,N,C)` opinion of any other
+    shape -- the identity element of this monoid family is naturally parametrized by (N,C), and
+    short-circuiting is what lets ONE `EMPTY` constant serve every shape without the caller
+    having to construct a shape-matched zero-frame dummy.
+
+    For two non-empty opinions, concatenation preserves order (A-frames then B-frames) regardless
+    of how a chain of merges is associated, so `values`/`weights` end up bit-identical under any
+    grouping (pure data movement, no arithmetic). `n`/`sum_w`/`sum_wx`/`sum_wx2` are plain sums
+    (addition) -- exactly associative for the exactly-representable (dyadic) fixture values this
+    module's own tests use; real QC floats would be associative only up to float64's ~1e-16
+    relative rounding, inconsequential for a confidence/mean readout, but noted here as the one
+    place this monoid is not bit-for-bit associative in full generality (concatenation, the other
+    half of the merge, IS exactly associative for any values, not just nice ones)."""
+    if a.n == 0:
+        return b
+    if b.n == 0:
+        return a
+    return Opinion(
+        values=np.concatenate([a.values, b.values], axis=0),
+        weights=np.concatenate([a.weights, b.weights], axis=0),
+        n=a.n + b.n,
+        sum_w=a.sum_w + b.sum_w,
+        sum_wx=a.sum_wx + b.sum_wx,
+        sum_wx2=a.sum_wx2 + b.sum_wx2,
+    )
+
+
+EMPTY = Opinion(
+    values=np.zeros((0, 0, 0)),
+    weights=np.zeros((0, 0)),
+    n=0,
+    sum_w=np.zeros(0),
+    sum_wx=np.zeros((0, 0)),
+    sum_wx2=np.zeros((0, 0)),
+)
+Opinion.EMPTY = EMPTY  # also reachable as Opinion.EMPTY, mirroring Opinion.from_fiber/from_dict
