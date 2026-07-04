@@ -85,8 +85,8 @@ def _reduce_like_consensus_anomaly(opinion: Opinion):
         w = opinion.weights[:, lang]
         if w.sum() > 1e-9:
             sl = opinion.values[:, lang, :]
-            score[lang] = weighted_quantile(sl, w, 0.5)
-            conflict[lang] = weighted_quantile(sl, w, 0.75) - weighted_quantile(sl, w, 0.25)
+            score[lang] = weighted_quantile(sl.T, w, 0.5)
+            conflict[lang] = weighted_quantile(sl.T, w, 0.75) - weighted_quantile(sl.T, w, 0.25)
     confidence = opinion.sum_w
     return score, confidence, conflict
 

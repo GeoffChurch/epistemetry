@@ -57,7 +57,7 @@ import dataclasses
 import numpy as np
 import pytest
 
-from kernelcore.moments import frame_reliability
+from kernelcore.moments import frame_reliability, weighted_quantile
 from kernelcore.opinion import Opinion
 from kernelcore.verdict import ConsensusResult, consensus_anomaly, verdict
 
@@ -129,6 +129,32 @@ def test_consensus_result_post_init_validates_shapes(field, bad_value):
     kwargs[field] = bad_value
     with pytest.raises(ValueError):
         ConsensusResult(**kwargs)
+
+
+def test_consensus_anomaly_vectorized_matches_perlang_loop_atol0():
+    """The vectorized (last-axis) reduction inside `consensus_anomaly` must match an independent
+    per-language reference loop built directly from `kernelcore.moments` primitives, atol=0 --
+    including a degenerate all-zero-weight language (lang 3, noise_floor=1.0 -> reliability 0),
+    whose `score`/`conflict` row must stay NaN and whose `confidence` must be ~0."""
+    rng = np.random.default_rng(1)
+    F, N, C = 5, 6, 4
+    scores = [rng.standard_normal((N, C)) for _ in range(F)]
+    nf = rng.uniform(0.0, 0.9, (F, N))
+    nf[:, 3] = 1.0  # lang 3 -> reliability 0 -> NaN row
+    res = consensus_anomaly(scores, nf)
+    S = np.stack(scores)
+    W = frame_reliability(nf)
+    out = np.full((N, C), np.nan)
+    conf = np.full((N, C), np.nan)
+    for lang in range(N):
+        w = W[:, lang]
+        if w.sum() > 1e-9:
+            sl = S[:, lang, :]
+            out[lang] = weighted_quantile(sl.T, w, 0.5)  # new-convention reference
+            conf[lang] = weighted_quantile(sl.T, w, 0.75) - weighted_quantile(sl.T, w, 0.25)
+    np.testing.assert_array_equal(res.score, out)
+    np.testing.assert_array_equal(res.conflict, conf)
+    assert np.isnan(res.score[3]).all() and res.confidence[3] <= 1e-9
 
 
 # -------------------------------------------------------------------------------------------

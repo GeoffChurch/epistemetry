@@ -1,6 +1,6 @@
 [project]
 name = "kernelcore"
-version = "0.0.1"
+version = "0.0.2"
 description = "Numpy-only Scorer-basis QC engine (deviation generators + opinion object + verdict readout)."
 requires-python = ">=3.12"
 dependencies = ["numpy"]

@@ -119,7 +119,7 @@ def test_frame_reliability(noise_floor, expected):
 def test_weighted_quantile_equal_weights_brackets_split():
     """4 rows, single column, a clean 2/2 split at equal weight: the lower quartile sits on the low
     camp, the upper quartile on the high camp, and q=0.5 (the median) takes the lower tie-break."""
-    vals = np.array([[1.0], [1.0], [9.0], [9.0]])
+    vals = np.array([[1.0], [1.0], [9.0], [9.0]]).T
     w = np.array([1.0, 1.0, 1.0, 1.0])
     # captured: consumer.relational.weighted_quantile(vals, w, {0.25, 0.5, 0.75})
     np.testing.assert_array_equal(weighted_quantile(vals, w, 0.25), np.array([1.0]))
@@ -128,7 +128,7 @@ def test_weighted_quantile_equal_weights_brackets_split():
 
 
 def test_weighted_median_matches_quantile_point5():
-    vals = np.array([[1.0], [1.0], [9.0], [9.0]])
+    vals = np.array([[1.0], [1.0], [9.0], [9.0]]).T
     w = np.array([1.0, 1.0, 1.0, 1.0])
     # captured: consumer.relational.weighted_median(vals, w)
     np.testing.assert_array_equal(weighted_median(vals, w), np.array([1.0]))
@@ -137,7 +137,7 @@ def test_weighted_median_matches_quantile_point5():
 def test_weighted_median_resists_downweighted_outlier():
     """3 frames agree on 1.0, one outlier at 9.0 carries 1/10 the weight -> the median stays at the
     majority value (a weighted MEAN would leak the outlier; this must not)."""
-    vals = np.array([[1.0], [1.0], [1.0], [9.0]])
+    vals = np.array([[1.0], [1.0], [1.0], [9.0]]).T
     w = np.array([1.0, 1.0, 1.0, 0.1])
     # captured: consumer.relational.weighted_median(vals, w)
     np.testing.assert_array_equal(weighted_median(vals, w), np.array([1.0]))
@@ -146,7 +146,7 @@ def test_weighted_median_resists_downweighted_outlier():
 def test_weighted_median_moves_with_highweight_majority():
     """Flip of the above: when the 9.0s carry the weight, the median moves to 9.0 -- confirms this
     is the true weighted majority value, not a min-of-many veto."""
-    vals = np.array([[1.0], [9.0], [9.0]])
+    vals = np.array([[1.0], [9.0], [9.0]]).T
     w = np.array([0.1, 1.0, 1.0])
     # captured: consumer.relational.weighted_median(vals, w)
     np.testing.assert_array_equal(weighted_median(vals, w), np.array([9.0]))
@@ -164,9 +164,24 @@ def test_weighted_median_and_quantile_multicolumn_divergent_order():
             [3.0, 20.0],
             [4.0, 10.0],
         ]
-    )
+    ).T
     w = np.array([1.0, 2.0, 3.0, 4.0])
     # captured: consumer.relational.weighted_median / weighted_quantile(vals, w, {0.3, 0.7})
     np.testing.assert_array_equal(weighted_median(vals, w), np.array([3.0, 20.0]))
     np.testing.assert_array_equal(weighted_quantile(vals, w, 0.3), np.array([2.0, 10.0]))
     np.testing.assert_array_equal(weighted_quantile(vals, w, 0.7), np.array([4.0, 20.0]))
+
+
+def test_weighted_quantile_rank_agnostic_batches_leading_axes():
+    """values:(...,F) is rank-agnostic: any number of leading batch axes must pass through
+    untouched, each reduced independently over the trailing frames axis -- not just the single
+    leading batch axis the other fixtures above exercise."""
+    rng = np.random.default_rng(0)
+    v = rng.standard_normal((4, 3, 7))  # (..., F=7)
+    w = rng.uniform(0.1, 1.0, (4, 3, 7))
+    got = weighted_quantile(v, w, 0.5)  # (4, 3)
+    exp = np.empty((4, 3))
+    for i in range(4):
+        for j in range(3):
+            exp[i, j] = weighted_quantile(v[i, j], w[i, j], 0.5)
+    np.testing.assert_array_equal(got, exp)

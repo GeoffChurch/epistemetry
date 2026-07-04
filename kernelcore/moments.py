@@ -31,25 +31,29 @@ def frame_reliability(noise_floor: np.ndarray) -> np.ndarray:
 
 
 def weighted_quantile(values: np.ndarray, weights: np.ndarray, q: float) -> np.ndarray:
-    """Per-column LOWER weighted q-quantile over axis 0 (inf{x: F(x) ≥ q}). values:(F,C) weights:(F,) → (C,).
-    The generalization weighted_median (q=0.5) delegates to. The ⊤/conflict statistic is the
-    reliability-weighted inter-quartile WIDTH (q=0.75 − q=0.25): wide ONLY when reliable frames split
-    into disagreeing camps. A lone outlier sits OUTSIDE the quartiles (→ width≈0; it is an ANOMALY, read
-    off `score`, not a conflict), and down-weighted dissent never enters them (→ width≈0; that is ⊥/low
-    coverage, read off Σ weights) — so the width isolates ⊤ from both. A weighted MAD would instead read
-    ≈0 on a clean 50/50 split (median and deviation-median both land on one camp), missing ⊤ exactly
-    where it matters. Same lower tie-break as the median (conservative for high=anomalous)."""
-    order = np.argsort(values, axis=0)
-    vs = np.take_along_axis(values, order, axis=0)
-    ws = weights[order]
-    cw = np.cumsum(ws, axis=0)
-    idx = np.clip((cw < q * weights.sum()).sum(0), 0, values.shape[0] - 1)
-    return vs[idx, np.arange(values.shape[1])]
+    """Lower weighted q-quantile over the LAST axis (inf{x: F(x) ≥ q}). values:(...,F);
+    weights broadcastable to values; returns values.shape[:-1]. Rank-agnostic: any leading
+    batch axes pass through untouched. The generalization weighted_median (q=0.5) delegates to.
+    The ⊤/conflict statistic is the reliability-weighted inter-quartile WIDTH (q=0.75 − q=0.25):
+    wide ONLY when reliable frames split into disagreeing camps. A lone outlier sits OUTSIDE the
+    quartiles (→ width≈0; it is an ANOMALY, read off `score`, not a conflict), and down-weighted
+    dissent never enters them (→ width≈0; that is ⊥/low coverage, read off Σ weights) — so the
+    width isolates ⊤ from both. A weighted MAD would instead read ≈0 on a clean 50/50 split (median
+    and deviation-median both land on one camp), missing ⊤ exactly where it matters. Same lower
+    tie-break as the median (conservative for high=anomalous)."""
+    w = np.broadcast_to(weights, values.shape)
+    order = np.argsort(values, axis=-1)
+    vs = np.take_along_axis(values, order, axis=-1)
+    ws = np.take_along_axis(w, order, axis=-1)
+    cw = np.cumsum(ws, axis=-1)
+    total = ws.sum(axis=-1, keepdims=True)
+    idx = np.clip((cw < q * total).sum(axis=-1, keepdims=True), 0, values.shape[-1] - 1)
+    return np.take_along_axis(vs, idx, axis=-1)[..., 0]
 
 
 def weighted_median(values: np.ndarray, weights: np.ndarray) -> np.ndarray:
-    """Per-column LOWER weighted median = weighted_quantile(values, weights, 0.5) (inf{x: F(x) ≥ 0.5}).
-    The robust (agreement-requiring) reliability-weighted aggregator: down-weights unreliable frames
+    """Lower weighted median over the last axis = weighted_quantile(values, weights, 0.5). The
+    robust (agreement-requiring) reliability-weighted aggregator: down-weights unreliable frames
     continuously while resisting a single high outlier (an embedder artifact), which a weighted MEAN
     would not (mean leaks artifacts, AUC 0.89 vs 0.52). It returns a DATA value (the CDF-crossing value),
     the genuine weighted generalization of the median — NOT the unweighted even-n 'average the two middle'

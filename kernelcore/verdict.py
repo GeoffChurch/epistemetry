@@ -80,18 +80,14 @@ def consensus_anomaly(scores: list[np.ndarray], noise_floors: np.ndarray) -> Con
     (conflict (N,C) = the ⊤ axis — reliable frames disagreeing, distinct from low coverage). Weighted
     median/quantiles keep the agreement-requiring robustness while weighting unreliable frames toward
     zero — no threshold, graceful in sparse coverage."""
-    S = np.stack(scores)                                          # (F, N, C)
-    W = frame_reliability(np.asarray(noise_floors))               # (F, N)
-    N = S.shape[1]
-    out = np.full((N, S.shape[2]), np.nan)
-    conflict = np.full((N, S.shape[2]), np.nan)
-    for lang in range(N):
-        w = W[:, lang]
-        if w.sum() > 1e-9:
-            sl = S[:, lang, :]
-            out[lang] = weighted_quantile(sl, w, 0.5)
-            conflict[lang] = weighted_quantile(sl, w, 0.75) - weighted_quantile(sl, w, 0.25)
-    return ConsensusResult(out, W.sum(0), conflict)
+    S = np.stack(scores)                                    # (F, N, C)
+    W = frame_reliability(np.asarray(noise_floors))         # (F, N)
+    Sf = np.moveaxis(S, 0, -1)                              # (N, C, F)
+    Wf = np.moveaxis(W, 0, -1)[:, None, :]                  # (N, 1, F) broadcasts to (N,C,F)
+    score = weighted_quantile(Sf, Wf, 0.5)                  # (N, C)
+    conflict = weighted_quantile(Sf, Wf, 0.75) - weighted_quantile(Sf, Wf, 0.25)
+    keep = (W.sum(0) > 1e-9)[:, None]                       # (N, 1) degenerate-lang mask
+    return ConsensusResult(np.where(keep, score, np.nan), W.sum(0), np.where(keep, conflict, np.nan))
 
 
 # ---------------------------------------------------------------------------------------------
@@ -121,14 +117,14 @@ def verdict(opinion: Opinion) -> ConsensusResult:
     verdict; the median/quantile family filters it, which is the entire reason this readout is
     robust rather than a plain weighted average of the moments already cached in `opinion.sum_wx`.)
     """
-    _, N, _ = opinion.values.shape
-    score = np.full(opinion.sum_wx.shape, np.nan)
-    conflict = np.full(opinion.sum_wx.shape, np.nan)
-    for lang in range(N):
-        w = opinion.weights[:, lang]
-        if w.sum() > 1e-9:
-            sl = opinion.values[:, lang, :]
-            # ADVERSARIAL-FLOOR CHOICE -- do not "fix" to a weighted mean; see the docstring above.
-            score[lang] = weighted_quantile(sl, w, 0.5)
-            conflict[lang] = weighted_quantile(sl, w, 0.75) - weighted_quantile(sl, w, 0.25)
-    return ConsensusResult(score=score, confidence=opinion.sum_w, conflict=conflict)
+    Sf = np.moveaxis(opinion.values, 0, -1)                 # (N, C, F)
+    Wf = np.moveaxis(opinion.weights, 0, -1)[:, None, :]    # (N, 1, F) broadcasts to (N,C,F)
+    # ADVERSARIAL-FLOOR CHOICE -- do not "fix" to a weighted mean; see the docstring above.
+    score = weighted_quantile(Sf, Wf, 0.5)
+    conflict = weighted_quantile(Sf, Wf, 0.75) - weighted_quantile(Sf, Wf, 0.25)
+    keep = (opinion.sum_w > 1e-9)[:, None]                  # (N, 1) degenerate-lang mask
+    return ConsensusResult(
+        score=np.where(keep, score, np.nan),
+        confidence=opinion.sum_w,
+        conflict=np.where(keep, conflict, np.nan),
+    )
