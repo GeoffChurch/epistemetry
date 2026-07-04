@@ -17,8 +17,16 @@ under the repo root with an `__init__.py`, so no project-root/import-name namesp
 - **Core** (this package): numpy only. `tests/test_hygiene.py` enforces that nothing under
   `kernelcore/` imports torch, transformers, sentence-transformers, fasttext, or the the consumer run
   machinery / embedders / translators / index.
-- **panel** (`pip install -e .[panel]`, Task 1.11): the run-artifact / FLORES loaders (frame/frames/
-  report) that pull heavy deps — deliberately kept out of the core.
+
+## Adapter boundary
+
+kernelcore is **data-agnostic**: it operates on numpy arrays a caller supplies, and knows nothing
+about any repo's data layout. The FLORES / embedding-discovery / run-artifact **loaders** are
+consumer-specific — `consumer`'s live in `consumer/` (`frame.py`/`frames.py`/`report.py`, some
+importing the run machinery like `consumer.workers`), and `consumer` brings its own. They are
+deliberately NOT part of kernelcore; each consumer feeds its own data into the shared core. (A future
+*generic* embedding-loader could warrant a `kernelcore[panel]` extra, but that's a refactor, not part
+of the bit-identical Phase-1 extraction.)
 
 ## Certifier
 

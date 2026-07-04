@@ -5,11 +5,9 @@ description = "Numpy-only Scorer-basis QC engine (deviation generators + opinion
 requires-python = ">=3.12"
 dependencies = ["numpy"]
 
-[project.optional-dependencies]
-# Placeholder for the future panel subpackage (frame/frames/report + run-artifact loaders, Task 1.11):
-# those pull in torch/transformers/sentence-transformers/fasttext, which the numpy-only core (guarded
-# by tests/test_hygiene.py) must never depend on. Left empty until panel/ lands.
-panel = []
+# No optional-dependency groups: this package is the data-AGNOSTIC numpy core. Data adapters
+# (FLORES/run-artifact loaders) are consumer-specific (they encode the consumer's or consumer's own
+# data layout) and live in each consumer repo, not here — see README "Adapter boundary".
 
 [build-system]
 requires = ["setuptools>=68"]
