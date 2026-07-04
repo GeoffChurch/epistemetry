@@ -99,15 +99,19 @@ class Opinion:
         )
 
     @staticmethod
-    def from_fiber(scores, weights) -> "Opinion":
+    def from_fiber(scores: list[np.ndarray], weights: np.ndarray) -> Opinion:
         """Build an Opinion from exactly what `consensus_anomaly` stacks-and-discards: `scores`
         is its per-frame (N,C) anomaly list (`np.stack`-ed here into `values`, `S` in the
         source); `weights` is its ALREADY-reliability-weighted (F,N) array (`W` in the source,
         i.e. the caller's own `frame_reliability(noise_floors)`) -- this function does not call
         frame_reliability itself, mirroring consensus_anomaly's own line order (`S =
-        np.stack(scores)` then `W = frame_reliability(noise_floors)`, computed by the caller)."""
+        np.stack(scores)` then `W = frame_reliability(noise_floors)`, computed by the caller).
+        `weights` is copied (`np.array`, not `np.asarray`): `np.stack` already copies `scores` into
+        a fresh `values` array, but a bare `np.asarray(weights)` would alias an ndarray the caller
+        already holds, so this Opinion (a frozen value object) could change out from under it if
+        the caller later mutates its own array in place."""
         values = np.stack(scores)
-        w = np.asarray(weights)
+        w = np.array(weights)
         if values.ndim != 3:
             raise ValueError(f"scores must stack to 3-D (F,N,C), got shape {values.shape}")
         if w.shape != values.shape[:2]:
@@ -130,18 +134,21 @@ class Opinion:
         return dataclasses.asdict(self)
 
     @staticmethod
-    def from_dict(d: dict) -> "Opinion":
+    def from_dict(d: dict) -> Opinion:
         """Inverse of `to_dict`: `Opinion.from_dict(o.to_dict())` reproduces `o` exactly.
-        `np.asarray` is a no-op when `to_dict`'s values are already ndarrays (the normal
-        in-process path) and defends against a dict that came back through a serialization
-        layer (json/npz) that turned arrays into nested lists."""
+        `np.array` (not `np.asarray`) converts AND copies unconditionally: it still turns nested
+        lists into ndarrays for a dict that came back through a serialization layer (json/npz),
+        but it also protects against `d` holding ndarrays the caller still has a live reference to
+        (not every `d` here is fresh from `to_dict` -- a hand-built dict is a valid input too) --
+        `np.asarray` would alias those instead of copying, letting this frozen Opinion change out
+        from under the caller."""
         return Opinion(
-            values=np.asarray(d["values"]),
-            weights=np.asarray(d["weights"]),
+            values=np.array(d["values"]),
+            weights=np.array(d["weights"]),
             n=int(d["n"]),
-            sum_w=np.asarray(d["sum_w"]),
-            sum_wx=np.asarray(d["sum_wx"]),
-            sum_wx2=np.asarray(d["sum_wx2"]),
+            sum_w=np.array(d["sum_w"]),
+            sum_wx=np.array(d["sum_wx"]),
+            sum_wx2=np.array(d["sum_wx2"]),
         )
 
 
@@ -162,7 +169,13 @@ def merge(a: Opinion, b: Opinion) -> Opinion:
     module's own tests use; real QC floats would be associative only up to float64's ~1e-16
     relative rounding, inconsequential for a confidence/mean readout, but noted here as the one
     place this monoid is not bit-for-bit associative in full generality (concatenation, the other
-    half of the merge, IS exactly associative for any values, not just nice ones)."""
+    half of the merge, IS exactly associative for any values, not just nice ones).
+
+    `merge` assumes `a` and `b` are INDEPENDENT evidence (disjoint frames). It is the free-monoid
+    union, NOT idempotent: `merge(a, a)` is well-defined but doubles the counts (`n`, `sum_w`,
+    `sum_wx`, `sum_wx2`) -- it is not a no-op. Correlated or duplicate frames (e.g. an accidental
+    retry re-submitting the same evidence) double-count; independence-correction belongs at the
+    readout layer (a redundancy-adjusted re-weighting), not here."""
     if a.n == 0:
         return b
     if b.n == 0:

@@ -192,6 +192,22 @@ def test_merge_identity():
     assert merge(EMPTY, EMPTY) == EMPTY
 
 
+def test_merge_is_not_idempotent():
+    """merge is the free monoid's union (concatenate fibers + add sufficient stats), NOT an
+    idempotent set-union: merging an Opinion with itself is well-defined but DOUBLES the counts
+    rather than being a no-op -- see merge's docstring, which documents this as the
+    independent-evidence assumption. This is a regression guard, not a fix: the behavior is
+    already correct today; this pins it so a future change (e.g. de-duplicating identical
+    fibers) can't silently make merge idempotent."""
+    a, _, _ = _abc()
+    aa = merge(a, a)
+    assert aa.n == 2 * a.n
+    np.testing.assert_array_equal(aa.sum_w, 2 * a.sum_w)
+    np.testing.assert_array_equal(aa.sum_wx, 2 * a.sum_wx)
+    np.testing.assert_array_equal(aa.sum_wx2, 2 * a.sum_wx2)
+    np.testing.assert_array_equal(aa.values, np.concatenate([a.values, a.values]))
+
+
 def test_merge_incompatible_shapes_raises():
     """Merging opinions over different language/concept grids must fail loud, not silently
     corrupt -- np.concatenate's own shape check is the enforcement; no bespoke check needed."""
@@ -241,6 +257,66 @@ def test_to_dict_returns_plain_dict_with_expected_keys():
     assert set(d.keys()) == {"values", "weights", "n", "sum_w", "sum_wx", "sum_wx2"}
     np.testing.assert_array_equal(d["values"], o.values)
     assert d["values"] is not o.values  # asdict() copies -- no shared-buffer aliasing hazard
+
+
+# -------------------------------------------------------------------------------------------
+# 4. Immutability -- construction boundaries must not alias the caller's arrays. `frozen=True`
+#    only blocks attribute REBINDING, not in-place mutation of an aliased ndarray's contents, so
+#    a caller mutating an array it handed to `from_fiber` / `from_dict` in place could otherwise
+#    silently corrupt an already-constructed "frozen" Opinion.
+# -------------------------------------------------------------------------------------------
+
+
+def test_from_fiber_copies_weights_defensively():
+    weights = _A_WEIGHTS.copy()  # a private copy: about to mutate it in place
+    opinion = Opinion.from_fiber(_A_SCORES, weights)
+    before = opinion.weights.copy()
+    weights[0, 0] = 999.0
+    np.testing.assert_array_equal(opinion.weights, before)
+
+
+def test_from_dict_copies_arrays_defensively():
+    a, _, _ = _abc()
+    d = a.to_dict()
+    restored = Opinion.from_dict(d)
+    before = restored.values.copy()
+    d["values"][0, 0, 0] = 999.0
+    np.testing.assert_array_equal(restored.values, before)
+
+
+# -------------------------------------------------------------------------------------------
+# 5. Direct-construction validation -- __post_init__'s shape checks are unreachable via
+#    `from_fiber` (which only ever builds internally-consistent shapes from `scores`/`weights`);
+#    exercise them directly against the raw constructor, which IS reachable from a hand-built
+#    dict through `from_dict`, or any other future caller that bypasses `from_fiber`.
+# -------------------------------------------------------------------------------------------
+
+_VALID_SHAPE_KWARGS = dict(
+    values=np.zeros((2, 2, 2)),
+    weights=np.zeros((2, 2)),
+    n=2,
+    sum_w=np.zeros(2),
+    sum_wx=np.zeros((2, 2)),
+    sum_wx2=np.zeros((2, 2)),
+)
+
+
+@pytest.mark.parametrize(
+    "field,bad_value",
+    [
+        ("values", np.zeros((2, 2))),  # wrong ndim: must be 3-D (F,N,C)
+        ("weights", np.zeros((3, 2))),  # shape must be (F,N)
+        ("n", 3),  # must equal values.shape[0]
+        ("sum_w", np.zeros(3)),  # shape must be (N,)
+        ("sum_wx", np.zeros((3, 2))),  # shape must be (N,C)
+        ("sum_wx2", np.zeros((2, 3))),  # shape must be (N,C)
+    ],
+)
+def test_post_init_validates_shapes(field, bad_value):
+    kwargs = dict(_VALID_SHAPE_KWARGS)
+    kwargs[field] = bad_value
+    with pytest.raises(ValueError):
+        Opinion(**kwargs)
 
 
 # -------------------------------------------------------------------------------------------
