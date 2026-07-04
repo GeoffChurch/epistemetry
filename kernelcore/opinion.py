@@ -1,14 +1,13 @@
 """The mergeable Opinion object -- the Scorer basis's stored primitive (design doc
 docs/superpowers/specs/2026-07-04-kernelcore-refactor-design.md §2 `opinion.py`, theory
-neural-free-mt.md §12.3, both in the consumer repo). BUILD-NEW, not a relocation: today
-`consumer.scorer.consensus_anomaly` (consumer/scorer.py:142-161) builds the per-cell
+neural-free-mt.md §12.3, both in the consumer repo). BUILD-NEW, not a relocation: `kernelcore.verdict.consensus_anomaly` builds the per-cell
 facet-fiber transiently --
 
     S = np.stack(scores)                            # (F, N, C) per-frame anomaly
     W = frame_reliability(np.asarray(noise_floors))  # (F, N)    per-frame-per-language reliability
 
--- reduces it per language via weighted_quantile (median for `score`, IQR width for `conflict`)
-and `W.sum(0)` for `confidence`, then DISCARDS S/W. `Opinion` is that fiber turned into a stored,
+-- reduces it over frames via a single last-axis `weighted_quantile` (median for `score`, IQR
+width for `conflict`) and `W.sum(0)` for `confidence`, then DISCARDS S/W. `Opinion` is that fiber turned into a stored,
 mergeable object: it keeps S (`values`) and W (`weights`) EXACTLY, so a verdict-time reduction
 (Task 1.8's `verdict.py`) reproduces consensus_anomaly bit-for-bit -- lossy sketches are a
 documented, NOT-built, future swap-point (YAGNI today) -- plus the moment sufficient statistics
@@ -38,9 +37,9 @@ import numpy as np
 @dataclass(frozen=True, eq=False)
 class Opinion:
     """The per-cell facet-fiber, lossless + mergeable. `values` (F,N,C) and `weights` (F,N) are
-    consensus_anomaly's S/W kept instead of discarded: feeding `values[:, lang, :]` /
-    `weights[:, lang]` through kernelcore.moments.weighted_quantile at q in {0.5, 0.75, 0.25}
-    reproduces `score[lang]` / `conflict[lang]` exactly, and `sum_w` IS `confidence`
+    consensus_anomaly's S/W kept instead of discarded: reducing the frame axis of `values` /
+    `weights` through kernelcore.moments.weighted_quantile (last-axis) at q in {0.5, 0.75, 0.25}
+    reproduces `score` / `conflict` exactly, and `sum_w` IS `confidence`
     (`W.sum(0)` in the source) directly, no reduction needed.
 
     `n` / `sum_w` / `sum_wx` / `sum_wx2` are stored fields, not derived properties, so `merge`
