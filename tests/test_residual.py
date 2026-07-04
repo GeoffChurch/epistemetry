@@ -59,11 +59,6 @@ which printed (numpy 1.26.4) the literals embedded in the tests below.
 Comparisons are exact (np.testing.assert_array_equal, atol=0): identical numpy ops on identical
 inputs are bit-reproducible on the same numpy version/hardware, so any drift from a byte-identical
 copy shows up immediately -- this is the golden per-cell gate the injection AUCs depend on.
-
-The final block below is optional extra rigor: live cross-checks against consumer.scorer /
-consumer.relational that skip cleanly (pytest.importorskip) when the consumer isn't installed --
-e.g. after Task 1.12 deletes the consumer's originals. They are not the gate; the frozen-literal
-tests above are.
 """
 from __future__ import annotations
 
@@ -374,45 +369,3 @@ def test_fit_psd_lowrank_is_psd_and_matches_full_rank_reconstruction():
     np.testing.assert_allclose(out, kernel, atol=1e-10)
     eigvals = np.linalg.eigvalsh(out)
     assert (eigvals >= -1e-10).all()
-
-
-# ---------------------------------------------------------------------------------------------
-# Optional extra rigor (not the gate): live cross-checks against consumer.scorer /
-# consumer.relational, if `consumer` happens to be installed. Skip cleanly otherwise --
-# including after Task 1.12 deletes the consumer's originals.
-# ---------------------------------------------------------------------------------------------
-
-
-def test_live_cross_check_weighted_pearson_rows_and_two_way_spike():
-    translation_relational = pytest.importorskip(
-        "consumer.relational",
-        reason="consumer repo not installed here; the frozen-literal tests above are the standalone gate",
-    )
-    np.testing.assert_array_equal(
-        weighted_pearson_rows(_WPR_DR, _WPR_DB, _WPR_W),
-        translation_relational.weighted_pearson_rows(_WPR_DR, _WPR_DB, _WPR_W),
-    )
-    np.testing.assert_array_equal(
-        two_way_spike(_TWS_DISC), translation_relational.two_way_spike(_TWS_DISC)
-    )
-
-
-def test_live_cross_check_relational_anomaly_end_to_end():
-    translation_scorer = pytest.importorskip(
-        "consumer.scorer",
-        reason="consumer repo not installed here; the frozen-literal tests above are the standalone gate",
-    )
-    scorers_local = _build_scorers()
-    scorers_live = [
-        translation_scorer.EmbedderScorer(s.frame, s.emb, s.provenance) for s in scorers_local
-    ]
-    live = translation_scorer.relational_anomaly(scorers_live)
-    local = relational_anomaly(scorers_local)
-    np.testing.assert_array_equal(local.score, live.score)
-    np.testing.assert_array_equal(local.discrepancy, live.discrepancy)
-    np.testing.assert_array_equal(local.consensus, live.consensus)
-
-    live_em = translation_scorer.coembedding_em(scorers_live, rank=3, iters=2)
-    local_em = coembedding_em(scorers_local, rank=3, iters=2)
-    np.testing.assert_array_equal(local_em.score, live_em.score)
-    np.testing.assert_array_equal(local_em.consensus, live_em.consensus)

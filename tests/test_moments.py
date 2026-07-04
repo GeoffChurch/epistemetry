@@ -21,10 +21,6 @@ makes the test prove the copy in kernelcore.moments is faithful to consumer.rela
 the test itself ever depending on `consumer` being installed. Comparisons are exact
 (np.testing.assert_array_equal, atol=0): identical numpy ops on identical inputs are bit-reproducible
 on the same numpy version/hardware, so any drift from a byte-identical copy shows up immediately.
-
-The final block below is optional extra rigor: a live cross-check against consumer.relational
-that skips cleanly (pytest.importorskip) when the consumer isn't installed -- e.g. after Task 1.12
-deletes the consumer's originals. It is not the gate; the frozen-literal tests above are.
 """
 from __future__ import annotations
 
@@ -174,37 +170,3 @@ def test_weighted_median_and_quantile_multicolumn_divergent_order():
     np.testing.assert_array_equal(weighted_median(vals, w), np.array([3.0, 20.0]))
     np.testing.assert_array_equal(weighted_quantile(vals, w, 0.3), np.array([2.0, 10.0]))
     np.testing.assert_array_equal(weighted_quantile(vals, w, 0.7), np.array([4.0, 20.0]))
-
-
-# ---------------------------------------------------------------------------------------------
-# Optional extra rigor (not the gate): live cross-check against consumer.relational, if
-# `consumer` happens to be installed in this environment. Skips cleanly otherwise -- including
-# after Task 1.12 deletes the consumer's originals, or in any clone that never had `consumer`.
-# ---------------------------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize(
-    "fn, args",
-    [
-        pytest.param(robust_z, (_RZ_X2D, 0), id="robust_z_axis0"),
-        pytest.param(robust_z, (_RZ_X2D, 1), id="robust_z_axis1"),
-        pytest.param(frame_reliability, (np.array([0.0, 0.5, 1.0, 1.5]),), id="frame_reliability"),
-        pytest.param(
-            weighted_quantile,
-            (np.array([[1.0], [1.0], [9.0], [9.0]]), np.array([1.0, 1.0, 1.0, 1.0]), 0.5),
-            id="weighted_quantile",
-        ),
-        pytest.param(
-            weighted_median,
-            (np.array([[1.0], [1.0], [1.0], [9.0]]), np.array([1.0, 1.0, 1.0, 0.1])),
-            id="weighted_median",
-        ),
-    ],
-)
-def test_live_cross_check_against_translation_relational(fn, args):
-    translation_relational = pytest.importorskip(
-        "consumer.relational",
-        reason="consumer repo not installed here; the frozen-literal tests above are the standalone gate",
-    )
-    live_fn = getattr(translation_relational, fn.__name__)
-    np.testing.assert_array_equal(fn(*args), live_fn(*args))

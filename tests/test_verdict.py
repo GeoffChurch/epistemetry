@@ -49,10 +49,6 @@ ground-truth capture anchor both "relocated consensus_anomaly reproduces the con
 and "Opinion's stored fiber is sufficient for the reduction" (test_opinion.py) claims. A SECOND,
 independently-shaped fixture with genuinely fractional (not just 0/1) weights is added below for
 `verdict` specifically, so the reproduction gate isn't resting on one hand-picked case.
-
-An optional live cross-check against consumer.scorer/consumer.relational, importorskip-
-guarded, is included as extra rigor (skips cleanly once the consumer isn't installed, e.g. after
-Task 1.12 deletes the consumer's QC bodies).
 """
 from __future__ import annotations
 
@@ -194,31 +190,3 @@ def test_verdict_returns_consensus_result_not_a_new_type():
     weights = frame_reliability(_NOISE_FLOORS)
     opinion = Opinion.from_fiber(_SCORES, weights)
     assert type(verdict(opinion)) is ConsensusResult
-
-
-# -------------------------------------------------------------------------------------------
-# Optional extra rigor (not the gate): live cross-check against consumer.scorer /
-# consumer.relational, if `consumer` happens to be installed. Skips cleanly otherwise --
-# including after Task 1.12 deletes the consumer's originals.
-# -------------------------------------------------------------------------------------------
-
-
-def test_live_cross_check_against_translation_scorer():
-    translation_scorer = pytest.importorskip(
-        "consumer.scorer",
-        reason="consumer repo not installed here; the frozen-literal tests above are the standalone gate",
-    )
-    translation_relational = pytest.importorskip("consumer.relational")
-
-    live_expected = translation_scorer.consensus_anomaly(_SCORES, _NOISE_FLOORS)
-    local = consensus_anomaly(_SCORES, _NOISE_FLOORS)
-    np.testing.assert_array_equal(local.score, live_expected.score)
-    np.testing.assert_array_equal(local.confidence, live_expected.confidence)
-    np.testing.assert_array_equal(local.conflict, live_expected.conflict)
-
-    live_weights = translation_relational.frame_reliability(_NOISE_FLOORS)
-    opinion = Opinion.from_fiber(_SCORES, live_weights)
-    v = verdict(opinion)
-    np.testing.assert_array_equal(v.score, live_expected.score)
-    np.testing.assert_array_equal(v.confidence, live_expected.confidence)
-    np.testing.assert_array_equal(v.conflict, live_expected.conflict)

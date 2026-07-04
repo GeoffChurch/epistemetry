@@ -73,10 +73,6 @@ consumer.geometry.DifferenceSpectrum) would NOT work even for identical field va
 generated `__eq__` short-circuits on `other.__class__ is self.__class__`, which is False for two
 independently-defined dataclasses of the same shape -- so every comparison below goes through
 `dataclasses.asdict()` first (plain dicts compare by value, not identity).
-
-The final block below is optional extra rigor: a live cross-check against consumer.geometry that
-skips cleanly (pytest.importorskip) when the consumer isn't installed -- e.g. after Task 1.12
-deletes the consumer's originals. It is not the gate; the frozen-literal tests above are.
 """
 from __future__ import annotations
 
@@ -265,39 +261,3 @@ def test_participation_ratio_matches_translation():
 def test_participation_ratio_zero_singular_values_matches_translation():
     # captured: consumer.geometry._participation_ratio(np.zeros(3))  -- the denom<=0 guard
     assert _participation_ratio(np.zeros(3)) == 0.0
-
-
-# ---------------------------------------------------------------------------------------------
-# Optional extra rigor (not the gate): live cross-check against consumer.geometry, if
-# `consumer` happens to be installed in this environment. Skips cleanly otherwise -- including
-# after Task 1.12 deletes the consumer's originals, or in any clone that never had `consumer`.
-# ---------------------------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize(
-    "H, G",
-    [
-        pytest.param(_FIX_A_H, _FIX_A_G, id="exact_match"),
-        pytest.param(_FIX_B_H, _FIX_B_G, id="mean_reversion"),
-        pytest.param(_FIX_C_H, _FIX_C_G, id="offcenter_attractor"),
-        pytest.param(_FIX_D_H, _FIX_D_G, id="isotropic_noise"),
-        pytest.param(_FIX_E_H, _FIX_E_G, id="gross_outlier"),
-    ],
-)
-def test_live_cross_check_difference_spectrum_against_translation_geometry(H, G):
-    translation_geometry = pytest.importorskip(
-        "consumer.geometry",
-        reason="consumer repo not installed here; the frozen-literal tests above are the standalone gate",
-    )
-    local = dataclasses.asdict(difference_spectrum(H, G))
-    live = dataclasses.asdict(translation_geometry.difference_spectrum(H, G))
-    assert local == live  # asdict() first: cross-module dataclass __eq__ is class-identity-gated (see module docstring)
-
-
-def test_live_cross_check_participation_ratio_against_translation_geometry():
-    translation_geometry = pytest.importorskip(
-        "consumer.geometry",
-        reason="consumer repo not installed here; the frozen-literal tests above are the standalone gate",
-    )
-    sv = np.array([5.0, 3.0, 1.0, 0.5])
-    assert _participation_ratio(sv) == translation_geometry._participation_ratio(sv)

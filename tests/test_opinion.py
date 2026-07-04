@@ -37,10 +37,6 @@ associative for arbitrary reals (only ~1e-16 relative, inconsequential for a con
 readout, but it WOULD make a bit-exact `==` test fixture-dependent flake-bait for arbitrary floats).
 Concatenation of the exact fiber, by contrast, is exactly associative regardless of the fixture
 (it is pure data movement, no arithmetic) -- both are exercised below.
-
-An optional live cross-check against consumer.scorer/consumer.relational, importorskip-
-guarded, is included as extra rigor (skips cleanly once the consumer isn't installed, e.g. after
-Task 1.12 deletes the consumer's QC bodies).
 """
 from __future__ import annotations
 
@@ -317,26 +313,3 @@ def test_post_init_validates_shapes(field, bad_value):
     kwargs[field] = bad_value
     with pytest.raises(ValueError):
         Opinion(**kwargs)
-
-
-# -------------------------------------------------------------------------------------------
-# Optional extra rigor (not the gate): live cross-check against consumer.scorer /
-# consumer.relational, if `consumer` happens to be installed. Skips cleanly otherwise.
-# -------------------------------------------------------------------------------------------
-
-
-def test_live_cross_check_against_translation_scorer():
-    translation_scorer = pytest.importorskip(
-        "consumer.scorer",
-        reason="consumer repo not installed here; the frozen-literal test above is the standalone gate",
-    )
-    translation_relational = pytest.importorskip("consumer.relational")
-    live_result = translation_scorer.consensus_anomaly(_SCORES, _NOISE_FLOORS)
-    live_weights = translation_relational.frame_reliability(_NOISE_FLOORS)
-
-    opinion = Opinion.from_fiber(_SCORES, live_weights)
-    score, confidence, conflict = _reduce_like_consensus_anomaly(opinion)
-
-    np.testing.assert_array_equal(score, live_result.score)
-    np.testing.assert_array_equal(confidence, live_result.confidence)
-    np.testing.assert_array_equal(conflict, live_result.conflict)

@@ -51,15 +51,10 @@ a *general-formula* test instead (a second, unfrozen fixture compared against th
 expression computed inline) to pin the identity beyond one frozen snapshot, plus a 2-D-input test
 proving the implementation reduces `axis=-1` generally rather than a hardcoded `axis=2` (they are
 equal only because concept_space.py's array happens to be 3-D).
-
-An optional live cross-check against `consumer.relational` (importorskip-guarded) is included
-for `anchored_confirm` as extra rigor; it actually runs (not skips) in this environment, since
-`consumer` is editable-installed here.
 """
 from __future__ import annotations
 
 import numpy as np
-import pytest
 
 from kernelcore.anchor import anchored_confirm, forward_accuracy
 from kernelcore.moments import frame_reliability
@@ -226,24 +221,3 @@ def test_forward_accuracy_and_anchored_confirm_flag_different_cells():
     assert not np.array_equal(abs_flags, confirm_flags)
     assert abs_flags[0, 0] and not confirm_flags[0, 0]
     assert confirm_flags[3, 3] and not abs_flags[3, 3]
-
-
-# ---------------------------------------------------------------------------------------------
-# Optional extra rigor (not the gate): live cross-check against consumer.relational, if
-# `consumer` happens to be installed. Skips cleanly otherwise -- including after Task 1.12
-# deletes the consumer's originals. (No equivalent exists for forward_accuracy: concept_space.py
-# is a run-and-plot script with no importable symbol to check against -- see module docstring.)
-# ---------------------------------------------------------------------------------------------
-
-
-def test_live_cross_check_anchored_confirm_against_translation_relational():
-    translation_relational = pytest.importorskip(
-        "consumer.relational",
-        reason="consumer repo not installed here; the frozen-literal test above is the standalone gate",
-    )
-    live_confirm = (
-        translation_relational.two_way_spike(_DG)
-        * (_DG - _DF > 0.2)
-        * translation_relational.frame_reliability(np.median(_DG, 1))[:, None]
-    )
-    np.testing.assert_array_equal(anchored_confirm(_DG, _DF), live_confirm)

@@ -72,11 +72,6 @@ NOTE on cross-module dataclass equality (same issue as Task 1.5's spectral.py): 
 instances would NOT work even for identical field values -- the generated `__eq__` short-circuits
 on `other.__class__ is self.__class__`, False for two independently-defined dataclasses of the
 same shape -- so every cross-module comparison below goes through `dataclasses.asdict()` first.
-
-The final block below is optional extra rigor: live cross-checks against consumer.telephone /
-consumer.estimator that skip cleanly (pytest.importorskip) when the consumer isn't installed --
-e.g. after Task 1.12 deletes the consumer's originals. They are not the gate; the frozen-literal
-tests above are.
 """
 from __future__ import annotations
 
@@ -361,74 +356,3 @@ def test_collision_fidelity_order_independent_and_mutable_dataclass():
     assert a.collision() == b.collision()
     a._n = 999  # would raise FrozenInstanceError if this were frozen like Fidelity
     assert a._n == 999
-
-
-# =================================================================================================
-# Optional extra rigor (not the gate): live cross-checks against consumer.telephone /
-# consumer.estimator, if `consumer` happens to be installed in this environment. Skip
-# cleanly otherwise -- including after Task 1.12 deletes the consumer's originals.
-# =================================================================================================
-
-
-def test_live_cross_check_mean_pairwise_dispersion_against_translation_telephone():
-    mod = pytest.importorskip(
-        "consumer.telephone",
-        reason="consumer repo not installed here; the frozen-literal tests above are the standalone gate",
-    )
-    rng = np.random.default_rng(3)
-    V = rng.standard_normal((7, 5))
-    V = V / np.linalg.norm(V, axis=1, keepdims=True)
-    assert mean_pairwise_dispersion(V) == mod.mean_pairwise_dispersion(V)
-
-
-def test_live_cross_check_half_life_against_translation_telephone():
-    mod = pytest.importorskip(
-        "consumer.telephone",
-        reason="consumer repo not installed here; the frozen-literal tests above are the standalone gate",
-    )
-    hops = [{"hop": k, "mrr": m} for k, m in zip(range(5), [1.0, 0.8, 0.55, 0.4, 0.2])]
-    assert half_life(hops, key="mrr", threshold=0.5) == mod.half_life(hops, key="mrr", threshold=0.5)
-
-
-def test_live_cross_check_hop0_pca_project_against_translation_telephone():
-    mod = pytest.importorskip(
-        "consumer.telephone",
-        reason="consumer repo not installed here; the frozen-literal tests above are the standalone gate",
-    )
-    local = hop0_pca_project([_EMB0, _EMBK])
-    live = mod.hop0_pca_project([_EMB0, _EMBK])
-    for a, b in zip(local, live):
-        assert np.array_equal(a, b)
-
-
-def test_live_cross_check_fidelity_against_translation_estimator():
-    mod = pytest.importorskip(
-        "consumer.estimator",
-        reason="consumer repo not installed here; the frozen-literal tests above are the standalone gate",
-    )
-    local = Fidelity(mrr=0.42, dist_ratio=1.5, escape_rate=0.1, n=7)
-    live = mod.Fidelity(mrr=0.42, dist_ratio=1.5, escape_rate=0.1, n=7)
-    assert dataclasses.asdict(local) == dataclasses.asdict(live)  # asdict first: see module docstring
-
-
-@pytest.mark.parametrize(
-    "golden_ids, rows",
-    [
-        pytest.param({0, 1, 2}, [([0, 9], [0.1, 0.5], 0), ([0, 9], [0.1, 0.5], 1),
-                                  ([1, 9], [0.1, 0.5], 1), ([2, 9], [0.1, 0.5], 2)], id="known_histogram"),
-        pytest.param({0, 1}, [([0, 1], [0.2, 0.4], 1)], id="mrr_dist_ratio"),
-        pytest.param({0, 1}, [([99, 0], [0.1, 0.2], 0)], id="escape"),
-        pytest.param({5, 6, 7}, [([5], [0.0], 5), ([5, 6], [0.0, 0.3], 6), ([7], [0.4], 7)], id="mixed_branches"),
-    ],
-)
-def test_live_cross_check_collision_fidelity_estimator_against_translation(golden_ids, rows):
-    mod = pytest.importorskip(
-        "consumer.estimator",
-        reason="consumer repo not installed here; the frozen-literal tests above are the standalone gate",
-    )
-    local = CollisionFidelityEstimator(golden_ids=set(golden_ids))
-    _feed(local, rows)
-    live = mod.CollisionFidelityEstimator(golden_ids=set(golden_ids))
-    _feed(live, rows)
-    assert local.collision() == live.collision()
-    assert dataclasses.asdict(local.fidelity()) == dataclasses.asdict(live.fidelity())

@@ -18,6 +18,11 @@ under the repo root with an `__init__.py`, so no project-root/import-name namesp
   `kernelcore/` imports torch, transformers, sentence-transformers, fasttext, or the the consumer run
   machinery / embedders / translators / index.
 
+## Testing
+
+Run `pytest` from the repo root -- this suite is the package's correctness gate and must be green
+before any change merges.
+
 ## Adapter boundary
 
 kernelcore is **data-agnostic**: it operates on numpy arrays a caller supplies, and knows nothing

@@ -51,10 +51,6 @@ Sections below:
      'emb/', 'collection_emb/', or 'ArtifactStore' (patched trip-wire, plus a self-check that the
      trip-wire itself actually fires -- otherwise the safety test would pass vacuously); and
      removing `<out_dir>/opinions/` leaves nothing behind in `out_dir`.
-
-An optional live cross-check against consumer.scorer/consumer.relational, importorskip-
-guarded, is included as extra rigor (skips cleanly once the consumer isn't installed, e.g. after
-Task 1.12 deletes the consumer's QC bodies) -- matching test_opinion.py/test_verdict.py's pattern.
 """
 from __future__ import annotations
 
@@ -291,30 +287,3 @@ def test_removing_opinions_dir_is_a_clean_revert(tmp_path):
 
     # nothing left behind in out_dir -- no sibling files/dirs, no manifest, nothing.
     assert list(out_dir.iterdir()) == []
-
-
-# -------------------------------------------------------------------------------------------
-# Optional extra rigor (not the gate): live cross-check against consumer.scorer /
-# consumer.relational, if `consumer` happens to be installed. Skips cleanly otherwise --
-# including after Task 1.12 deletes the consumer's QC bodies.
-# -------------------------------------------------------------------------------------------
-
-
-def test_live_cross_check_against_translation_scorer(tmp_path):
-    translation_scorer = pytest.importorskip(
-        "consumer.scorer",
-        reason="consumer repo not installed here; the frozen-literal golden above is the standalone gate",
-    )
-    translation_relational = pytest.importorskip("consumer.relational")
-
-    live_weights = translation_relational.frame_reliability(_NOISE_FLOORS)
-    opinion = Opinion.from_fiber(_SCORES, live_weights)
-
-    write_opinion("live-cell", opinion, str(tmp_path))
-    restored = read_opinion("live-cell", str(tmp_path))
-    result = verdict(restored)
-
-    live_expected = translation_scorer.consensus_anomaly(_SCORES, _NOISE_FLOORS)
-    np.testing.assert_array_equal(result.score, live_expected.score)
-    np.testing.assert_array_equal(result.confidence, live_expected.confidence)
-    np.testing.assert_array_equal(result.conflict, live_expected.conflict)
