@@ -1,0 +1,168 @@
+"""GENERATOR 1 -- the residual field `disc = row_discrepancy(M, K*)` and its functionals (docs
+/superpowers/specs/2026-07-04-kernelcore-refactor-design.md §2, in the consumer repo). Relocated
+VERBATIM from two consumer repo sources (Task 1.4):
+
+  - consumer/scorer.py (~20-118): EmbedderScorer, AnomalyResult, stack_matrices,
+    row_discrepancy, fit_psd_lowrank, relational_anomaly, coembedding_em, anomaly_from_stack.
+    `fit_psd_lowrank` (~78-84) is coembedding_em's M-step helper -- it is not separately named in
+    the task brief's function list, but coembedding_em calls it directly (`consensus =
+    fit_psd_lowrank(Wk, rank)`), so it is pulled in alongside it: leaving it out would make the
+    explicitly-requested coembedding_em non-functional above iters=0. It depends on nothing but
+    numpy.
+    NOT relocated: `ConsensusResult` / `consensus_anomaly` (scorer.py ~121-161) -- traced per the
+    task brief's dependency-graph check: neither ConsensusResult nor consensus_anomaly is
+    referenced by EmbedderScorer, AnomalyResult, stack_matrices, row_discrepancy, fit_psd_lowrank,
+    relational_anomaly, coembedding_em, or anomaly_from_stack (verified by reading every line of
+    scorer.py ~20-118). consensus_anomaly is a separate, standalone cross-FRAME reducer with its
+    own callers elsewhere (scripts/scorer_em_multi.py) -- it belongs to verdict.py (Task 1.8), not
+    here. No reorder risk: residual.py does not depend on not-yet-extracted verdict code.
+  - consumer/relational.py (~11-20, ~73-80): weighted_pearson_rows, two_way_spike -- now LOCAL
+    to this module (intra-module helpers; no longer imported from a shared relational module).
+
+`frame_reliability` and `robust_z` (used by relational_anomaly/coembedding_em and two_way_spike
+respectively) now come from kernelcore.moments (Task 1.2), resolving frame_reliability's former
+dual-home. `weighted_quantile` is NOT imported here: reading every relocated function confirms
+none of them call it (only consensus_anomaly does, which stays in verdict.py). Only numpy +
+kernelcore.moments + stdlib dataclasses are imported here (tests/test_hygiene.py enforces
+numpy-only repo-wide).
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+
+from kernelcore.moments import frame_reliability, robust_z
+
+
+# ---------------------------------------------------------------------------------------------
+# Relocated verbatim from consumer/relational.py (~11-20, ~73-80) -- now local to residual.py.
+# ---------------------------------------------------------------------------------------------
+
+
+def weighted_pearson_rows(Dr: np.ndarray, db: np.ndarray, w: np.ndarray) -> np.ndarray:
+    """Per-frame weighted Pearson corr of each row Dr[l,:] against the consensus profile db,
+    weighted by w (consensus similarity -> emphasise the near-cluster). Dr:(N,M) db,w:(M,)."""
+    ws = w.sum()
+    mx = (Dr * w).sum(1, keepdims=True) / ws
+    my = (db * w).sum() / ws
+    cov = (w * (Dr - mx) * (db - my)).sum(1) / ws
+    vx = (w * (Dr - mx) ** 2).sum(1) / ws
+    vy = (w * (db - my) ** 2).sum() / ws
+    return cov / np.sqrt(vx * vy + 1e-12)
+
+
+def two_way_spike(disc: np.ndarray) -> np.ndarray:
+    """Symmetric reliability score: geometric mean of the positive robust-z on each margin. High
+    only when a cell is an outlier BOTH among its frame's concepts (axis=1) AND among its concept's
+    frames (axis=0). A diffuse/unstable concept lifts many frames mildly -> low per-concept z ->
+    suppressed; a correlated erratum is a few sharp outliers on an otherwise-normal column -> kept."""
+    zl = np.clip(robust_z(disc, axis=1), 0, None)
+    zc = np.clip(robust_z(disc, axis=0), 0, None)
+    return np.sqrt(zl * zc)
+
+
+# ---------------------------------------------------------------------------------------------
+# Relocated verbatim from consumer/scorer.py (~20-118).
+# ---------------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class EmbedderScorer:
+    """An embedder applied to one frame's sentences → the symmetric cosine kernel (the binary scorer
+    the relational engine operates on). `emb` rows MUST be L2-normalized — matrix() is a cosine kernel
+    only then; validated at construction."""
+    frame: str                          # e.g. the language code
+    emb: np.ndarray                     # (C, d), L2-normalized rows
+    provenance: str = "golden"          # golden | forward:<translator> | <embedder name>
+
+    def __post_init__(self):
+        if self.emb.ndim != 2:
+            raise ValueError(f"EmbedderScorer.emb must be 2-D (C,d), got {self.emb.shape}")
+        n0 = float(np.linalg.norm(self.emb[0]))
+        if not 0.5 < n0 < 2.0:                       # catches un-normalized raw embeddings (norm≫1)
+            raise ValueError(f"EmbedderScorer.emb rows must be L2-normalized (row0 norm={n0:.2f})")
+
+    def matrix(self) -> np.ndarray:
+        return self.emb @ self.emb.T
+
+
+@dataclass(frozen=True)
+class AnomalyResult:
+    """Output of the relational engine. A struct, not a positional tuple — adding a field never shifts
+    an existing one (the 5-tuple it replaced was routinely unpacked with `_` at positions 2 and 4)."""
+    score: np.ndarray            # (F, C) two-way-spike anomaly per (frame, concept)
+    discrepancy: np.ndarray      # (F, C) row-discrepancy vs the consensus
+    noise_floor: np.ndarray      # (F,)   median row-discrepancy per frame
+    reliability: np.ndarray      # (F,)   (1 - noise_floor)² = R² with the consensus
+    consensus: np.ndarray        # (C, C) kernel used as the reference
+
+    def __post_init__(self):
+        F, C = self.score.shape                                  # the load-bearing shapes
+        if self.discrepancy.shape != (F, C):
+            raise ValueError(f"discrepancy {self.discrepancy.shape} != score {(F, C)}")
+        if self.noise_floor.shape != (F,) or self.reliability.shape != (F,):
+            raise ValueError(f"noise_floor/reliability must be ({F},), got "
+                             f"{self.noise_floor.shape}/{self.reliability.shape}")
+        if self.consensus.shape != (C, C):
+            raise ValueError(f"consensus {self.consensus.shape} != ({C}, {C})")
+
+
+def stack_matrices(scorers: list[EmbedderScorer]) -> np.ndarray:
+    """The (F, C, C) stack of each scorer's score matrix over the shared node (concept) grid."""
+    return np.stack([s.matrix() for s in scorers])
+
+
+def row_discrepancy(matrices: np.ndarray, consensus: np.ndarray) -> np.ndarray:
+    """Per-frame symmetric row-discrepancy of each frame matrix vs the consensus matrix
+    (1 − consensus-weighted Pearson of concept i's similarity row, leave-one-out on the diagonal)."""
+    F, C, _ = matrices.shape
+    disc = np.zeros((F, C))
+    for i in range(C):
+        cols = [j for j in range(C) if j != i]
+        disc[:, i] = 1 - weighted_pearson_rows(matrices[:, i, cols], consensus[i, cols],
+                                               np.clip(consensus[i, cols], 0, None) + 1e-9)
+    return disc
+
+
+def fit_psd_lowrank(kernel: np.ndarray, rank: int) -> np.ndarray:
+    """Best rank-`rank` PSD projection of a kernel: M Mᵀ from the top eigenpairs (negatives clipped).
+    The co-embedding M-step (denoises the consensus). Single source — was copied across the EM scripts."""
+    w, V = np.linalg.eigh((kernel + kernel.T) / 2)
+    idx = np.argsort(w)[::-1][:rank]
+    Mk = V[:, idx] * np.sqrt(np.clip(w[idx], 0, None))
+    return Mk @ Mk.T
+
+
+def relational_anomaly(scorers: list[EmbedderScorer], consensus: np.ndarray | None = None) -> AnomalyResult:
+    """The unified relational QC engine. Stack the scorers' matrices, form (or accept) a consensus
+    kernel, score each cell by the two-way spike of its row-discrepancy, with a CONTINUOUS per-frame
+    reliability (no hard gate). Pass `consensus` to score one scorer set (e.g. a translator's forward
+    kernels) against a DIFFERENT reference (e.g. the golden consensus)."""
+    M = stack_matrices(scorers)
+    if consensus is None:
+        consensus = np.median(M, axis=0)
+    disc = row_discrepancy(M, consensus)
+    nf = np.median(disc, axis=1)
+    return AnomalyResult(two_way_spike(disc), disc, nf, frame_reliability(nf), consensus)
+
+
+def coembedding_em(scorers: list[EmbedderScorer], *, rank: int = 40, iters: int = 0) -> AnomalyResult:
+    """The general co-embedding estimator (docs §4). `iters=0` returns EXACTLY relational_anomaly(scorers)
+    — the bad-ref corner / multi-embedder corner. `iters>0` alternately refits a rank-`rank` PSD consensus
+    (M-step) and re-weights frames by reliability (E-step). Frames may be embedder-frames OR
+    (embedder,language) frames — the single- and multi-embedder EMs are THIS one function with more
+    frames, not two implementations."""
+    M = stack_matrices(scorers)
+    consensus = np.median(M, axis=0)
+    for _ in range(iters):
+        r = frame_reliability(np.median(row_discrepancy(M, consensus), axis=1))
+        Wk = (r[:, None, None] * M).sum(0) / r.sum()
+        consensus = fit_psd_lowrank(Wk, rank)
+    return relational_anomaly(scorers, consensus=consensus)
+
+
+def anomaly_from_stack(G: np.ndarray) -> AnomalyResult:
+    """Convenience: relational engine over a pre-stacked (F, C, d) array of L2-normalized frame
+    embeddings (one frame per row-block) — for callers that already hold a stack rather than scorers."""
+    return relational_anomaly([EmbedderScorer(str(f), G[f]) for f in range(len(G))])

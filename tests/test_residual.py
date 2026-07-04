@@ -1,0 +1,418 @@
+"""Tests for kernelcore.residual -- GENERATOR 1 (the residual field + its functionals), relocated
+VERBATIM from two consumer repo sources (Task 1.4 of
+docs/superpowers/specs/2026-07-04-kernelcore-refactor-design.md, in the consumer repo):
+consumer/scorer.py (EmbedderScorer, AnomalyResult, stack_matrices, row_discrepancy,
+fit_psd_lowrank, relational_anomaly, coembedding_em, anomaly_from_stack) and
+consumer/relational.py (weighted_pearson_rows, two_way_spike -- now LOCAL to residual.py).
+
+Following Task 1.2/1.3's precedent, kernelcore is a STANDALONE repo: this file deliberately does
+NOT import `consumer` anywhere in its required (non-skippable) tests -- that would couple the
+two repos and break at the Task-1.12 flip, when the consumer's own copies of these functions are
+deleted. Instead every `expected` literal below is FROZEN, captured from consumer.scorer /
+consumer.relational's real functions -- the SOURCE OF TRUTH -- on the exact fixed inputs given
+in the same test, via a throwaway (uncommitted) script equivalent to:
+
+    import numpy as np
+    from consumer.relational import weighted_pearson_rows, two_way_spike
+    from consumer.scorer import (
+        EmbedderScorer, row_discrepancy, relational_anomaly, anomaly_from_stack, coembedding_em,
+    )
+
+    # -- weighted_pearson_rows --
+    Dr = np.array([[1.0, 2.0, 3.0], [3.0, 2.0, 1.0], [2.0, 2.0, 2.0], [1.0, 3.0, 2.0]])
+    db = np.array([10.0, 20.0, 40.0]); w = np.array([1.0, 2.0, 1.0])
+    print(weighted_pearson_rows(Dr, db, w).tolist())
+
+    # -- two_way_spike --
+    disc = np.array([[0.10, 0.12, 0.11, 0.13], [0.09, 0.11, 0.10, 0.12],
+                      [0.11, 0.10, 0.12, 0.90], [0.12, 0.13, 0.11, 0.10]])
+    print(two_way_spike(disc).tolist())
+
+    # -- row_discrepancy --
+    consensus = np.array([[1.0, 0.5, 0.2, 0.1], [0.5, 1.0, 0.3, 0.2],
+                           [0.2, 0.3, 1.0, 0.4], [0.1, 0.2, 0.4, 1.0]])
+    frame_bad = np.array([[1.0, -0.4, 0.9, 0.0], [-0.4, 1.0, 0.05, 0.6],
+                           [0.9, 0.05, 1.0, -0.2], [0.0, 0.6, -0.2, 1.0]])
+    matrices = np.stack([consensus.copy(), frame_bad])
+    print(row_discrepancy(matrices, consensus).tolist())
+
+    # -- end-to-end: relational_anomaly / anomaly_from_stack / coembedding_em --
+    def _frame(C, d, seed):
+        rng = np.random.default_rng(seed)
+        V = rng.standard_normal((C, d))
+        return V / np.linalg.norm(V, axis=1, keepdims=True)
+    base = _frame(6, 5, seed=1)
+    scorers = [EmbedderScorer(f"L{i}", base + 0.01 * _frame(6, 5, seed=i + 10)) for i in range(4)]
+    bad = base.copy(); bad[0] = _frame(6, 5, seed=99)[0]
+    scorers.append(EmbedderScorer("BAD", bad))
+    r = relational_anomaly(scorers)
+    print(r.score.tolist(), r.discrepancy.tolist(), r.noise_floor.tolist(), r.reliability.tolist(),
+          r.consensus.tolist())
+    G = np.stack([s.emb for s in scorers])
+    print(anomaly_from_stack(G).score.tolist())
+    print(coembedding_em(scorers, iters=0).score.tolist())               # the corner
+    em2 = coembedding_em(scorers, rank=3, iters=2)                       # exercises fit_psd_lowrank
+    print(em2.score.tolist(), em2.consensus.tolist())
+
+which printed (numpy 1.26.4) the literals embedded in the tests below.
+
+Comparisons are exact (np.testing.assert_array_equal, atol=0): identical numpy ops on identical
+inputs are bit-reproducible on the same numpy version/hardware, so any drift from a byte-identical
+copy shows up immediately -- this is the golden per-cell gate the injection AUCs depend on.
+
+The final block below is optional extra rigor: live cross-checks against consumer.scorer /
+consumer.relational that skip cleanly (pytest.importorskip) when the consumer isn't installed --
+e.g. after Task 1.12 deletes the consumer's originals. They are not the gate; the frozen-literal
+tests above are.
+"""
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from kernelcore.residual import (
+    AnomalyResult,
+    EmbedderScorer,
+    anomaly_from_stack,
+    coembedding_em,
+    fit_psd_lowrank,
+    relational_anomaly,
+    row_discrepancy,
+    stack_matrices,
+    two_way_spike,
+    weighted_pearson_rows,
+)
+
+# ---------------------------------------------------------------------------------------------
+# weighted_pearson_rows
+# ---------------------------------------------------------------------------------------------
+
+_WPR_DR = np.array(
+    [
+        [1.0, 2.0, 3.0],   # perfectly co-trending with db
+        [3.0, 2.0, 1.0],   # perfectly counter-trending with db (reverse of row 0)
+        [2.0, 2.0, 2.0],   # zero-variance row -> corr must be exactly 0 (the +1e-12 guard), not NaN
+        [1.0, 3.0, 2.0],   # a partial / non-degenerate correlation
+    ]
+)
+_WPR_DB = np.array([10.0, 20.0, 40.0])
+_WPR_W = np.array([1.0, 2.0, 1.0])
+
+
+def test_weighted_pearson_rows_matches_translation():
+    # captured: consumer.relational.weighted_pearson_rows(_WPR_DR, _WPR_DB, _WPR_W)
+    expected = np.array([0.973328526784567, -0.973328526784567, 0.0, 0.20751433915982112])
+    np.testing.assert_array_equal(weighted_pearson_rows(_WPR_DR, _WPR_DB, _WPR_W), expected)
+    # rows 0/1 are exact mirror images of each other (reversed order) -> exact-negation sanity check
+    result = weighted_pearson_rows(_WPR_DR, _WPR_DB, _WPR_W)
+    assert result[0] == -result[1]
+
+
+# ---------------------------------------------------------------------------------------------
+# two_way_spike
+# ---------------------------------------------------------------------------------------------
+
+_TWS_DISC = np.array(
+    [
+        [0.10, 0.12, 0.11, 0.13],
+        [0.09, 0.11, 0.10, 0.12],
+        [0.11, 0.10, 0.12, 0.90],   # (2,3) is an outlier on BOTH margins
+        [0.12, 0.13, 0.11, 0.10],
+    ]
+)
+
+
+def test_two_way_spike_matches_translation():
+    # captured: consumer.relational.two_way_spike(_TWS_DISC)
+    expected = np.array(
+        [
+            [0.0, 0.33724537973829805, 0.0, 0.4769369898735656],
+            [0.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.6744907594765956, 42.95523054823285],
+            [0.5841261323245913, 1.0117361392148942, 0.0, 0.0],
+        ]
+    )
+    np.testing.assert_array_equal(two_way_spike(_TWS_DISC), expected)
+    # the conjunctive two-margin outlier dwarfs every other cell (the reliability score's whole point)
+    assert np.unravel_index(np.argmax(two_way_spike(_TWS_DISC)), _TWS_DISC.shape) == (2, 3)
+
+
+# ---------------------------------------------------------------------------------------------
+# row_discrepancy
+# ---------------------------------------------------------------------------------------------
+
+_RD_CONSENSUS = np.array(
+    [
+        [1.0, 0.5, 0.2, 0.1],
+        [0.5, 1.0, 0.3, 0.2],
+        [0.2, 0.3, 1.0, 0.4],
+        [0.1, 0.2, 0.4, 1.0],
+    ]
+)
+_RD_FRAME_BAD = np.array(
+    [
+        [1.0, -0.4, 0.9, 0.0],
+        [-0.4, 1.0, 0.05, 0.6],
+        [0.9, 0.05, 1.0, -0.2],
+        [0.0, 0.6, -0.2, 1.0],
+    ]
+)
+_RD_MATRICES = np.stack([_RD_CONSENSUS.copy(), _RD_FRAME_BAD])
+
+
+def test_row_discrepancy_matches_translation():
+    # captured: consumer.scorer.row_discrepancy(_RD_MATRICES, _RD_CONSENSUS)
+    expected = np.array(
+        [
+            [6.922660222841159e-10, 2.054569181453303e-09, 1.3121999598020295e-08, 2.449999980669304e-09],
+            [1.7840985483507907, 1.9722630325176902, 1.9458698782455188, 1.6831300497106438],
+        ]
+    )
+    np.testing.assert_array_equal(row_discrepancy(_RD_MATRICES, _RD_CONSENSUS), expected)
+
+
+# ---------------------------------------------------------------------------------------------
+# End-to-end: EmbedderScorer + relational_anomaly + anomaly_from_stack + coembedding_em
+# (Fixture mirrors consumer/tests/test_scorer.py's own `_frame` RNG-fixture convention for
+# EmbedderScorer inputs -- np.random.default_rng's PCG64 stream is a documented-stable bit
+# sequence, so reconstructing it here at test time is exactly as reproducible as a literal array.)
+# ---------------------------------------------------------------------------------------------
+
+
+def _frame(C, d, seed):
+    rng = np.random.default_rng(seed)
+    V = rng.standard_normal((C, d))
+    return V / np.linalg.norm(V, axis=1, keepdims=True)
+
+
+def _build_scorers():
+    # 4 frames agreeing on a shared (noisy) geometry + 1 frame ("BAD") with concept 0 corrupted.
+    base = _frame(6, 5, seed=1)
+    scorers = [EmbedderScorer(f"L{i}", base + 0.01 * _frame(6, 5, seed=i + 10)) for i in range(4)]
+    bad = base.copy()
+    bad[0] = _frame(6, 5, seed=99)[0]
+    scorers.append(EmbedderScorer("BAD", bad))
+    return scorers
+
+
+_EXPECTED_SCORE = np.array(
+    [
+        [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        [0.0, 0.19870038926173916, 0.0, 0.0, 0.0, 0.0],
+        [0.26039166330789554, 0.0, 0.0, 0.0, 0.0, 0.6743234375093273],
+        [0.8692811101213944, 0.14853637544023499, 0.0, 74.57579898616675, 0.0, 0.0],
+    ]
+)
+_EXPECTED_DISCREPANCY = np.array(
+    [
+        [0.9949944000871084, 0.9892526491630795, 1.3286530500256077e-06, 0.00035847120152898704,
+         2.2813953592937253e-07, 0.9339227161111731],
+        [0.9949236680112818, 0.9893020732590246, 1.6573036593636736e-05, 9.753129829037643e-05,
+         2.1660151927616056e-07, 0.9344166933313207],
+        [0.9949501343182392, 0.9894750413981573, 1.83576003628394e-05, 0.00011034153118594237,
+         2.8568511245552486e-07, 0.93213636869463],
+        [0.9950390802139264, 0.9894489207320148, 2.5252617848470216e-05, 0.0002447692906025756,
+         2.0365827546608983e-07, 0.9352766709384813],
+        [1.0024197041647473, 0.9897743242722528, 8.494816079451795e-06, 1.9999780758274395,
+         5.059235486437608e-06, 0.9392875588898513],
+    ]
+)
+_EXPECTED_NOISE_FLOOR = np.array(
+    [0.467140593656351, 0.46725711231480554, 0.466123355112908, 0.46776072011454195, 0.964530941581052]
+)
+_EXPECTED_RELIABILITY = np.array(
+    [0.283939146928906, 0.28381498437915975, 0.2850242719558981, 0.28327865105299094, 0.001258054105126745]
+)
+_EXPECTED_CONSENSUS = np.array(
+    [
+        [1.0000000000000002, -0.15873481809889523, -0.009580458060418429, 0.4700134006840445,
+         -0.6076795574665168, -0.2785849361294093],
+        [-0.15873481809889523, 0.9935815039003795, -0.8485206657456145, -0.2628005555815103,
+         0.1489838583733409, -0.4241739586786595],
+        [-0.009580458060418429, -0.8485206657456145, 1.0000000000000004, 0.4555898121448813,
+         0.01473137990374264, 0.009941478920816989],
+        [0.4700134006840445, -0.2628005555815103, 0.4555898121448813, 0.9999999999999999,
+         -0.14410899990447928, -0.5936060692532577],
+        [-0.6076795574665168, 0.1489838583733409, 0.01473137990374264, -0.14410899990447928,
+         1.0057917946479797, -0.1418800879463696],
+        [-0.2785849361294093, -0.4241739586786595, 0.009941478920816989, -0.5936060692532577,
+         -0.1418800879463696, 1.0066111142211462],
+    ]
+)
+
+
+def test_relational_anomaly_matches_translation_end_to_end():
+    # captured: consumer.scorer.relational_anomaly(scorers) on the fixture above
+    r = relational_anomaly(_build_scorers())
+    assert isinstance(r, AnomalyResult)
+    np.testing.assert_array_equal(r.score, _EXPECTED_SCORE)
+    np.testing.assert_array_equal(r.discrepancy, _EXPECTED_DISCREPANCY)
+    np.testing.assert_array_equal(r.noise_floor, _EXPECTED_NOISE_FLOOR)
+    np.testing.assert_array_equal(r.reliability, _EXPECTED_RELIABILITY)
+    np.testing.assert_array_equal(r.consensus, _EXPECTED_CONSENSUS)
+
+
+def test_anomaly_from_stack_matches_translation():
+    # captured: consumer.scorer.anomaly_from_stack(G) where G = np.stack([s.emb for s in scorers])
+    scorers = _build_scorers()
+    G = np.stack([s.emb for s in scorers])
+    r = anomaly_from_stack(G)
+    np.testing.assert_array_equal(r.score, _EXPECTED_SCORE)
+    np.testing.assert_array_equal(r.discrepancy, _EXPECTED_DISCREPANCY)
+
+
+def test_coembedding_em_iters0_matches_translation_corner():
+    # captured: consumer.scorer.coembedding_em(scorers, iters=0) == relational_anomaly(scorers)
+    scorers = _build_scorers()
+    em0 = coembedding_em(scorers, iters=0)
+    np.testing.assert_array_equal(em0.score, _EXPECTED_SCORE)
+    np.testing.assert_array_equal(em0.score, relational_anomaly(scorers).score)   # the corner, live
+
+
+def test_coembedding_em_iters_gt0_matches_translation():
+    # exercises fit_psd_lowrank (the M-step helper coembedding_em needs but the task brief doesn't
+    # separately name -- pulled in because coembedding_em calls it directly; see residual.py's
+    # module docstring + kc-task-1.4-report.md for the dependency-graph note).
+    # captured: consumer.scorer.coembedding_em(scorers, rank=3, iters=2)
+    scorers = _build_scorers()
+    em2 = coembedding_em(scorers, rank=3, iters=2)
+    expected_score = np.array(
+        [
+            [0.0, 0.0, 0.0, 0.3834770923046202, 0.0, 0.0],
+            [0.0, 0.0, 0.16001600311316658, 0.0, 0.0, 0.0],
+            [0.0, 28.246757763885714, 0.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0, 0.0, 0.0, 41.47359796579573],
+            [2127.2593404048253, 0.041161702017626346, 0.0, 91.29565979278028, 0.0, 0.0],
+        ]
+    )
+    expected_consensus = np.array(
+        [
+            [0.8601325729928497, -0.10453870461960633, 0.027866584660792296, 0.5240660011450012,
+             -0.7400871849689353, -0.2918521581748321],
+            [-0.10453870461960633, 0.973296344112349, -0.86647472466747, -0.2761730033660953,
+             0.20143662374321258, -0.4125108703464782],
+            [0.027866584660792296, -0.86647472466747, 0.9480558469262507, 0.5083582437542504,
+             0.07172440215678844, 0.061174740661850135],
+            [0.5240660011450012, -0.2761730033660953, 0.5083582437542504, 0.8921988645411898,
+             -0.13275752552421086, -0.6596025531290499],
+            [-0.7400871849689353, 0.20143662374321258, 0.07172440215678844, -0.13275752552421086,
+             0.8732229235066004, -0.1795424315104465],
+            [-0.2918521581748321, -0.4125108703464782, 0.061174740661850135, -0.6596025531290499,
+             -0.1795424315104465, 0.9495506098299682],
+        ]
+    )
+    np.testing.assert_array_equal(em2.score, expected_score)
+    np.testing.assert_array_equal(em2.consensus, expected_consensus)
+
+
+# ---------------------------------------------------------------------------------------------
+# EmbedderScorer / AnomalyResult / stack_matrices -- structural + validation behavior. These are
+# NOT anti-tautology numeric captures (there is no "expected value" to freeze for "raises
+# ValueError" / "is symmetric"); they exercise real control flow in the relocated code directly,
+# mirroring consumer/tests/test_scorer.py's own coverage of these same classes.
+# ---------------------------------------------------------------------------------------------
+
+
+def test_embedder_scorer_matrix_is_symmetric_cosine_kernel():
+    s = EmbedderScorer("xho_Latn", _frame(12, 8, seed=0))
+    M = s.matrix()
+    assert M.shape == (12, 12)
+    assert np.allclose(M, M.T)
+    assert np.allclose(np.diag(M), 1.0, atol=1e-6)
+
+
+def test_embedder_scorer_rejects_unnormalized_rows():
+    rng = np.random.default_rng(0)
+    with pytest.raises(ValueError):
+        EmbedderScorer("L", rng.standard_normal((12, 8)) * 10)
+
+
+def test_embedder_scorer_rejects_non_2d():
+    with pytest.raises(ValueError):
+        EmbedderScorer("L", np.ones(8))
+
+
+def test_stack_matrices_shape_and_values():
+    scorers = [EmbedderScorer(str(i), _frame(5, 4, seed=i)) for i in range(3)]
+    stacked = stack_matrices(scorers)
+    assert stacked.shape == (3, 5, 5)
+    for i, s in enumerate(scorers):
+        np.testing.assert_array_equal(stacked[i], s.matrix())
+
+
+@pytest.mark.parametrize(
+    "field,bad_value",
+    [
+        ("discrepancy", np.zeros((3, 5))),     # must match score's (F,C)
+        ("noise_floor", np.zeros(3)),          # must be (F,)
+        ("reliability", np.zeros(3)),          # must be (F,)
+        ("consensus", np.zeros((5, 5))),       # must be (C,C)
+    ],
+)
+def test_anomaly_result_post_init_validates_shapes(field, bad_value):
+    F, C = 2, 4
+    kwargs = dict(
+        score=np.zeros((F, C)),
+        discrepancy=np.zeros((F, C)),
+        noise_floor=np.zeros(F),
+        reliability=np.zeros(F),
+        consensus=np.zeros((C, C)),
+    )
+    kwargs[field] = bad_value
+    with pytest.raises(ValueError):
+        AnomalyResult(**kwargs)
+
+
+def test_fit_psd_lowrank_is_psd_and_matches_full_rank_reconstruction():
+    """fit_psd_lowrank's contract (used internally by coembedding_em): a symmetric PSD matrix,
+    reconstructed at full rank, must recover the (symmetrized) input exactly."""
+    rng = np.random.default_rng(3)
+    A = rng.standard_normal((5, 5))
+    kernel = A @ A.T  # already PSD, symmetric
+    out = fit_psd_lowrank(kernel, rank=5)
+    np.testing.assert_allclose(out, kernel, atol=1e-10)
+    eigvals = np.linalg.eigvalsh(out)
+    assert (eigvals >= -1e-10).all()
+
+
+# ---------------------------------------------------------------------------------------------
+# Optional extra rigor (not the gate): live cross-checks against consumer.scorer /
+# consumer.relational, if `consumer` happens to be installed. Skip cleanly otherwise --
+# including after Task 1.12 deletes the consumer's originals.
+# ---------------------------------------------------------------------------------------------
+
+
+def test_live_cross_check_weighted_pearson_rows_and_two_way_spike():
+    translation_relational = pytest.importorskip(
+        "consumer.relational",
+        reason="consumer repo not installed here; the frozen-literal tests above are the standalone gate",
+    )
+    np.testing.assert_array_equal(
+        weighted_pearson_rows(_WPR_DR, _WPR_DB, _WPR_W),
+        translation_relational.weighted_pearson_rows(_WPR_DR, _WPR_DB, _WPR_W),
+    )
+    np.testing.assert_array_equal(
+        two_way_spike(_TWS_DISC), translation_relational.two_way_spike(_TWS_DISC)
+    )
+
+
+def test_live_cross_check_relational_anomaly_end_to_end():
+    translation_scorer = pytest.importorskip(
+        "consumer.scorer",
+        reason="consumer repo not installed here; the frozen-literal tests above are the standalone gate",
+    )
+    scorers_local = _build_scorers()
+    scorers_live = [
+        translation_scorer.EmbedderScorer(s.frame, s.emb, s.provenance) for s in scorers_local
+    ]
+    live = translation_scorer.relational_anomaly(scorers_live)
+    local = relational_anomaly(scorers_local)
+    np.testing.assert_array_equal(local.score, live.score)
+    np.testing.assert_array_equal(local.discrepancy, live.discrepancy)
+    np.testing.assert_array_equal(local.consensus, live.consensus)
+
+    live_em = translation_scorer.coembedding_em(scorers_live, rank=3, iters=2)
+    local_em = coembedding_em(scorers_local, rank=3, iters=2)
+    np.testing.assert_array_equal(local_em.score, live_em.score)
+    np.testing.assert_array_equal(local_em.consensus, live_em.consensus)
