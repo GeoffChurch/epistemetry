@@ -151,11 +151,13 @@ def test_consensus_result_eq_equal_content_distinct_instances():
 
 
 def test_consensus_result_eq_detects_differences():
-    a = ConsensusResult(score=np.array([[1.0, 2.0]]), confidence=np.array([5.0]),
-                        conflict=np.array([[0.1, 0.2]]))
-    b = ConsensusResult(score=np.array([[9.0, 9.0]]), confidence=np.array([5.0]),
-                        conflict=np.array([[0.1, 0.2]]))
-    assert a != b
+    base = dict(score=np.array([[1.0, 2.0]]), confidence=np.array([5.0]),
+                conflict=np.array([[0.1, 0.2]]))
+    a = ConsensusResult(**{k: v.copy() for k, v in base.items()})
+    for field in ("score", "confidence", "conflict"):        # per-field: a future __eq__ that
+        perturbed = {k: v.copy() for k, v in base.items()}   # silently drops a field is caught
+        perturbed[field] = perturbed[field] + 1.0
+        assert a != ConsensusResult(**perturbed), f"eq must detect a difference in {field}"
 
 
 def test_consensus_result_eq_against_non_consensus_result_is_false_not_raise():

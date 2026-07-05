@@ -415,10 +415,10 @@ def test_anomaly_result_eq_equal_content_distinct_instances():
 
 def test_anomaly_result_eq_detects_differences():
     a = AnomalyResult(**{k: v.copy() for k, v in _AR_KWARGS.items()})
-    perturbed = {k: v.copy() for k, v in _AR_KWARGS.items()}
-    perturbed["reliability"] = perturbed["reliability"] + 1.0  # differs ONLY here
-    b = AnomalyResult(**perturbed)
-    assert a != b
+    for field in _AR_KWARGS:                                      # per-field: a future __eq__ that
+        perturbed = {k: v.copy() for k, v in _AR_KWARGS.items()}  # silently drops a field is caught
+        perturbed[field] = perturbed[field] + 1.0
+        assert a != AnomalyResult(**perturbed), f"eq must detect a difference in {field}"
 
 
 def test_anomaly_result_eq_against_non_anomaly_result_is_false_not_raise():
