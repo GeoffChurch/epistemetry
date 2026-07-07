@@ -5,20 +5,38 @@ were relocated then vectorized to a last-axis rank-agnostic form in P2.1. Both r
 import from here, resolving frame_reliability's former dual-home (Task 1.2 of
 docs/superpowers/specs/2026-07-04-kernelcore-refactor-design.md, in the consumer repo). Only
 numpy is imported here (tests/test_hygiene.py enforces that repo-wide).
+
+`robust_z` gained an optional `floor_axis` parameter (default None, byte-identical to the original
+global-flatten contract) alongside residual.py's relational generator being made rank-polymorphic
+over leading batch axes: two_way_spike (its only caller) needs the degenerate-row/column floor
+scoped PER PANEL rather than globally across an entire batch, or one panel's scale leaks into
+another's floor -- see robust_z's own docstring and kernelcore/tests/test_residual.py's
+relational_anomaly batch test.
 """
 from __future__ import annotations
 
 import numpy as np
 
 
-def robust_z(x: np.ndarray, axis: int) -> np.ndarray:
+def robust_z(x: np.ndarray, axis: int, floor_axis: int | tuple[int, ...] | None = None) -> np.ndarray:
     """Median/MAD standardization along `axis`. The MAD is floored RELATIVELY to the global scale of
     `x` (not just +1e-9): a near-constant row/column (MAD≈0, e.g. a degenerate/low-rank embedder) would
     otherwise yield ~1e10 z-scores that dominate every threshold. The relative floor caps that while
-    leaving normal rows (MAD≫floor) untouched."""
+    leaving normal rows (MAD≫floor) untouched.
+
+    `floor_axis` scopes the floor's OWN reduction -- default None flattens every axis of `x`, the
+    original/tested contract (test_robust_z_1d_degenerate_mad_and_floor pins this exact global-flatten
+    behavior for un-batched `x`). Pass the TRAILING axes explicitly (e.g. `floor_axis=(-2, -1)`) when
+    `x` carries LEADING BATCH axes: a bare `floor_axis=None` would flatten across the whole batch and
+    let one panel's scale leak into another panel's floor (kernelcore/tests/test_residual.py's
+    relational_anomaly batch test caught exactly this -- two_way_spike passes `floor_axis=(-2, -1)`,
+    its panel axes, regardless of how many leading batch axes `x` carries). For un-batched `x`,
+    `floor_axis=None` and an explicit full-width axis tuple are verified bit-identical (atol=0): median
+    is a value-based statistic, and `keepdims` only changes the result's shape, never its value."""
     med = np.median(x, axis=axis, keepdims=True)
     mad = np.median(np.abs(x - med), axis=axis, keepdims=True) * 1.4826
-    floor = 1e-3 * np.median(np.abs(x - np.median(x))) + 1e-12        # global-scale relative floor
+    gmed = np.median(x, axis=floor_axis, keepdims=True)
+    floor = 1e-3 * np.median(np.abs(x - gmed), axis=floor_axis, keepdims=True) + 1e-12  # scoped relative floor
     return (x - med) / np.maximum(mad, floor)
 
 

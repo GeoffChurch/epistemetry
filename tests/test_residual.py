@@ -132,6 +132,20 @@ def test_two_way_spike_matches_translation():
     assert np.unravel_index(np.argmax(two_way_spike(_TWS_DISC)), _TWS_DISC.shape) == (2, 3)
 
 
+# -------------------------------------------------------------------------------------------
+# Rank-polymorphism (batch over leading axes), P2.1-style: two_way_spike(disc) for disc:(...,F,C)
+# must equal looping the un-batched function over each leading (panel) index, atol=0.
+# -------------------------------------------------------------------------------------------
+
+
+def test_two_way_spike_batch_equals_loop():
+    rng = np.random.default_rng(1)
+    discs = [rng.standard_normal((4, 6)) for _ in range(3)]
+    batched = two_way_spike(np.stack(discs))
+    for b, disc in enumerate(discs):
+        np.testing.assert_array_equal(batched[b], two_way_spike(disc))
+
+
 # ---------------------------------------------------------------------------------------------
 # row_discrepancy
 # ---------------------------------------------------------------------------------------------
@@ -164,6 +178,28 @@ def test_row_discrepancy_matches_translation():
         ]
     )
     np.testing.assert_array_equal(row_discrepancy(_RD_MATRICES, _RD_CONSENSUS), expected)
+
+
+# -------------------------------------------------------------------------------------------
+# Rank-polymorphism (batch over leading axes), P2.1-style: row_discrepancy(matrices, consensus)
+# for matrices:(...,F,C,C) consensus:(...,C,C) must equal looping the un-batched function over
+# each leading (panel) index, atol=0.
+# -------------------------------------------------------------------------------------------
+
+
+def _rand_panel(rng, F=4, C=6, d=5):
+    G = rng.standard_normal((F, C, d)).astype("float64")
+    G /= np.linalg.norm(G, axis=-1, keepdims=True)          # L2-normalized rows
+    return np.stack([g @ g.T for g in G])                    # (F,C,C) kernels
+
+
+def test_row_discrepancy_batch_equals_loop_over_panels():
+    rng = np.random.default_rng(0)
+    panels = [_rand_panel(rng) for _ in range(3)]            # 3 panels, each (F,C,C)
+    cons = [np.median(M, axis=0) for M in panels]
+    batched = row_discrepancy(np.stack(panels), np.stack(cons))   # (3,F,C)
+    for b, (M, c) in enumerate(zip(panels, cons)):
+        np.testing.assert_array_equal(batched[b], row_discrepancy(M, c))   # atol=0
 
 
 # ---------------------------------------------------------------------------------------------
@@ -299,6 +335,32 @@ def test_coembedding_em_iters_gt0_matches_translation():
     )
     np.testing.assert_array_equal(em2.score, expected_score)
     np.testing.assert_array_equal(em2.consensus, expected_consensus)
+
+
+# -------------------------------------------------------------------------------------------
+# Rank-polymorphism (batch over leading axes), P2.1-style: relational_anomaly gains an ndarray
+# overload (a pre-stacked (...,F,C,C) of kernel matrices, batched or single-panel) alongside the
+# original list[EmbedderScorer] path. Two properties: (a) the ndarray path batched == the ndarray
+# path looped over panels, atol=0; (b) the ndarray overload must not perturb the pre-existing list
+# path -- relational_anomaly(scorers) == relational_anomaly(stack_matrices(scorers)) atol=0, since
+# stack_matrices(scorers) IS the ndarray the list path builds internally before this change.
+# -------------------------------------------------------------------------------------------
+
+
+def test_relational_anomaly_batch_equals_loop_and_matches_list_path():
+    rng = np.random.default_rng(2)
+    panels = [_rand_panel(rng) for _ in range(3)]
+    r_batch = relational_anomaly(np.stack(panels))          # ndarray path, batched
+    for b, M in enumerate(panels):
+        r_single = relational_anomaly(M)                    # ndarray path, single
+        np.testing.assert_array_equal(r_batch.score[b], r_single.score)
+        np.testing.assert_array_equal(r_batch.reliability[b], r_single.reliability)
+    # list path (current API) still byte-identical to the single-ndarray path: build real
+    # EmbedderScorers from L2-normalized (C,d) embeddings (mirrors _build_scorers/_frame above)
+    # and compare against feeding their pre-stacked matrix ndarray straight to the same function.
+    scorers = [EmbedderScorer(str(f), _frame(6, 5, seed=f)) for f in range(4)]
+    np.testing.assert_array_equal(
+        relational_anomaly(scorers).score, relational_anomaly(stack_matrices(scorers)).score)
 
 
 # ---------------------------------------------------------------------------------------------

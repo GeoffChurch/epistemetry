@@ -25,6 +25,19 @@ dual-home. `weighted_quantile` is NOT imported here: reading every relocated fun
 none of them call it (only consensus_anomaly does, which stays in verdict.py). Only numpy +
 kernelcore.moments + stdlib dataclasses are imported here (tests/test_hygiene.py enforces
 numpy-only repo-wide).
+
+Post-relocation, the relational generator was further made rank-polymorphic over LEADING (batch)
+axes, mirroring P2.1's precedent for the reduction generator (moments.py/verdict.py's last-axis
+convention): `weighted_pearson_rows`, `row_discrepancy`, `two_way_spike` now operate on the
+TRAILING axes of any-rank input, `relational_anomaly` gained an ndarray overload (a pre-stacked
+(...,F,C,C) of kernel matrices, batched or single-panel, alongside the original list[EmbedderScorer]
+path), and `AnomalyResult.__post_init__`'s shape checks were relaxed to trailing dims -- so a BATCH
+of panels can be scored in one relational_anomaly call. Every edit is an axis substitution (or a
+shape-check relaxation) that is a no-op for the pre-existing rank-2/rank-3 usage -- byte-identical,
+verified atol=0 both against kernelcore/tests/test_residual.py's own frozen literals and against
+the consumer repo's certifier (kernelcore_cert baseline, also atol=0). The per-concept
+`for i in range(C)` loop in row_discrepancy stays (unrolling it would reorder float summation --
+not byte-identical; P2.6 backlog), as does the torch/GPU backend (P2.6 backlog).
 """
 from __future__ import annotations
 
@@ -41,24 +54,37 @@ from kernelcore.moments import frame_reliability, robust_z
 
 
 def weighted_pearson_rows(Dr: np.ndarray, db: np.ndarray, w: np.ndarray) -> np.ndarray:
-    """Per-frame weighted Pearson corr of each row Dr[l,:] against the consensus profile db,
-    weighted by w (consensus similarity -> emphasise the near-cluster). Dr:(N,M) db,w:(M,)."""
-    ws = w.sum()
-    mx = (Dr * w).sum(1, keepdims=True) / ws
-    my = (db * w).sum() / ws
-    cov = (w * (Dr - mx) * (db - my)).sum(1) / ws
-    vx = (w * (Dr - mx) ** 2).sum(1) / ws
-    vy = (w * (db - my) ** 2).sum() / ws
+    """Per-frame weighted Pearson corr of each row Dr[...,l,:] against the consensus profile db,
+    weighted by w (consensus similarity -> emphasise the near-cluster). Dr:(...,N,M) db,w:(...,M);
+    leading axes are batch/panel axes, kept intact (rank-polymorphic, P2.1-style -- mirrors
+    kernelcore.moments.weighted_quantile's own last-axis convention). `w`/`db` are reduced over
+    their own last axis (M) with an explicit inserted row-axis (`w[..., None, :]`) rather than bare
+    numpy broadcasting: bare `Dr * w` would (for batched input) align `w`'s BATCH axes against
+    Dr's row axis N instead of against Dr's matching batch axes -- silently wrong, or a shape error
+    if N happens to differ from a batch size. For 2-D Dr / 1-D db,w (the pre-batching usage) every
+    inserted axis is size-1 and the arithmetic is bit-for-bit what it was before (verified atol=0
+    in kernelcore/tests/test_residual.py)."""
+    w_row = w[..., None, :]                                          # (...,1,M): broadcasts over rows
+    ws = w.sum(-1, keepdims=True)                                    # (...,1)
+    mx = (Dr * w_row).sum(-1, keepdims=True) / ws[..., None]         # (...,N,1)
+    my = (db * w).sum(-1, keepdims=True) / ws                        # (...,1)
+    cov = (w_row * (Dr - mx) * (db - my)[..., None, :]).sum(-1) / ws  # (...,N)
+    vx = (w_row * (Dr - mx) ** 2).sum(-1) / ws                        # (...,N)
+    vy = (w * (db - my) ** 2).sum(-1, keepdims=True) / ws             # (...,1)
     return cov / np.sqrt(vx * vy + 1e-12)
 
 
 def two_way_spike(disc: np.ndarray) -> np.ndarray:
     """Symmetric reliability score: geometric mean of the positive robust-z on each margin. High
-    only when a cell is an outlier BOTH among its frame's concepts (axis=1) AND among its concept's
-    frames (axis=0). A diffuse/unstable concept lifts many frames mildly -> low per-concept z ->
-    suppressed; a correlated erratum is a few sharp outliers on an otherwise-normal column -> kept."""
-    zl = np.clip(robust_z(disc, axis=1), 0, None)
-    zc = np.clip(robust_z(disc, axis=0), 0, None)
+    only when a cell is an outlier BOTH among its frame's concepts (last axis) AND among its
+    concept's frames (2nd-to-last axis). A diffuse/unstable concept lifts many frames mildly -> low
+    per-concept z -> suppressed; a correlated erratum is a few sharp outliers on an otherwise-normal
+    column -> kept. disc:(...,F,C); leading axes are batch/panel axes, scored independently
+    (rank-polymorphic, P2.1-style). `floor_axis=(-2, -1)` (this panel's own two axes, whatever batch
+    depth precedes them) keeps robust_z's degenerate-cell floor scoped PER PANEL -- without it, a
+    batch's floor would flatten across every panel and let one panel's scale leak into another's."""
+    zl = np.clip(robust_z(disc, axis=-1, floor_axis=(-2, -1)), 0, None)
+    zc = np.clip(robust_z(disc, axis=-2, floor_axis=(-2, -1)), 0, None)
     return np.sqrt(zl * zc)
 
 
@@ -104,22 +130,26 @@ class EmbedderScorer:
 @dataclass(frozen=True, eq=False)     # eq=False: don't autogenerate the raising __eq__
 class AnomalyResult:
     """Output of the relational engine. A struct, not a positional tuple — adding a field never shifts
-    an existing one (the 5-tuple it replaced was routinely unpacked with `_` at positions 2 and 4)."""
-    score: np.ndarray            # (F, C) two-way-spike anomaly per (frame, concept)
-    discrepancy: np.ndarray      # (F, C) row-discrepancy vs the consensus
-    noise_floor: np.ndarray      # (F,)   median row-discrepancy per frame
-    reliability: np.ndarray      # (F,)   (1 - noise_floor)² = R² with the consensus
-    consensus: np.ndarray        # (C, C) reference matrix (entrywise-median center: NOT guaranteed PSD — see relational_anomaly)
+    an existing one (the 5-tuple it replaced was routinely unpacked with `_` at positions 2 and 4).
+    Rank-polymorphic (P2.1-style): every field may carry identical leading batch axes -- score/
+    discrepancy (...,F,C), noise_floor/reliability (...,F), consensus (...,C,C) -- for a batch of
+    panels scored in one relational_anomaly call. The shapes below are the un-batched (batch=())
+    case; __post_init__ checks trailing dims against whatever leading batch shape `score` carries."""
+    score: np.ndarray            # (...,F,C) two-way-spike anomaly per (frame, concept)
+    discrepancy: np.ndarray      # (...,F,C) row-discrepancy vs the consensus
+    noise_floor: np.ndarray      # (...,F)   median row-discrepancy per frame
+    reliability: np.ndarray      # (...,F)   (1 - noise_floor)² = R² with the consensus
+    consensus: np.ndarray        # (...,C,C) reference matrix (entrywise-median center: NOT guaranteed PSD — see relational_anomaly)
 
     def __post_init__(self):
-        F, C = self.score.shape                                  # the load-bearing shapes
-        if self.discrepancy.shape != (F, C):
-            raise ValueError(f"discrepancy {self.discrepancy.shape} != score {(F, C)}")
-        if self.noise_floor.shape != (F,) or self.reliability.shape != (F,):
-            raise ValueError(f"noise_floor/reliability must be ({F},), got "
+        *batch, F, C = self.score.shape                          # the load-bearing shapes (trailing)
+        if self.discrepancy.shape != (*batch, F, C):
+            raise ValueError(f"discrepancy {self.discrepancy.shape} != score {(*batch, F, C)}")
+        if self.noise_floor.shape != (*batch, F) or self.reliability.shape != (*batch, F):
+            raise ValueError(f"noise_floor/reliability must be {(*batch, F)}, got "
                              f"{self.noise_floor.shape}/{self.reliability.shape}")
-        if self.consensus.shape != (C, C):
-            raise ValueError(f"consensus {self.consensus.shape} != ({C}, {C})")
+        if self.consensus.shape != (*batch, C, C):
+            raise ValueError(f"consensus {self.consensus.shape} != {(*batch, C, C)}")
 
     def __eq__(self, other: object) -> bool:
         """Content equality, exact (atol=0) -- NOT the dataclass-default field-tuple `==`, which
@@ -144,13 +174,18 @@ def stack_matrices(scorers: list[EmbedderScorer]) -> np.ndarray:
 
 def row_discrepancy(matrices: np.ndarray, consensus: np.ndarray) -> np.ndarray:
     """Per-frame symmetric row-discrepancy of each frame matrix vs the consensus matrix
-    (1 − consensus-weighted Pearson of concept i's similarity row, leave-one-out on the diagonal)."""
-    F, C, _ = matrices.shape
-    disc = np.zeros((F, C))
+    (1 − consensus-weighted Pearson of concept i's similarity row, leave-one-out on the diagonal).
+    matrices:(...,F,C,C) consensus:(...,C,C) -> (...,F,C); leading axes are batch/panel axes, kept
+    intact (rank-polymorphic, P2.1-style) so a BATCH of panels can be scored in one call. The
+    per-concept loop stays (unrolling it would change float-summation order -> not byte-identical;
+    P2.6 backlog)."""
+    *batch, F, C, _ = matrices.shape
+    disc = np.zeros((*batch, F, C))
     for i in range(C):
         cols = [j for j in range(C) if j != i]
-        disc[:, i] = 1 - weighted_pearson_rows(matrices[:, i, cols], consensus[i, cols],
-                                               np.clip(consensus[i, cols], 0, None) + 1e-9)
+        disc[..., :, i] = 1 - weighted_pearson_rows(
+            matrices[..., :, i, cols], consensus[..., i, cols],
+            np.clip(consensus[..., i, cols], 0, None) + 1e-9)
     return disc
 
 
@@ -163,12 +198,18 @@ def fit_psd_lowrank(kernel: np.ndarray, rank: int) -> np.ndarray:
     return Mk @ Mk.T
 
 
-def relational_anomaly(scorers: list[EmbedderScorer], consensus: np.ndarray | None = None) -> AnomalyResult:
-    """The unified relational QC engine. Stack the scorers' matrices, form (or accept) a consensus
-    kernel, score each cell by the two-way spike of its row-discrepancy, with a CONTINUOUS per-frame
-    reliability (no hard gate). Pass `consensus` to score one scorer set (e.g. a translator's forward
-    kernels) against a DIFFERENT reference (e.g. the golden consensus)."""
-    M = stack_matrices(scorers)
+def relational_anomaly(
+    scorers: list[EmbedderScorer] | np.ndarray, consensus: np.ndarray | None = None
+) -> AnomalyResult:
+    """The unified relational QC engine. Accepts either a list of EmbedderScorer (stacked via
+    stack_matrices -- the original path) OR a pre-stacked ndarray of kernel matrices directly:
+    (F,C,C) for a single panel, or (...,F,C,C) for a BATCH of panels scored independently in one
+    call (leading axes are batch axes, kept intact -- rank-polymorphic, P2.1-style). Form (or
+    accept) a consensus kernel, score each cell by the two-way spike of its row-discrepancy, with a
+    CONTINUOUS per-frame reliability (no hard gate). Pass `consensus` to score one scorer set (e.g.
+    a translator's forward kernels) against a DIFFERENT reference (e.g. the golden consensus); for
+    the batched ndarray path, a passed-in `consensus` must carry the matching (...,C,C) batch shape."""
+    M = stack_matrices(scorers) if isinstance(scorers, list) else scorers
     if consensus is None:
         # Entrywise median of the stacked kernels — a deliberately ROBUST center, not a
         # cone-respecting one: the elementwise median of PSD matrices need not be PSD. Measured on
@@ -183,9 +224,9 @@ def relational_anomaly(scorers: list[EmbedderScorer], consensus: np.ndarray | No
         # is a backlogged OPTION, not a fix — swapping it re-blesses the certifier and must re-earn
         # the injection-battery credentials (consumer repo,
         # docs/plans/2026-07-02-kernelcore-refactor-backlog.md §P2.5).
-        consensus = np.median(M, axis=0)
+        consensus = np.median(M, axis=-3)          # the F axis -- 3rd-from-last, batch-agnostic
     disc = row_discrepancy(M, consensus)
-    nf = np.median(disc, axis=1)
+    nf = np.median(disc, axis=-1)                  # the C axis -- last, batch-agnostic
     return AnomalyResult(two_way_spike(disc), disc, nf, frame_reliability(nf), consensus)
 
 
