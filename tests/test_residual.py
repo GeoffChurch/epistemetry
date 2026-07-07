@@ -138,9 +138,34 @@ def test_two_way_spike_matches_translation():
 # -------------------------------------------------------------------------------------------
 
 
+def _floor_triggering_panel(rng, scale, const, shape=(4, 6), deg_row=0, deg_col=3):
+    """A (F,C) disc panel at a given overall SCALE, with one near-constant row and one
+    near-constant column: tiny (scale*1e-6) jitter, not exactly constant, so that row's/column's
+    own MAD is ~0 -- far below the panel's relative floor, so robust_z's `np.maximum(mad, floor)`
+    picks `floor` there -- while the residuals themselves are still nonzero, so the OUTPUT is
+    actually sensitive to which floor value (per-panel vs pooled-global) gets used."""
+    p = const + scale * rng.standard_normal(shape)
+    p[deg_row, :] = const + (scale * 1e-6) * rng.standard_normal(shape[1])
+    p[:, deg_col] = const + (scale * 1e-6) * rng.standard_normal(shape[0])
+    return p
+
+
 def test_two_way_spike_batch_equals_loop():
+    """Regression test for `floor_axis=(-2,-1)` (moments.py::robust_z / this repo's f32e809): the
+    degenerate-cell floor must be computed PER PANEL, not pooled across the whole batch, or one
+    panel's scale leaks into another's floor. A fixture of plain rng.standard_normal panels never
+    drives any row/column MAD below the floor at all, so the floor branch never fires and this
+    test can't tell floor_axis=(-2,-1) apart from the old buggy global flatten (floor_axis=None) --
+    it would still pass even if that bug were reintroduced. This fixture instead builds panels
+    that (a) actually trigger the floor branch (a near-constant row + column per panel) and (b)
+    differ in overall SCALE across panels, so a globally-pooled floor lands somewhere between the
+    panels' true per-panel floors -- different from either -- giving the assertion real teeth."""
     rng = np.random.default_rng(1)
-    discs = [rng.standard_normal((4, 6)) for _ in range(3)]
+    discs = [
+        _floor_triggering_panel(rng, scale=0.01, const=0.1),
+        _floor_triggering_panel(rng, scale=5.0, const=50.0),
+        _floor_triggering_panel(rng, scale=0.2, const=-3.0),
+    ]
     batched = two_way_spike(np.stack(discs))
     for b, disc in enumerate(discs):
         np.testing.assert_array_equal(batched[b], two_way_spike(disc))
@@ -354,7 +379,10 @@ def test_relational_anomaly_batch_equals_loop_and_matches_list_path():
     for b, M in enumerate(panels):
         r_single = relational_anomaly(M)                    # ndarray path, single
         np.testing.assert_array_equal(r_batch.score[b], r_single.score)
+        np.testing.assert_array_equal(r_batch.discrepancy[b], r_single.discrepancy)
+        np.testing.assert_array_equal(r_batch.noise_floor[b], r_single.noise_floor)
         np.testing.assert_array_equal(r_batch.reliability[b], r_single.reliability)
+        np.testing.assert_array_equal(r_batch.consensus[b], r_single.consensus)
     # list path (current API) still byte-identical to the single-ndarray path: build real
     # EmbedderScorers from L2-normalized (C,d) embeddings (mirrors _build_scorers/_frame above)
     # and compare against feeding their pre-stacked matrix ndarray straight to the same function.
