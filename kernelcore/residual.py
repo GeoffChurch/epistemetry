@@ -109,7 +109,7 @@ class AnomalyResult:
     discrepancy: np.ndarray      # (F, C) row-discrepancy vs the consensus
     noise_floor: np.ndarray      # (F,)   median row-discrepancy per frame
     reliability: np.ndarray      # (F,)   (1 - noise_floor)² = R² with the consensus
-    consensus: np.ndarray        # (C, C) kernel used as the reference
+    consensus: np.ndarray        # (C, C) reference matrix (entrywise-median center: NOT guaranteed PSD — see relational_anomaly)
 
     def __post_init__(self):
         F, C = self.score.shape                                  # the load-bearing shapes
@@ -170,6 +170,19 @@ def relational_anomaly(scorers: list[EmbedderScorer], consensus: np.ndarray | No
     kernels) against a DIFFERENT reference (e.g. the golden consensus)."""
     M = stack_matrices(scorers)
     if consensus is None:
+        # Entrywise median of the stacked kernels — a deliberately ROBUST center, not a
+        # cone-respecting one: the elementwise median of PSD matrices need not be PSD. Measured on
+        # the pinned-14 FLORES grid (200 langs × 150 concepts, 2026-07-07): EVERY language's
+        # consensus exits the cone, but mildly — λ_min median −0.36 (worst −1.10, asm_Beng) vs
+        # λ_max ≈ 59, i.e. ~−0.5% (worst −1.9%) relative negative eigenmass. Harmless here because
+        # downstream reads only ROWS of it (weighted Pearson needs no PSD-ness), and the entrywise
+        # robustness is the certified artifact filter (ARTIFACT AUC 0.52 vs the mean's 0.89 leak).
+        # Do NOT consume `consensus` as a Gram/kernel (Cholesky, kernel methods, embedding) without
+        # projecting via fit_psd_lowrank — the sanctioned PSD-ification (coembedding_em's M-step).
+        # A cone-respecting robust center (Frobenius geometric median / Bures–Wasserstein median)
+        # is a backlogged OPTION, not a fix — swapping it re-blesses the certifier and must re-earn
+        # the injection-battery credentials (consumer repo,
+        # docs/plans/2026-07-02-kernelcore-refactor-backlog.md §P2.5).
         consensus = np.median(M, axis=0)
     disc = row_discrepancy(M, consensus)
     nf = np.median(disc, axis=1)
@@ -183,7 +196,7 @@ def coembedding_em(scorers: list[EmbedderScorer], *, rank: int = 40, iters: int 
     (embedder,language) frames — the single- and multi-embedder EMs are THIS one function with more
     frames, not two implementations."""
     M = stack_matrices(scorers)
-    consensus = np.median(M, axis=0)
+    consensus = np.median(M, axis=0)      # entrywise-median start (PSD caveat: see relational_anomaly)
     for _ in range(iters):
         r = frame_reliability(np.median(row_discrepancy(M, consensus), axis=1))
         Wk = (r[:, None, None] * M).sum(0) / r.sum()
