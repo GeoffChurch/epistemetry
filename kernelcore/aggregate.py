@@ -3,12 +3,24 @@ docs/superpowers/specs/2026-07-18-aggregator-monoid-generalization-design.md, Ta
 docs/superpowers/plans/2026-07-18-aggregator-monoid-generalization.md) -- generalizes
 `kernelcore.opinion.Opinion`/`merge`'s fiber-retaining monoid to a family of `prepare`/`combine`/
 `present` aggregators that differ in what their accumulator RETAINS, not in the monoid shape
-itself. `Opinion` keeps the exact per-frame fiber (`values`/`weights`) alongside the moment
-sufficient statistics because the ROBUST verdict functionals (weighted median/IQR) are not exactly
-mergeable in fixed dimension; this module's family collapses immediately to just the moments
-(`kernelcore.opinion.MomentAcc`) because a weighted MEAN and a Σw confidence readout ARE exact
-functions of a finite sufficient statistic -- no fiber needed, O(1) combine, O(1) storage
-regardless of frame count.
+itself. Two accumulator families live in this module:
+
+  - The COLLAPSING (moment) family (`WeightedMean`, `Confidence`, Task 1): accumulator is
+    `kernelcore.opinion.MomentAcc`, the finite sufficient statistic (Σw, Σw·x, Σw·x²) -- a
+    weighted MEAN and a Σw confidence readout ARE exact functions of it, so `prepare` reduces the
+    frame axis immediately, `combine` is O(1) elementwise addition, and no per-frame fiber is ever
+    retained.
+  - The RETAINING (fiber) family (`WeightedMedian`, `WeightedIQR`, `Consensus`, Task 2):
+    accumulator is `kernelcore.opinion.Opinion` itself -- kept because the ROBUST verdict
+    functionals (weighted median/IQR) are order statistics with no finite sufficient statistic
+    (not exactly mergeable in fixed dimension), so `combine` (`opinion.merge`) concatenates the
+    exact fiber along the frame axis (O(F)) instead of collapsing it. `Consensus` is the
+    `ConsensusResult` triple (score=median, confidence=Σw, conflict=IQR) as ONE aggregator over
+    that shared fiber accumulator; its `present` reproduces `kernelcore.verdict.verdict`
+    bit-identically (atol=0) -- see `Consensus`'s own docstring.
+
+There is no `needs_fiber` flag anywhere in this surface: the accumulator TYPE an aggregator's
+`prepare`/`combine` return IS its retention policy, structurally.
 
 Only numpy is imported here (tests/test_hygiene.py enforces that repo-wide).
 """
@@ -19,7 +31,9 @@ from typing import Any
 
 import numpy as np
 
-from kernelcore.opinion import MomentAcc, merge_moment
+from kernelcore.moments import weighted_quantile
+from kernelcore.opinion import MomentAcc, Opinion, merge, merge_moment
+from kernelcore.verdict import ConsensusResult
 
 
 class Aggregator(ABC):
@@ -106,3 +120,104 @@ class Confidence(Aggregator):
 
     def identity(self) -> MomentAcc:
         return MomentAcc.EMPTY
+
+
+def _fiber_prepare(values: np.ndarray, weights: np.ndarray, axis: int) -> Opinion:
+    """Shared `prepare` body for the fiber (retaining) aggregator family: move the frame axis to
+    position 0, then hand the (F,N,C)/(F,N) stack to `Opinion.from_fiber` -- unlike
+    `_moment_prepare`, nothing is reduced or discarded past this call; `Opinion.from_fiber` keeps
+    the exact fiber (`values`/`weights`) alongside the same moment sufficient statistics the
+    collapsing family computes. `list(v)` (not the raw moved-axis array) is passed because
+    `from_fiber`'s contract is a list of per-frame (N,C) arrays -- mirroring the shape
+    `consensus_anomaly` itself builds from (`S = np.stack(scores)`, `scores` a Python list)."""
+    v = np.moveaxis(np.asarray(values, dtype=float), axis, 0)  # (F,N,C)
+    w = np.moveaxis(np.asarray(weights, dtype=float), axis, 0)  # (F,N)
+    return Opinion.from_fiber(list(v), w)
+
+
+def _fiber_qtiles(opinion: Opinion) -> tuple[np.ndarray, np.ndarray]:
+    """`verdict.py`'s exact `Sf`/`Wf` reshape, op-for-op: move the frame axis to LAST position (the
+    `weighted_quantile` contract) rather than first, and broadcast `Wf` over the concept axis --
+    shared by every `present` in this family so all three readouts reduce identically."""
+    Sf = np.moveaxis(opinion.values, 0, -1)  # (N,C,F)
+    Wf = np.moveaxis(opinion.weights, 0, -1)[:, None, :]  # (N,1,F) broadcasts to (N,C,F)
+    return Sf, Wf
+
+
+class WeightedMedian(Aggregator):
+    """Retaining aggregator: presents the reliability-weighted LOWER median across frames per
+    (language, concept), NaN where a language has (near-)zero total weight (`sum_w<=1e-9`) --
+    exactly `kernelcore.verdict.verdict`'s `score` field, factored out as its own aggregator. The
+    lower-median is a deliberate, NOT-a-bug choice (adversarial-floor robustness against a single
+    outlier embedder) -- see `verdict.verdict`'s own docstring; this class does not re-derive that
+    choice, it reproduces it."""
+
+    def prepare(self, values: np.ndarray, weights: np.ndarray, *, axis: int = 0) -> Opinion:
+        return _fiber_prepare(values, weights, axis)
+
+    def combine(self, a: Opinion, b: Opinion) -> Opinion:
+        return merge(a, b)
+
+    def present(self, acc: Opinion) -> np.ndarray:
+        Sf, Wf = _fiber_qtiles(acc)
+        keep = (acc.sum_w > 1e-9)[:, None]
+        return np.where(keep, weighted_quantile(Sf, Wf, 0.5), np.nan)
+
+    def identity(self) -> Opinion:
+        return Opinion.EMPTY
+
+
+class WeightedIQR(Aggregator):
+    """Retaining aggregator: presents the reliability-weighted inter-quartile WIDTH (q0.75-q0.25)
+    across frames per (language, concept) -- exactly `kernelcore.verdict.verdict`'s `conflict`
+    field. Wide ONLY when reliable frames genuinely disagree (see `kernelcore.moments.
+    weighted_quantile`'s docstring for why IQR, not weighted MAD, isolates that from ⊥/low
+    coverage and from a lone outlier)."""
+
+    def prepare(self, values: np.ndarray, weights: np.ndarray, *, axis: int = 0) -> Opinion:
+        return _fiber_prepare(values, weights, axis)
+
+    def combine(self, a: Opinion, b: Opinion) -> Opinion:
+        return merge(a, b)
+
+    def present(self, acc: Opinion) -> np.ndarray:
+        Sf, Wf = _fiber_qtiles(acc)
+        keep = (acc.sum_w > 1e-9)[:, None]
+        return np.where(
+            keep, weighted_quantile(Sf, Wf, 0.75) - weighted_quantile(Sf, Wf, 0.25), np.nan
+        )
+
+    def identity(self) -> Opinion:
+        return Opinion.EMPTY
+
+
+class Consensus(Aggregator):
+    """The `ConsensusResult` triple (score=median, confidence=Σw, conflict=IQR) as ONE aggregator
+    over the shared fiber accumulator `Opinion` -- retains the fiber because median/IQR need it
+    (Pitman-Koopman-Darmois: order statistics have no finite sufficient statistic, unlike the
+    moment family's mean/confidence). `present` reproduces `kernelcore.verdict.verdict` (hence
+    `kernelcore.verdict.consensus_anomaly`) bit-identically (atol=0): same `moveaxis(·,0,-1)` +
+    last-axis `weighted_quantile` calls, same `sum_w>1e-9` degenerate-language mask, computed
+    inline here (mirroring `verdict.verdict`'s own body) rather than by composing
+    `WeightedMedian`/`WeightedIQR` -- avoids reshaping the fiber via `_fiber_qtiles` twice for one
+    `present` call, matching `verdict.verdict`'s own single-Sf/Wf structure exactly."""
+
+    def prepare(self, values: np.ndarray, weights: np.ndarray, *, axis: int = 0) -> Opinion:
+        return _fiber_prepare(values, weights, axis)
+
+    def combine(self, a: Opinion, b: Opinion) -> Opinion:
+        return merge(a, b)
+
+    def present(self, acc: Opinion) -> ConsensusResult:
+        Sf, Wf = _fiber_qtiles(acc)
+        keep = (acc.sum_w > 1e-9)[:, None]  # (N,1) degenerate-language mask
+        score = weighted_quantile(Sf, Wf, 0.5)
+        conflict = weighted_quantile(Sf, Wf, 0.75) - weighted_quantile(Sf, Wf, 0.25)
+        return ConsensusResult(
+            score=np.where(keep, score, np.nan),
+            confidence=acc.sum_w,
+            conflict=np.where(keep, conflict, np.nan),
+        )
+
+    def identity(self) -> Opinion:
+        return Opinion.EMPTY
