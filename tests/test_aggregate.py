@@ -266,6 +266,91 @@ def test_fiber_monoid_associativity_and_identity():
     assert whole == left
 
 
+# -------------------------------------------------------------------------------------------
+# 4. Migration gate (plan Task 3, Step 1): frozen literal reference captured from the
+#    PRE-MIGRATION consensus_anomaly/verdict on a fixture not used elsewhere in this file, so this
+#    comparison is against a hardcoded value, not a live re-call of the (post-migration) function
+#    under test -- a live re-call would be tautological once verdict.py delegates to Consensus
+#    (consensus_anomaly and verdict would both literally reduce to Consensus().present(...), so
+#    comparing them against EACH OTHER post-migration proves nothing). Captured via a throwaway
+#    (uncommitted) script run against base a29ad82 (pre-Task-3, verdict.py's own inline reduction):
+#
+#        rng = np.random.default_rng(20260718)
+#        F, N, C = 3, 4, 3
+#        scores = [rng.standard_normal((N, C)) for _ in range(F)]
+#        noise_floors = rng.uniform(0.0, 0.8, size=(F, N)); noise_floors[:, 3] = 1.0
+#        ca = consensus_anomaly(scores, noise_floors)
+#        weights = frame_reliability(noise_floors)
+#        v = verdict(Opinion.from_fiber(scores, weights))
+#        print(ca.score.tolist(), ca.confidence.tolist(), ca.conflict.tolist())
+#        print(v.score.tolist(), v.confidence.tolist(), v.conflict.tolist())
+#
+# which printed (numpy 2.x, this repo's env) -- ca and v agreed field-for-field (re-confirming
+# Task 2's bit-identity gate one more time, on fresh data, before the migration that makes such
+# agreement structural rather than coincidental). Language 3's noise_floor is fixed at 1.0 every
+# frame (fully unreliable) -> reliability 0 -> confidence 0 -> score/conflict NaN via the
+# sum_w<=1e-9 degenerate mask, so this fixture also exercises that guard on genuinely-random (not
+# hand-picked 0/1) data.
+# -------------------------------------------------------------------------------------------
+
+_MIGRATION_SCORES = [
+    np.array([[1.3018691205014803, 0.9725759772440161, -0.03871380512095362],
+              [-0.6876492507542383, 1.212814356105692, -3.180693393427618],
+              [0.6233296203543326, -1.8677571458610267, -0.6421155744267669],
+              [0.5931196762049228, -2.056807067501596, -0.9638622818632393]]),
+    np.array([[1.144722275869721, 0.3740397393694232, 0.4797343394761778],
+              [-0.003225309309658699, -0.5945355205906132, 1.7219854093137636],
+              [0.2436776052163348, 1.0047914434611582, -0.8323711736750761],
+              [0.40950802366116335, -0.6729914774540666, 0.0614503626542449]]),
+    np.array([[-0.09390834401934897, 2.378633435650083, 0.2963283477243544],
+              [-0.11235436710480427, -0.6775891917327089, 1.5030582530461736],
+              [0.23091902536514897, -0.6381992373390819, -0.6836627677038997],
+              [2.147067660766278, 1.2419401051351815, -1.260064933715429]]),
+]
+_MIGRATION_NOISE_FLOORS = np.array([
+    [0.7436736873142769, 0.2593165665669422, 0.31183341759650374, 1.0],
+    [0.47610692667800847, 0.08683456629141784, 0.4757002486556512, 1.0],
+    [0.7219978235984068, 0.050540239478097077, 0.6912687352579241, 1.0],
+])
+
+_MIGRATION_EXPECTED_SCORE = np.array([
+    [1.144722275869721, 0.3740397393694232, 0.4797343394761778],
+    [-0.11235436710480427, -0.5945355205906132, 1.5030582530461736],
+    [0.6233296203543326, -1.8677571458610267, -0.6421155744267669],
+    [np.nan, np.nan, np.nan],
+])
+_MIGRATION_EXPECTED_CONFIDENCE = np.array(
+    [0.4174523409338433, 2.2839568947326754, 0.8437784682258959, 0.0]
+)
+_MIGRATION_EXPECTED_CONFLICT = np.array([
+    [0.0, 0.5985362378745929, 0.18340599175182337],
+    [0.10912905779514558, 0.08305367114209572, 0.21892715626759007],
+    [0.3796520151379978, 2.872548589322185, 0.19025559924830915],
+    [np.nan, np.nan, np.nan],
+])
+
+
+def test_migration_preserves_outputs():
+    """The Task-3 migration gate: `consensus_anomaly`/`verdict` must reproduce these FROZEN
+    LITERAL values -- captured from the PRE-migration implementation (base a29ad82; see this
+    section's own header comment for the exact capture script) -- atol=0, both BEFORE this test is
+    first run (pins the current behavior) and AFTER verdict.py is rewritten to delegate to
+    `Consensus().present` (proves the migration changed nothing observable). Comparing against a
+    hardcoded literal, not a second live call into consensus_anomaly/verdict, is deliberate: see
+    the header comment above for why a mutual comparison would go tautological post-migration."""
+    result = consensus_anomaly(_MIGRATION_SCORES, _MIGRATION_NOISE_FLOORS)
+    np.testing.assert_array_equal(result.score, _MIGRATION_EXPECTED_SCORE)
+    np.testing.assert_array_equal(result.confidence, _MIGRATION_EXPECTED_CONFIDENCE)
+    np.testing.assert_array_equal(result.conflict, _MIGRATION_EXPECTED_CONFLICT)
+
+    weights = frame_reliability(_MIGRATION_NOISE_FLOORS)
+    opinion = Opinion.from_fiber(_MIGRATION_SCORES, weights)
+    v = verdict(opinion)
+    np.testing.assert_array_equal(v.score, _MIGRATION_EXPECTED_SCORE)
+    np.testing.assert_array_equal(v.confidence, _MIGRATION_EXPECTED_CONFIDENCE)
+    np.testing.assert_array_equal(v.conflict, _MIGRATION_EXPECTED_CONFLICT)
+
+
 def test_consensus_retains_fiber_mean_collapses():
     """The "retention owned by the aggregation" assertion (plan Task 2, Step 5): Consensus's
     accumulator is an Opinion (has `.values`/`.weights`, the exact fiber); WeightedMean's
