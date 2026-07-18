@@ -198,3 +198,37 @@ EMPTY = Opinion(
     sum_wx2=np.zeros((0, 0)),
 )
 Opinion.EMPTY = EMPTY  # also reachable as Opinion.EMPTY, mirroring Opinion.from_fiber/from_dict
+
+
+@dataclass(frozen=True, eq=False)
+class MomentAcc:
+    """Collapsing accumulator: the moment sufficient statistics only, NO fiber. Retention-free --
+    mean/variance/confidence are functions of a finite sufficient statistic (exponential family), so
+    this monoid combines in O(1) and never stores per-frame values."""
+
+    n: int
+    sum_w: np.ndarray  # (N,)
+    sum_wx: np.ndarray  # (N,C)
+    sum_wx2: np.ndarray  # (N,C)
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, MomentAcc):
+            return NotImplemented
+        return (
+            self.n == other.n
+            and np.array_equal(self.sum_w, other.sum_w)
+            and np.array_equal(self.sum_wx, other.sum_wx)
+            and np.array_equal(self.sum_wx2, other.sum_wx2)
+        )
+
+
+def merge_moment(a: MomentAcc, b: MomentAcc) -> MomentAcc:
+    if a.n == 0:
+        return b
+    if b.n == 0:
+        return a
+    return MomentAcc(a.n + b.n, a.sum_w + b.sum_w, a.sum_wx + b.sum_wx, a.sum_wx2 + b.sum_wx2)
+
+
+EMPTY_MOMENT = MomentAcc(0, np.zeros(0), np.zeros((0, 0)), np.zeros((0, 0)))
+MomentAcc.EMPTY = EMPTY_MOMENT
