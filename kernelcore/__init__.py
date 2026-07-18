@@ -10,7 +10,7 @@ This module is a PURE re-export surface -- no logic, no computation of its own. 
 1.12 (re-pointing the consumer's importers) is a single-line-per-file change: every public QC symbol
 is reachable directly off top-level ``kernelcore`` (``from kernelcore import X``), not just off the
 submodule that happens to define it (``from kernelcore.residual import X``) -- callers should not
-need to know which of the seven submodules below houses a given name.
+need to know which of the eight submodules below houses a given name.
 
 ``__all__`` is the authoritative surface: every public symbol each extracted module defines, i.e.
 the union of (a) every QC symbol the consumer's dependent files (``scripts/*.py``, ``tests/*.py``,
@@ -27,6 +27,15 @@ re-exported here: ``load_originals`` (FLORES-corpus IO) and ``telephone_trajecto
 """
 from __future__ import annotations
 
+from kernelcore.aggregate import (
+    Aggregator,
+    Confidence,
+    Consensus,
+    WeightedIQR,
+    WeightedMean,
+    WeightedMedian,
+    moment_prior,
+)
 from kernelcore.anchor import anchored_confirm, forward_accuracy
 from kernelcore.coherence import (
     CollisionFidelityEstimator,
@@ -41,7 +50,7 @@ from kernelcore.moments import (
     weighted_median,
     weighted_quantile,
 )
-from kernelcore.opinion import Opinion, merge
+from kernelcore.opinion import MomentAcc, Opinion, merge, merge_moment
 from kernelcore.residual import (
     AnomalyResult,
     EmbedderScorer,
@@ -89,8 +98,18 @@ __all__ = [
     # kernelcore.opinion
     "Opinion",
     "merge",
+    "MomentAcc",
+    "merge_moment",
     # kernelcore.verdict
     "verdict",
     "consensus_anomaly",
     "ConsensusResult",
+    # kernelcore.aggregate
+    "Aggregator",
+    "WeightedMean",
+    "WeightedMedian",
+    "WeightedIQR",
+    "Consensus",
+    "Confidence",
+    "moment_prior",
 ]

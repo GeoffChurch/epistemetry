@@ -101,3 +101,17 @@ def test_covers_dependent_imports():
     assert not missing, (
         f"kernelcore.__all__ is missing symbols the consumer's dependent files import: {missing}"
     )
+
+
+def test_init_reexports_aggregate():
+    """Task 4 (plan docs/superpowers/plans/2026-07-18-aggregator-monoid-generalization.md), the
+    KNOWN gap Task 3 flagged: the `kernelcore.aggregate`/`kernelcore.opinion` public surface must be
+    reachable directly off top-level `kernelcore`, same as every other submodule's surface already
+    is (this file's own header docstring) -- not just off `kernelcore.aggregate`/`kernelcore.opinion`
+    themselves."""
+    from kernelcore import Consensus, MomentAcc, WeightedMean, moment_prior
+
+    assert Consensus is kernelcore.aggregate.Consensus
+    assert WeightedMean is kernelcore.aggregate.WeightedMean
+    assert moment_prior is kernelcore.aggregate.moment_prior
+    assert MomentAcc is kernelcore.opinion.MomentAcc

@@ -21,7 +21,14 @@ from __future__ import annotations
 
 import numpy as np
 
-from kernelcore.aggregate import Confidence, Consensus, WeightedIQR, WeightedMean, WeightedMedian
+from kernelcore.aggregate import (
+    Confidence,
+    Consensus,
+    WeightedIQR,
+    WeightedMean,
+    WeightedMedian,
+    moment_prior,
+)
 from kernelcore.moments import frame_reliability
 from kernelcore.opinion import EMPTY_MOMENT, MomentAcc, Opinion, merge_moment
 from kernelcore.verdict import ConsensusResult, consensus_anomaly, verdict
@@ -362,3 +369,49 @@ def test_consensus_retains_fiber_mean_collapses():
     assert not hasattr(acc_mean, "values") and not hasattr(acc_mean, "weights")
     assert isinstance(acc_consensus, Opinion)
     assert isinstance(acc_mean, MomentAcc)
+
+
+# -------------------------------------------------------------------------------------------
+# 5. Prior-as-mergeable-evidence (plan Task 4): `moment_prior` is a standalone constructor, NOT an
+#    aggregator/`present` parameter -- a conjugate prior is ONE pseudo-observation of weight `tau`
+#    at value `prior`, merged into real evidence via the same `merge_moment` any two MomentAccs
+#    combine through. `WeightedMean` (and `Confidence`) take no prior argument anywhere in their
+#    surface; the closed-form Dirichlet/NIG posterior mean falls out of `present(merge_moment(...))`
+#    for free, because moment_prior's pseudo-evidence has the same shape as real evidence.
+# -------------------------------------------------------------------------------------------
+
+
+def test_prior_is_merged_pseudo_evidence():
+    tau, prior = 2.0, np.array([[0.5, 0.5]])  # (N=1, C=2)
+    src = WeightedMean().prepare(np.array([[[1.0, 3.0]]]), np.array([[4.0]]), axis=0)  # w=4
+    post = WeightedMean().present(merge_moment(moment_prior(tau, prior, shape=(1, 2)), src))
+    ref = (tau * prior + 4.0 * np.array([[1.0, 3.0]])) / (tau + 4.0)
+    assert np.allclose(post, ref)
+
+
+def test_moment_prior_is_one_pseudo_observation_broadcast_over_languages():
+    """`moment_prior`'s own contract, independent of merging: `n=1` (one pseudo-observation, not
+    one per language), `sum_w = tau` broadcast to every language, `sum_wx = tau*prior`, `sum_wx2 =
+    tau*prior**2` -- and a scalar/1-row `prior` broadcasts across N languages via `shape`."""
+    tau = 3.0
+    prior = np.array([1.0, -2.0, 0.5])  # (C=3,), broadcasts to N=2 languages
+    acc = moment_prior(tau, prior, shape=(2, 3))
+    assert acc.n == 1
+    np.testing.assert_array_equal(acc.sum_w, np.array([3.0, 3.0]))
+    np.testing.assert_array_equal(acc.sum_wx, tau * np.broadcast_to(prior, (2, 3)))
+    np.testing.assert_array_equal(acc.sum_wx2, tau * np.broadcast_to(prior, (2, 3)) ** 2)
+
+
+def test_moment_prior_merge_is_associative_and_order_independent():
+    """Merging the prior is just another `merge_moment` call, so it inherits the monoid's
+    associativity/commutativity for free -- pins that `moment_prior`'s output really is a plain
+    MomentAcc and not some special-cased half-evidence that only works pre-merged first."""
+    tau, prior = 1.5, np.array([[2.0, 2.0]])
+    p = moment_prior(tau, prior, shape=(1, 2))
+    a = WeightedMean().prepare(np.array([[[1.0, 1.0]]]), np.array([[2.0]]), axis=0)
+    b = WeightedMean().prepare(np.array([[[5.0, 5.0]]]), np.array([[1.0]]), axis=0)
+
+    left = merge_moment(merge_moment(p, a), b)
+    right = merge_moment(p, merge_moment(a, b))
+    also = merge_moment(merge_moment(a, b), p)
+    assert left == right == also
