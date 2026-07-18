@@ -211,6 +211,22 @@ class MomentAcc:
     sum_wx: np.ndarray  # (N,C)
     sum_wx2: np.ndarray  # (N,C)
 
+    def __post_init__(self) -> None:
+        if self.sum_w.ndim != 1:
+            raise ValueError(f"sum_w must be 1-D (N,), got shape {self.sum_w.shape}")
+        N = self.sum_w.shape[0]
+        if self.sum_wx.ndim != 2 or self.sum_wx.shape[0] != N:
+            raise ValueError(
+                f"sum_wx must be 2-D (N,C) with N={N} (matching sum_w), got shape "
+                f"{self.sum_wx.shape}"
+            )
+        if self.sum_wx2.shape != self.sum_wx.shape:
+            raise ValueError(
+                f"sum_wx2 shape {self.sum_wx2.shape} != sum_wx.shape {self.sum_wx.shape}"
+            )
+        if not isinstance(self.n, int):
+            raise ValueError(f"n must be an int, got {type(self.n)}")
+
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, MomentAcc):
             return NotImplemented

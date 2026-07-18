@@ -122,6 +122,22 @@ class Confidence(Aggregator):
         return MomentAcc.EMPTY
 
 
+def moment_prior(tau: float, prior: np.ndarray, *, shape: tuple[int, int]) -> MomentAcc:
+    """A conjugate prior as ONE pseudo-observation of weight `tau` at value `prior` (N,C) -- a
+    Dirichlet/Normal-Inverse-Gamma prior expressed in the same `MomentAcc` sufficient-statistic
+    coordinates real evidence lives in, so `merge_moment(moment_prior(...), source_acc)` fuses it by
+    the identical O(1) addition any two accumulators combine through, and the closed-form posterior
+    mean falls straight out of `WeightedMean().present` on the merged result -- `(tau*prior +
+    Σw*x) / (tau + Σw)`. Aggregators themselves take NO prior parameter anywhere in their surface
+    (`WeightedMean`/`Confidence` above); the prior enters only here, at merge time, as ordinary
+    pseudo-evidence. `n=1`: one pseudo-observation, not one per language -- `sum_w`/`sum_wx`/
+    `sum_wx2` are (N,C)-shaped (broadcasting a scalar/under-shaped `prior` across `shape`'s N
+    languages via `np.broadcast_to`) exactly like a single real frame's contribution would be."""
+    N, C = shape
+    prior = np.broadcast_to(np.asarray(prior, dtype=float), (N, C))
+    return MomentAcc(1, np.full(N, float(tau)), tau * prior, tau * prior**2)
+
+
 def _fiber_prepare(values: np.ndarray, weights: np.ndarray, axis: int) -> Opinion:
     """Shared `prepare` body for the fiber (retaining) aggregator family: move the frame axis to
     position 0, then hand the (F,N,C)/(F,N) stack to `Opinion.from_fiber` -- unlike
@@ -189,22 +205,6 @@ class WeightedIQR(Aggregator):
 
     def identity(self) -> Opinion:
         return Opinion.EMPTY
-
-
-def moment_prior(tau: float, prior: np.ndarray, *, shape: tuple[int, int]) -> MomentAcc:
-    """A conjugate prior as ONE pseudo-observation of weight `tau` at value `prior` (N,C) -- a
-    Dirichlet/Normal-Inverse-Gamma prior expressed in the same `MomentAcc` sufficient-statistic
-    coordinates real evidence lives in, so `merge_moment(moment_prior(...), source_acc)` fuses it by
-    the identical O(1) addition any two accumulators combine through, and the closed-form posterior
-    mean falls straight out of `WeightedMean().present` on the merged result -- `(tau*prior +
-    Σw*x) / (tau + Σw)`. Aggregators themselves take NO prior parameter anywhere in their surface
-    (`WeightedMean`/`Confidence` above); the prior enters only here, at merge time, as ordinary
-    pseudo-evidence. `n=1`: one pseudo-observation, not one per language -- `sum_w`/`sum_wx`/
-    `sum_wx2` are (N,C)-shaped (broadcasting a scalar/under-shaped `prior` across `shape`'s N
-    languages via `np.broadcast_to`) exactly like a single real frame's contribution would be."""
-    N, C = shape
-    prior = np.broadcast_to(np.asarray(prior, dtype=float), (N, C))
-    return MomentAcc(1, np.full(N, float(tau)), tau * prior, tau * prior**2)
 
 
 class Consensus(Aggregator):

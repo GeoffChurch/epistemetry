@@ -20,6 +20,7 @@ prepare + Python fold over frames, for either family.
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from kernelcore.aggregate import (
     Confidence,
@@ -415,3 +416,29 @@ def test_moment_prior_merge_is_associative_and_order_independent():
     right = merge_moment(p, merge_moment(a, b))
     also = merge_moment(merge_moment(a, b), p)
     assert left == right == also
+
+
+# -------------------------------------------------------------------------------------------
+# 6. Direct-construction validation -- MomentAcc.__post_init__ shape checks (mirroring
+#    Opinion.__post_init__ in kernelcore/opinion.py). MomentAcc is publicly exported
+#    (`from kernelcore import MomentAcc`) but until now did no shape checking of its own, unlike
+#    Opinion; a bad direct construction (e.g. from a hand-built dict, or any future caller that
+#    bypasses _moment_prepare/moment_prior) should fail loud, not silently corrupt.
+# -------------------------------------------------------------------------------------------
+
+
+def test_moment_acc_post_init_rejects_wrong_shape_sum_w():
+    """sum_w must be 1-D (N,); a 2-D sum_w (here mirroring the shape of sum_wx/sum_wx2 by
+    mistake) must raise ValueError, not silently construct a broken accumulator."""
+    with pytest.raises(ValueError):
+        MomentAcc(1, np.zeros((2, 2)), np.zeros((2, 3)), np.zeros((2, 3)))
+
+
+def test_moment_acc_post_init_accepts_every_shape_the_code_builds():
+    """The validator must accept every MomentAcc the code already constructs: EMPTY_MOMENT
+    (N=0, C=0), a real _moment_prepare accumulator, and a moment_prior accumulator -- these three
+    are the only direct-construction call sites in kernelcore today."""
+    MomentAcc(0, np.zeros(0), np.zeros((0, 0)), np.zeros((0, 0)))  # EMPTY_MOMENT's own shape
+    assert EMPTY_MOMENT  # constructs without raising (module import already proves this)
+    WeightedMean().prepare(_A_VALUES, _A_WEIGHTS, axis=0)  # _moment_prepare
+    moment_prior(2.0, np.array([0.5, 0.5]), shape=(3, 2))
