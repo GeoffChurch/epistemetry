@@ -1,6 +1,6 @@
 """The Aggregator abstraction (design doc
-docs/superpowers/specs/2026-07-18-aggregator-monoid-generalization-design.md, Task 1 of
-docs/superpowers/plans/2026-07-18-aggregator-monoid-generalization.md) -- generalizes
+notes Task 1 of
+notes -- generalizes
 `kernelcore.opinion.Opinion`/`merge`'s fiber-retaining monoid to a family of `prepare`/`combine`/
 `present` aggregators that differ in what their accumulator RETAINS, not in the monoid shape
 itself. Two accumulator families live in this module:

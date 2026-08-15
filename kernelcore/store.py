@@ -1,5 +1,5 @@
 """store.py -- persistence for the Opinion object (Task 1.10 of
-docs/superpowers/specs/2026-07-04-kernelcore-refactor-design.md, in the consumer repo).
+notes in the consumer repo).
 BUILD-NEW: `consumer.scorer.consensus_anomaly` builds its per-cell (S, W) fiber transiently and
 discards it; `kernelcore.opinion.Opinion` (Task 1.3) is that fiber kept as a stored, mergeable
 object. This module is the persistence boundary for it -- `write_opinion`/`read_opinion`

@@ -41,5 +41,5 @@ relocation is proven bit-identical against that frozen certifier + golden.
 
 ## Design
 
-`docs/superpowers/specs/2026-07-04-kernelcore-refactor-design.md` and the Phase-0/1 plan
-`docs/superpowers/plans/2026-07-04-kernelcore-phases-0-1.md` (both in the `consumer` repo).
+`notes and the Phase-0/1 plan
+`notes (both in the `consumer` repo).

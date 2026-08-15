@@ -1,6 +1,6 @@
 """Tests for kernelcore.residual -- GENERATOR 1 (the residual field + its functionals), relocated
 VERBATIM from two consumer repo sources (Task 1.4 of
-docs/superpowers/specs/2026-07-04-kernelcore-refactor-design.md, in the consumer repo):
+notes in the consumer repo):
 consumer/scorer.py (EmbedderScorer, AnomalyResult, stack_matrices, row_discrepancy,
 fit_psd_lowrank, relational_anomaly, coembedding_em, anomaly_from_stack) and
 consumer/relational.py (weighted_pearson_rows, two_way_spike -- now LOCAL to residual.py).

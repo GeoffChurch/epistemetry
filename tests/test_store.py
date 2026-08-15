@@ -1,5 +1,5 @@
 """Tests for kernelcore.store -- persistence for the Opinion object (Task 1.10 of
-docs/superpowers/specs/2026-07-04-kernelcore-refactor-design.md, in the consumer repo).
+notes in the consumer repo).
 BUILD-NEW, scoped to the bit-identical-SAFE core: `write_opinion`/`read_opinion` serialize an
 `Opinion` (Task 1.3's `to_dict`/`from_dict`) to/from a brand-new `<out_dir>/opinions/<cell_id>.npz`
 path that no existing the consumer code has ever touched. Re-pointing the consumer's existing

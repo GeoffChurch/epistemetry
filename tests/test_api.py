@@ -104,7 +104,7 @@ def test_covers_dependent_imports():
 
 
 def test_init_reexports_aggregate():
-    """Task 4 (plan docs/superpowers/plans/2026-07-18-aggregator-monoid-generalization.md), the
+    """Task 4 (plan notes the
     KNOWN gap Task 3 flagged: the `kernelcore.aggregate`/`kernelcore.opinion` public surface must be
     reachable directly off top-level `kernelcore`, same as every other submodule's surface already
     is (this file's own header docstring) -- not just off `kernelcore.aggregate`/`kernelcore.opinion`

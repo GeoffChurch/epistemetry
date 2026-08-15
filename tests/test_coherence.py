@@ -1,6 +1,6 @@
 """Tests for kernelcore.coherence -- GENERATOR 3 (telephone retention/dispersion/half-life +
 collision/fidelity), relocated VERBATIM from two consumer repo sources (Task 1.6 of
-docs/superpowers/specs/2026-07-04-kernelcore-refactor-design.md, in the consumer repo):
+notes in the consumer repo):
 
   - consumer/telephone.py (~19-47): ONLY the three numpy-only numeric helpers --
     mean_pairwise_dispersion, half_life, hop0_pca_project. NOT relocated: `load_originals`

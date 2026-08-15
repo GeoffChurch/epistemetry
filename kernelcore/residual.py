@@ -223,7 +223,7 @@ def relational_anomaly(
         # A cone-respecting robust center (Frobenius geometric median / Bures–Wasserstein median)
         # is a backlogged OPTION, not a fix — swapping it re-blesses the certifier and must re-earn
         # the injection-battery credentials (consumer repo,
-        # docs/plans/2026-07-02-kernelcore-refactor-backlog.md §P2.5).
+        # notes §P2.5).
         consensus = np.median(M, axis=-3)          # the F axis -- 3rd-from-last, batch-agnostic
     disc = row_discrepancy(M, consensus)
     nf = np.median(disc, axis=-1)                  # the C axis -- last, batch-agnostic

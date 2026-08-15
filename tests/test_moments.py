@@ -1,6 +1,6 @@
 """Tests for kernelcore.moments -- shared numeric primitives relocated VERBATIM from
 consumer/relational.py (consumer repo, lines ~23-70; Task 1.2 of
-docs/superpowers/specs/2026-07-04-kernelcore-refactor-design.md, in the consumer repo).
+notes in the consumer repo).
 
 kernelcore is now a STANDALONE repo, so this file deliberately does NOT import `consumer`
 anywhere in its required (non-skippable) tests -- that would couple the two repos and break at the
