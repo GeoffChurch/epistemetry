@@ -52,6 +52,9 @@ from kernelcore.moments import (
 )
 from kernelcore.opinion import MomentAcc, Opinion, merge, merge_moment
 from kernelcore.redundancy import (
+    clip_bias,
+    debias_multiplicity,
+    estimate_multiplicity,
     common_factor_residual,
     effective_frames,
     effective_weight,
@@ -114,7 +117,10 @@ __all__ = [
     "MomentAcc",
     "merge_moment",
     # kernelcore.redundancy
+    "clip_bias",
+    "debias_multiplicity",
     "effective_frames",
+    "estimate_multiplicity",
     "effective_weight",
     "frame_gram",
     "frame_multiplicity",

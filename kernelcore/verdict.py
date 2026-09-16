@@ -125,7 +125,7 @@ def consensus_anomaly(scores: list[np.ndarray], noise_floors: np.ndarray,
     can live. Passing `scores` here would silently produce an invalid discount. See
     `kernelcore.redundancy`."""
     from kernelcore.aggregate import Consensus
-    from kernelcore.redundancy import common_factor_residual, frame_gram, frame_multiplicity
+    from kernelcore.redundancy import estimate_multiplicity
 
     W = frame_reliability(np.asarray(noise_floors))
     r = None
@@ -134,7 +134,7 @@ def consensus_anomaly(scores: list[np.ndarray], noise_floors: np.ndarray,
         if disc.shape[:2] != W.shape:
             raise ValueError(f"discrepancies {disc.shape} must be (F,N,C) matching noise_floors "
                              f"{W.shape}")
-        r = frame_multiplicity(frame_gram(common_factor_residual(disc, W), W))
+        r = estimate_multiplicity(disc, W)
     opinion = Opinion.from_fiber(scores, W, multiplicity=r)
     return Consensus().present(opinion)
 

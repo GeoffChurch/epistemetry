@@ -13,6 +13,9 @@ import pytest
 
 from kernelcore import Consensus, Opinion, consensus_anomaly, merge, verdict
 from kernelcore.redundancy import (
+    clip_bias,
+    debias_multiplicity,
+    estimate_multiplicity,
     common_factor_residual,
     effective_frames,
     effective_weight,
@@ -97,7 +100,7 @@ def test_residual_correlation_of_independent_frames_reads_near_zero():
     assert abs(off) < 0.02, f"residual off-diagonal {off:+.4f} should sit near 0, not -1/(F-1)"
 
 
-@pytest.mark.parametrize("cells,floor", [(1000, 0.85), (10000, 0.93)])
+@pytest.mark.parametrize("cells,floor", [(1000, 0.97), (10000, 0.98)])
 def test_n_eff_of_independent_frames_approaches_F_as_cells_grow(cells, floor):
     """THE FINITE-SAMPLE BIAS, pinned rather than idealised away. `r_i` sums only the POSITIVE part
     of a noisy correlation, so independent frames' incidental correlations (order 1/sqrt(cells))
@@ -106,7 +109,11 @@ def test_n_eff_of_independent_frames_approaches_F_as_cells_grow(cells, floor):
     measured table lives in `kernelcore/redundancy.py`'s docstring and is NOT repeated here -- two
     copies of an empirical table drift, and this one did (it carried pre-2026-09-16 numbers from a
     different replication count while the module's were corrected). The floors below are what this
-    test pins; the module says what was measured and at which cell counts."""
+    test pins; the module says what was measured and at which cell counts.
+
+    THE FLOORS ARE TIGHT (0.97/0.98) BECAUSE `effective_frames` DEBIASES. They were 0.85/0.93 when
+    it did not, and leaving them loose would have let the correction silently regress: the
+    uncorrected estimator clears 0.85 at 1000 cells comfortably."""
     F, N = 14, 10
     frac = effective_frames(_indep(F, N, cells // N), _w(F, N)) / F
     assert floor < frac <= 1.0, f"{cells} cells: n_eff/F = {frac:.3f}"
@@ -143,6 +150,53 @@ def test_inserting_a_duplicate_does_not_move_n_eff_on_average():
             )
     mean = float(np.mean(deltas))
     assert abs(mean) < 0.15, f"mean delta {mean:+.3f} -- duplication-insertion has become biased"
+
+
+def test_clip_bias_matches_its_closed_form_on_independent_frames():
+    """`clip_bias` is DERIVED, so this checks the derivation against the thing it models rather
+    than against a recorded constant.
+
+    Independent frames' sample correlations are ~N(0, 1/cells) and `frame_multiplicity` keeps only
+    the positive half, so each of the F-1 off-diagonal terms contributes E[max(X,0)] =
+    sigma/sqrt(2*pi). The predicted n_eff is therefore F / (1 + clip_bias(F, cells)), and the
+    measured value should track it within a few percent."""
+    for F, cells in ((5, 400), (14, 400), (14, 4000)):
+        got = []
+        for seed in range(8):
+            vals = _indep(F, 1, cells, seed=seed)
+            w = np.ones((F, 1))
+            got.append(n_eff_members(frame_gram(common_factor_residual(vals, w), w)))
+        predicted = F / (1.0 + clip_bias(F, cells))
+        rel = abs(predicted - float(np.mean(got))) / float(np.mean(got))
+        assert rel < 0.05, f"F={F} cells={cells}: predicted {predicted:.3f} vs {np.mean(got):.3f}"
+
+
+def test_debias_can_only_reduce_a_discount_never_invent_one():
+    """The floor is the safety property: `debias_multiplicity` subtracts a noise estimate, so it
+    must never push `r` below 1 (which would read as super-independence and INFLATE confidence past
+    Sigma w), and must never raise `r`."""
+    r = np.array([1.0, 1.05, 2.0, 5.0])
+    out = debias_multiplicity(r, F=4, cells=100)
+    assert (out >= 1.0).all(), "a multiplicity below 1 would invent independence"
+    assert (out <= r + 1e-12).all(), "the debias must not raise a multiplicity"
+    # The reduction is bounded by the noise estimate itself -- the exact property, rather than an
+    # approximate identity at large `cells` (an earlier version asserted rtol=1e-6 at cells=1e12,
+    # where the residual bias is 1.2e-6 and so just exceeded its own tolerance).
+    for cells in (100, 10**4, 10**8):
+        out = debias_multiplicity(r, F=4, cells=cells)
+        assert ((r - out) <= clip_bias(4, cells) + 1e-12).all()
+    # and it vanishes as the cell count grows, which is what makes it a finite-sample correction
+    assert clip_bias(4, 10**8) < clip_bias(4, 10**4) < clip_bias(4, 100)
+
+
+def test_estimate_multiplicity_is_the_composed_production_path():
+    """`estimate_multiplicity` must be exactly residual-K -> multiplicity -> debias, so a caller
+    cannot get a different combination by assembling the chain themselves."""
+    F, N, C = 6, 3, 40
+    vals, w = _indep(F, N, C), _w(F, N)
+    expected = debias_multiplicity(
+        frame_multiplicity(frame_gram(common_factor_residual(vals, w), w)), F, N * C)
+    np.testing.assert_allclose(estimate_multiplicity(vals, w), expected, rtol=0, atol=0)
 
 
 def test_residual_keeps_a_duplicate_pair_visible():

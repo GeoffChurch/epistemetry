@@ -30,12 +30,22 @@ before the next one surfaced:
      faster than `F`, the ratio does not cancel, and the corrected confidence still rises. See
      `effective_weight`, which divides per frame instead and is flat.
 
-FINITE-SAMPLE BIAS, since `r_i` sums only the POSITIVE part of a noisy correlation. Independent
-frames pick up incidental correlations of order 1/sqrt(cells), and clipping at zero keeps only the
-upward half, so `r_i` is biased up and `n_eff` down. Measured for F=14: n_eff/F reads 0.75 at 200
-cells, 0.88 at 1000, 0.972 at 30000. The pinned-14 panel has 30000 cells, so the bias there is ~3%
--- small against the redundancy being measured (7.2 of 14), and it always errs toward
-under-crediting evidence.
+FINITE-SAMPLE BIAS, AND IT IS NOW CORRECTED. `r_i` sums only the POSITIVE part of a noisy
+correlation, so independent frames' incidental correlations of order 1/sqrt(cells) survive one-sided
+and bias `r_i` up, `n_eff` down. Uncorrected, F=14 read n_eff/F = 0.75 at 200 cells, 0.88 at 1000,
+0.972 at 30000 -- a 25% spurious discount on a panel with no redundancy at all.
+
+`clip_bias` gives that excess a closed form and `debias_multiplicity` subtracts it, which
+`estimate_multiplicity` -- the production path -- applies. Re-validated against the full battery
+(a consumer's `experiments/redundancy_revalidation_probe-results.md`): the null goes
+from 0.737 to 0.990 of F at the worst point (F=14, 150 cells), the Phase-A gate is unchanged at
+1.0867 +- 0.0015 (identical by construction -- the ratio is a property of K, computed before any
+multiplicity), the duplication ladder stays flat (-0.034 against the Sigma-w defect's +0.555), and
+the calibration slope holds at -1.134, CI [-1.319, -0.950], against -1.150 before.
+
+It barely moves a genuinely redundant panel, which is the point: the pinned-14 grid goes 7.221 ->
+7.347 of 14 and the 5-frame MT-quality panel 3.612 -> 3.734 of 5. The correction matters where real
+redundancy is SMALL relative to the noise floor, and the floor is set by the cell count.
 
 CELLS BIND, NOT FRAMES. This paragraph used to warn that the bias is "not negligible for a small
 panel", which is backwards: at EQUAL cell count a smaller panel is BETTER behaved, because there
@@ -54,7 +64,7 @@ Measured on the pinned grid at 30000 cells (spread over which frame was duplicat
 at F=14 but ~20% at F=5. It does not shrink with more cells: on a real 5-frame panel the spread
 RISES from 0.79 at 40 cells to 0.91 at 150, where genuine cell noise would fall as 1/sqrt(cells), so
 it is structural in F -- at F=5 each regressor is a mean of only four others. Report `n_eff` with
-that width: the pinned-14 panel is 7.22 +- 0.47, not 7.22.
+that width: the pinned-14 panel is 7.35 +- 0.47, not 7.35.
 
 PLUS A SMALL PANEL-SPECIFIC BIAS, sign not predictable. The mean delta -- averaged over which frame
 is duplicated -- is NOT universally zero, and an earlier version of this paragraph claimed it was.
@@ -65,7 +75,7 @@ finite-sample). Same estimator, opposite sign: the duplication response depends 
 correlation structure. Budget it at order +-0.2 members on top of the +-0.5 spread.
 
 WHY A SMALL PANEL SHOULD STILL CORRECT. Total error budget ~0.7 members against a correction of
-1.39 on that panel (n_eff 3.61 against an uncorrected assertion of 5), so the correction is about
+1.27 on that panel (n_eff 3.73 against an uncorrected assertion of 5), so the correction is about
 twice its own uncertainty. And on that panel the bias is POSITIVE -- the estimator under-detects
 redundancy, hence UNDER-discounts, the same direction as the uncorrected `sum_w` -- so the residual
 error points the same way as the error being removed rather than overshooting past it. Numbers:
@@ -184,6 +194,53 @@ def frame_multiplicity(K: np.ndarray) -> np.ndarray:
     return np.maximum(np.maximum(K, 0.0).sum(axis=1), 1.0)
 
 
+def clip_bias(F: int, cells: int) -> float:
+    """The multiplicity a frame picks up from NOISE alone: `(F-1) / sqrt(2*pi*cells)`.
+
+    DERIVED, then checked. For independent frames the sample correlations are approximately
+    N(0, 1/cells), and `frame_multiplicity` keeps only the positive half, so each of the F-1
+    off-diagonal terms contributes E[max(X,0)] = sigma/sqrt(2*pi) with sigma = 1/sqrt(cells). Hence
+    n_eff ~ F / (1 + (F-1)/sqrt(2*pi*cells)) for a panel with no real redundancy.
+
+    Measured against independent synthetic frames, the prediction is within 2% everywhere tested --
+    F=5: 4.424 predicted against 4.433 at 150 cells, 4.760 against 4.784 at 1000. F=14: 10.243
+    against 10.376 at 200, 12.027 against 12.262 at 1000, 13.593 against 13.597 at 30000. It
+    slightly OVER-states the bias (by 0.2-1.9%), so subtracting it slightly under-corrects, which
+    is the direction that under-discounts rather than inventing independence.
+
+    `cells` is `N*C`, the number of observations each frame-pair correlation is computed over. This
+    matters most where the cell count is a CALLER's choice rather than a property of the panel."""
+    return float((F - 1) / np.sqrt(2.0 * np.pi * max(cells, 1)))
+
+
+def debias_multiplicity(r: np.ndarray, F: int, cells: int) -> np.ndarray:
+    """(F,) `r` with the null expectation removed: `1 + max(r - 1 - clip_bias, 0)`.
+
+    Kept separate from `frame_multiplicity` on purpose. That function is an ALGEBRAIC identity on a
+    correlation matrix -- identity reads F, all-ones reads 1, a duplicated block of size k+1 reads
+    k+1 -- and its tests assert those exactly. This is a STATISTICAL correction that depends on the
+    sample size. Two different kinds of thing; composing them is `estimate_multiplicity`'s job.
+
+    The `max(..., 0)` floor means the correction can only ever REDUCE a discount, never invent one:
+    a panel whose measured excess is smaller than the noise floor reads r=1, i.e. fully independent.
+    That errs toward crediting evidence the panel may not have, the same direction as the
+    uncorrected `sum_w`, rather than over-discounting past the truth."""
+    return 1.0 + np.maximum(np.asarray(r, dtype=float) - 1.0 - clip_bias(F, cells), 0.0)
+
+
+def estimate_multiplicity(discrepancy: np.ndarray, weights: np.ndarray) -> np.ndarray:
+    """(F,) THE production path: residual correlation -> multiplicity -> debias.
+
+    `discrepancy` is the PRE-`two_way_spike` field (F,N,C) -- see this module's docstring, the
+    distinction is a gate pass against a gate failure. One function rather than three composed at
+    each call site, because the composition is the validated object: the gate was run on the
+    residual K, the duplication ladder on `sum_i 1/r_i` of it, and the debias on top of both. A
+    caller assembling its own chain can silently get a combination nothing validated."""
+    F, N, C = np.asarray(discrepancy).shape
+    K = frame_gram(common_factor_residual(discrepancy, weights), weights)
+    return debias_multiplicity(frame_multiplicity(K), F, N * C)
+
+
 def n_eff_members(K: np.ndarray) -> float:
     """`sum_i 1/r_i` -- the panel's effective member count, in [1, F] for any correlation matrix.
 
@@ -216,16 +273,17 @@ def effective_weight(discrepancy: np.ndarray, weights: np.ndarray) -> np.ndarray
     decorrelation the decorrelation spike proposed as variant A1 and never got to evaluate; the
     global-scalar variant A2 is the one that does not survive contact with unequal weights.
     """
-    r = frame_multiplicity(frame_gram(common_factor_residual(discrepancy, weights), weights))
+    r = estimate_multiplicity(discrepancy, weights)
     return (np.asarray(weights, dtype=float) / r[:, None]).sum(0)
 
 
 def effective_frames(discrepancy: np.ndarray, weights: np.ndarray) -> float:
     """The panel's effective frame COUNT, for reporting (`discrepancy`, not score -- see above): `n_eff_members` of the
-    common-factor-residual correlation. Measured on the pinned-14 embedder panel: 7.22 of 14. The
+    common-factor-residual correlation, debiased. Measured on the pinned-14 embedder panel: 7.35 of 14
+    (7.22 before the clip-bias correction). The
     raw-correlation form reads 3.14 on the same data, and the validity gate says that number is
     confounded by frames correctly agreeing.
 
     Use `effective_weight` for the actual confidence readout -- this scalar is a summary, and
     scaling `sum_w` by it is the mistake `effective_weight`'s docstring documents."""
-    return n_eff_members(frame_gram(common_factor_residual(discrepancy, weights), weights))
+    return float((1.0 / estimate_multiplicity(discrepancy, weights)).sum())
