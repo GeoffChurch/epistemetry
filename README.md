@@ -55,6 +55,7 @@ data.
 | module | question | key entry points |
 |---|---|---|
 | `residual` | which (instrument, item) cells disagree with the consensus? | `relational_anomaly`, `coembedding_em`, `EmbedderScorer` |
+| `residual` | is this panel's reliability ordering even determined? | `AnomalyResult.identification_gap`, `loo_median` |
 | `spectral` | did the outputs collapse toward an attractor, and where is it? | `difference_spectrum` |
 | `coherence` | how fast does meaning decay under repeated application? | `CollisionFidelityEstimator`, `half_life`, `mean_pairwise_dispersion` |
 | `anchor` | how far is this from a trusted reference, in absolute terms? | `forward_accuracy`, `anchored_confirm` |
@@ -90,7 +91,7 @@ scenarios with pre-registered AUC bands, a golden hash asserted in-script, and a
 check. `a consumer`'s `kernelcore_cert/` runs it. The conflict axis reads 0.992 on a
 designed 50/50 split and 0.00 on synthetic unanimity.
 
-**Not earned — three open defects, in descending severity:**
+**Not earned — two open defects and one fixed, in descending severity:**
 
 1. **`confidence` counts correlated instruments as independent evidence.** The 14-embedder panel
    is worth **3–5** independent members (design-effect ESS 3.01, effective rank 5.07,
@@ -99,8 +100,12 @@ designed 50/50 split and 0.00 on synthetic unanimity.
 2. **The reliability weight is not validated.** The one held-out test of it — predict a
    held-out judge from the others, weighted vs unweighted — is a null: 0.780 vs 0.773,
    $+0.007 \pm 0.020$. `frame_reliability` is a plug-in $(1-\text{nf})^2$, not a fitted parameter.
-3. **Every instrument is scored against a consensus containing it.** RSA has reported this class
-   of estimate as the *optimistic* bound of a pair since 2014; kernelcore computes only that bound.
+3. ~~Every instrument is scored against a consensus containing it.~~ **Fixed in v0.0.3.**
+   Leave-one-out is now the default, and the self-inclusive bound is kept as `noise_floor_incl` so
+   `identification_gap` can tell you when a panel's reliability ordering is not determined at all.
+   The self-inclusive ranking was measurably worse — it recovers a large-panel target at Spearman
+   0.465 against 0.693 at F=5. One residual: `coembedding_em(iters>0)` refits its consensus from
+   the frames it then scores, and stays self-inclusive; that path ships unused.
 
 **Prior art.** The panel-discrepancy engine is a re-assembly of RSA noise ceilings, multi-view
 outlier detection's attribute/class taxonomy, Dawid–Skene reliability estimation, and outlier
