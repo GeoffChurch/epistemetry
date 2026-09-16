@@ -89,6 +89,8 @@ from kernelcore.coherence import (
     mean_pairwise_dispersion,
 )
 
+from tests._frozen import assert_frozen_array
+
 # =================================================================================================
 # mean_pairwise_dispersion
 # =================================================================================================
@@ -201,8 +203,8 @@ def test_hop0_pca_project_fits_frame_on_hop0_shift_invisible():
     # captured: consumer.telephone.hop0_pca_project([_EMB0, _EMBK])
     proj = hop0_pca_project([_EMB0, _EMBK])
     assert proj[0].shape == (_N, 2) and proj[1].shape == (_N, 2)
-    assert proj[0].tolist() == _EXPECTED_PROJ0
-    assert proj[1].tolist() == _EXPECTED_PROJ1
+    assert_frozen_array(proj[0], _EXPECTED_PROJ0)
+    assert_frozen_array(proj[1], _EXPECTED_PROJ1)
     assert np.allclose(proj[0], proj[1], atol=1e-4)
 
 
@@ -223,12 +225,12 @@ _EXPECTED_SMALL_PROJ1 = [
 ]
 
 
-def test_hop0_pca_project_minimal_n2_d2_boundary_matches_translation():
+def test_hop0_pca_project_minimal_n2_d2_boundary_matches_frozen():
     # captured: consumer.telephone.hop0_pca_project([_SMALL0, _SMALL1]) -- n=3, d=2 (just above
     # the n>=2/d>=2 floor), second hop perturbed rather than shifted out-of-plane.
     proj = hop0_pca_project([_SMALL0, _SMALL1])
-    assert proj[0].tolist() == _EXPECTED_SMALL_PROJ0
-    assert proj[1].tolist() == _EXPECTED_SMALL_PROJ1
+    assert_frozen_array(proj[0], _EXPECTED_SMALL_PROJ0)
+    assert_frozen_array(proj[1], _EXPECTED_SMALL_PROJ1)
 
 
 def test_hop0_pca_project_raises_on_n_lt_2():

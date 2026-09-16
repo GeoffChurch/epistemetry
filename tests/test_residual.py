@@ -78,6 +78,8 @@ from kernelcore.residual import (
     weighted_pearson_rows,
 )
 
+from tests._frozen import assert_frozen_array
+
 # ---------------------------------------------------------------------------------------------
 # weighted_pearson_rows
 # ---------------------------------------------------------------------------------------------
@@ -326,7 +328,7 @@ def test_coembedding_em_iters0_matches_translation_corner():
     np.testing.assert_array_equal(em0.score, relational_anomaly(scorers).score)   # the corner, live
 
 
-def test_coembedding_em_iters_gt0_matches_translation():
+def test_coembedding_em_iters_gt0_matches_frozen():
     # exercises fit_psd_lowrank (the M-step helper coembedding_em needs but the task brief doesn't
     # separately name -- pulled in because coembedding_em calls it directly; see residual.py's
     # module docstring + kc-task-1.4-report.md for the dependency-graph note).
@@ -358,8 +360,8 @@ def test_coembedding_em_iters_gt0_matches_translation():
              -0.1795424315104465, 0.9495506098299682],
         ]
     )
-    np.testing.assert_array_equal(em2.score, expected_score)
-    np.testing.assert_array_equal(em2.consensus, expected_consensus)
+    assert_frozen_array(em2.score, expected_score)
+    assert_frozen_array(em2.consensus, expected_consensus)
 
 
 # -------------------------------------------------------------------------------------------

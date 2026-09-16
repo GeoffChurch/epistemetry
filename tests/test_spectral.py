@@ -83,6 +83,8 @@ import pytest
 
 from kernelcore.spectral import DifferenceSpectrum, _participation_ratio, difference_spectrum
 
+from tests._frozen import assert_frozen
+
 
 def _mat(n, d, seed):
     rng = np.random.default_rng(seed)
@@ -113,7 +115,7 @@ def test_difference_spectrum_exact_match_hits_none_and_zero_energy_branches():
     # captured: consumer.geometry.difference_spectrum(_FIX_A_H, _FIX_A_G)
     result = difference_spectrum(_FIX_A_H, _FIX_A_G)
     assert isinstance(result, DifferenceSpectrum)
-    assert dataclasses.asdict(result) == _EXPECTED_A
+    assert_frozen(dataclasses.asdict(result), _EXPECTED_A)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -138,10 +140,10 @@ _EXPECTED_B = {
 }
 
 
-def test_difference_spectrum_pure_mean_reversion_matches_translation():
+def test_difference_spectrum_pure_mean_reversion_matches_frozen():
     # captured: consumer.geometry.difference_spectrum(_FIX_B_H, _FIX_B_G)
     result = difference_spectrum(_FIX_B_H, _FIX_B_G)
-    assert dataclasses.asdict(result) == _EXPECTED_B
+    assert_frozen(dataclasses.asdict(result), _EXPECTED_B)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -168,10 +170,10 @@ _EXPECTED_C = {
 }
 
 
-def test_difference_spectrum_offcenter_attractor_matches_translation():
+def test_difference_spectrum_offcenter_attractor_matches_frozen():
     # captured: consumer.geometry.difference_spectrum(_FIX_C_H, _FIX_C_G)
     result = difference_spectrum(_FIX_C_H, _FIX_C_G)
-    assert dataclasses.asdict(result) == _EXPECTED_C
+    assert_frozen(dataclasses.asdict(result), _EXPECTED_C)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -196,10 +198,10 @@ _EXPECTED_D = {
 }
 
 
-def test_difference_spectrum_isotropic_noise_matches_translation():
+def test_difference_spectrum_isotropic_noise_matches_frozen():
     # captured: consumer.geometry.difference_spectrum(_FIX_D_H, _FIX_D_G)
     result = difference_spectrum(_FIX_D_H, _FIX_D_G)
-    assert dataclasses.asdict(result) == _EXPECTED_D
+    assert_frozen(dataclasses.asdict(result), _EXPECTED_D)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -224,10 +226,10 @@ _EXPECTED_E = {
 }
 
 
-def test_difference_spectrum_gross_outlier_matches_translation():
+def test_difference_spectrum_gross_outlier_matches_frozen():
     # captured: consumer.geometry.difference_spectrum(_FIX_E_H, _FIX_E_G)
     result = difference_spectrum(_FIX_E_H, _FIX_E_G)
-    assert dataclasses.asdict(result) == _EXPECTED_E
+    assert_frozen(dataclasses.asdict(result), _EXPECTED_E)
     # sanity-anchor beyond the frozen literal: the corrupted row really is the flagged one
     assert result.resid_max_id == 3
     assert result.resid_p95 > 2 * result.resid_mean
@@ -253,11 +255,11 @@ def test_difference_spectrum_is_frozen_dataclass():
 # ---------------------------------------------------------------------------------------------
 
 
-def test_participation_ratio_matches_translation():
+def test_participation_ratio_matches_frozen():
     # captured: consumer.geometry._participation_ratio(np.array([5.0, 3.0, 1.0, 0.5]))
     assert _participation_ratio(np.array([5.0, 3.0, 1.0, 0.5])) == 1.7573587907716786
 
 
-def test_participation_ratio_zero_singular_values_matches_translation():
+def test_participation_ratio_zero_singular_values_matches_frozen():
     # captured: consumer.geometry._participation_ratio(np.zeros(3))  -- the denom<=0 guard
     assert _participation_ratio(np.zeros(3)) == 0.0
