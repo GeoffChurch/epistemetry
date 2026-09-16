@@ -66,6 +66,22 @@ class Opinion:
     sum_w: np.ndarray
     sum_wx: np.ndarray
     sum_wx2: np.ndarray
+    multiplicity: np.ndarray | None = None
+    """(F,) per-frame duplicate multiplicity `r`, or None for "not measured".
+
+    PANEL PROVENANCE, NOT A MEASUREMENT. `r_i` says how many near-copies of frame i this panel
+    contains, so it is a fact about which INSTRUMENTS produced this evidence rather than about the
+    cells they scored. It lives here because it has to travel and persist with the evidence: a
+    stored Opinion read back by `kernelcore.verdict.verdict` must still know its panel's redundancy,
+    and an aggregator constructed at readout time cannot know it.
+
+    Supply it and `Consensus` reports the redundancy-corrected `confidence = Σᵢ w[i]/rᵢ`; leave it
+    None and `confidence` is plain `Σw`, which overstates evidence on a correlated panel. Build it
+    with `kernelcore.redundancy.frame_multiplicity` -- and read that module's docstring first,
+    because it is only validated on PRE-`two_way_spike` discrepancies, which is NOT what `values`
+    holds. Nothing here can check that provenance; it is the one thing the caller must get right.
+
+    `merge` sets it to None: see that function."""
 
     def __post_init__(self) -> None:
         if self.values.ndim != 3:
@@ -81,6 +97,12 @@ class Opinion:
             raise ValueError(f"sum_wx shape {self.sum_wx.shape} != (N,C)={(N, C)}")
         if self.sum_wx2.shape != (N, C):
             raise ValueError(f"sum_wx2 shape {self.sum_wx2.shape} != (N,C)={(N, C)}")
+        if self.multiplicity is not None:
+            if self.multiplicity.shape != (F,):
+                raise ValueError(
+                    f"multiplicity shape {self.multiplicity.shape} != (F,)={(F,)}")
+            if (self.multiplicity < 1.0).any():
+                raise ValueError("multiplicity entries must be >= 1 (a frame duplicates itself)")
 
     def __eq__(self, other: object) -> bool:
         """Content equality, exact (atol=0) -- NOT the dataclass-default field-tuple `==`, which
@@ -95,10 +117,14 @@ class Opinion:
             and np.array_equal(self.sum_w, other.sum_w)
             and np.array_equal(self.sum_wx, other.sum_wx)
             and np.array_equal(self.sum_wx2, other.sum_wx2)
+            and (self.multiplicity is None) == (other.multiplicity is None)
+            and (self.multiplicity is None
+                 or np.array_equal(self.multiplicity, other.multiplicity))
         )
 
     @staticmethod
-    def from_fiber(scores: list[np.ndarray], weights: np.ndarray) -> Opinion:
+    def from_fiber(scores: list[np.ndarray], weights: np.ndarray,
+                    multiplicity: np.ndarray | None = None) -> Opinion:
         """Build an Opinion from exactly what `consensus_anomaly` stacks-and-discards: `scores`
         is its per-frame (N,C) anomaly list (`np.stack`-ed here into `values`, `S` in the
         source); `weights` is its ALREADY-reliability-weighted (F,N) array (`W` in the source,
@@ -125,12 +151,19 @@ class Opinion:
             sum_w=sum_w,
             sum_wx=sum_wx,
             sum_wx2=sum_wx2,
+            multiplicity=None if multiplicity is None
+            else np.array(multiplicity, dtype=float),
         )
 
     def to_dict(self) -> dict:
         """Lossless wire-boundary serialization (owner convention: a dataclass in memory,
-        `dataclasses.asdict()` at the boundary -- never a bespoke hand-rolled dict)."""
-        return dataclasses.asdict(self)
+        `dataclasses.asdict()` at the boundary -- never a bespoke hand-rolled dict).
+
+        An unmeasured `multiplicity` is OMITTED rather than written as None: `store.write_opinion`
+        hands this dict straight to `np.savez`, which would turn None into a 0-d object array that
+        only reloads under `allow_pickle=True`. Absent-means-unmeasured round-trips through
+        `from_dict` without an encoding to remember."""
+        return {k: v for k, v in dataclasses.asdict(self).items() if v is not None}
 
     @staticmethod
     def from_dict(d: dict) -> Opinion:
@@ -148,6 +181,8 @@ class Opinion:
             sum_w=np.array(d["sum_w"]),
             sum_wx=np.array(d["sum_wx"]),
             sum_wx2=np.array(d["sum_wx2"]),
+            multiplicity=(None if d.get("multiplicity") is None
+                          else np.array(d["multiplicity"], dtype=float)),
         )
 
 
@@ -174,7 +209,15 @@ def merge(a: Opinion, b: Opinion) -> Opinion:
     union, NOT idempotent: `merge(a, a)` is well-defined but doubles the counts (`n`, `sum_w`,
     `sum_wx`, `sum_wx2`) -- it is not a no-op. Correlated or duplicate frames (e.g. an accidental
     retry re-submitting the same evidence) double-count; independence-correction belongs at the
-    readout layer (a redundancy-adjusted re-weighting), not here."""
+    readout layer (a redundancy-adjusted re-weighting), not here.
+
+    `multiplicity` on the result is None -- UNMEASURED, not "no redundancy". `r` describes
+    correlations among one panel's frames, and merging two panels says nothing about correlations
+    ACROSS them: two independently-assembled embedder suites may share half their members. There
+    is no way to combine the two `r` vectors without data neither Opinion carries, so the honest
+    result is to drop to unmeasured and let a caller who can re-estimate do so. That also means a
+    merged Opinion's `confidence` falls back to plain `Σw` -- which overstates, so re-estimate
+    before leaning on it."""
     if a.n == 0:
         return b
     if b.n == 0:

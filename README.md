@@ -98,9 +98,11 @@ designed 50/50 split and 0.00 on synthetic unanimity.
    duplicates makes $\Sigma w$ *rise* (slope +0.516). `kernelcore.redundancy` ships the corrected
    count, validated on three independent tests (a confounding gate, a duplication ladder, and a
    calibration slope of −1.15 with CI [−1.33, −0.97]). It is **opt-in** via
-   `Consensus(multiplicity=…)` because the estimate has to be built from pre-`two_way_spike`
-   discrepancies, which an `Opinion` does not carry — a self-computing version fails the gate at
-   1.5072. So the default readout is still the uncorrected $\Sigma w$.
+   `Opinion.from_fiber(..., multiplicity=r)` because the estimate has to be built from
+   pre-`two_way_spike` discrepancies, which an `Opinion` does not carry — a self-computing version
+   fails the gate at 1.5072. Supply `r` and `confidence` becomes $\sum_i w_i/r_i$, carried through
+   persistence so a stored Opinion reads back corrected; omit it and the readout is the
+   uncorrected $\Sigma w$, which is still the default.
 2. **The reliability weight is not validated.** The one held-out test of it — predict a
    held-out judge from the others, weighted vs unweighted — is a null: 0.780 vs 0.773,
    $+0.007 \pm 0.020$. `frame_reliability` is a plug-in $(1-\text{nf})^2$, not a fitted parameter.

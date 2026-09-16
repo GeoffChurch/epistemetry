@@ -11,7 +11,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from kernelcore import Consensus, Opinion
+from kernelcore import Consensus, Opinion, merge, verdict
 from kernelcore.redundancy import (
     common_factor_residual,
     effective_frames,
@@ -156,10 +156,10 @@ def test_injected_multiplicity_holds_confidence_flat_under_duplication():
     for k in range(1, 4):
         vals = vals + [vals[0].copy()]
         w = np.concatenate([w, w[0:1]])
-        op = Opinion.from_fiber(vals, w)
         r = np.ones(F + k)                      # frame 0 and its k copies are one block
         r[[0, *range(F, F + k)]] = k + 1
-        corrected = float(np.mean(Consensus(multiplicity=r).present(op).confidence))
+        op = Opinion.from_fiber(vals, w, multiplicity=r)
+        corrected = float(np.mean(Consensus().present(op).confidence))
         np.testing.assert_allclose(corrected, first, rtol=1e-12, atol=0)
         assert float(np.mean(op.sum_w)) > first * 1.1, "the UNcorrected Σw grows -- the defect"
 
@@ -174,23 +174,24 @@ def test_default_consensus_leaves_confidence_as_sigma_w():
     assert got.n_eff == float(op.n)
 
 
-def test_injected_multiplicity_is_validated_not_trusted():
+def test_multiplicity_is_validated_at_construction_not_trusted():
+    """The Opinion validates what it CAN -- shape and the >=1 floor. It cannot validate provenance
+    (was this r estimated from discrepancies or from scores?), which is the one thing the caller
+    must get right; see kernelcore.redundancy's docstring."""
     F, N, C = 4, 3, 20
-    op = Opinion.from_fiber(list(_indep(F, N, C)), _w(F, N))
+    vals, w = list(_indep(F, N, C)), _w(F, N)
     with pytest.raises(ValueError, match=">= 1"):
-        Consensus(multiplicity=np.array([1.0, 0.5, 1.0, 1.0]))
-    with pytest.raises(ValueError, match="1-D"):
-        Consensus(multiplicity=np.ones((2, 2)))
-    with pytest.raises(ValueError, match="does not match"):
-        Consensus(multiplicity=np.ones(F + 1)).present(op)
+        Opinion.from_fiber(vals, w, multiplicity=np.array([1.0, 0.5, 1.0, 1.0]))
+    with pytest.raises(ValueError, match=r"\(F,\)"):
+        Opinion.from_fiber(vals, w, multiplicity=np.ones(F + 1))
 
 
 def test_injected_confidence_is_the_per_frame_discounted_weight():
     """The exact relationship when a multiplicity IS supplied: confidence == Σᵢ w[i]/rᵢ."""
     F, N, C = 5, 6, 60
-    op = Opinion.from_fiber(list(_indep(F, N, C)), _w(F, N))
     r = np.array([1.0, 2.0, 2.0, 1.0, 3.0])
-    got = Consensus(multiplicity=r).present(op)
+    op = Opinion.from_fiber(list(_indep(F, N, C)), _w(F, N), multiplicity=r)
+    got = Consensus().present(op)
     np.testing.assert_allclose(got.confidence, (op.weights / r[:, None]).sum(0), rtol=0, atol=0)
     assert got.n_eff == pytest.approx(float((1.0 / r).sum()))
     assert (got.confidence <= op.sum_w).all(), "a discount never adds evidence"
@@ -211,6 +212,54 @@ def test_estimated_multiplicity_barely_discounts_independent_frames():
     F, N, C = 12, 10, 1000
     vals, w = _indep(F, N, C, seed=5), _w(F, N)
     r = frame_multiplicity(frame_gram(common_factor_residual(vals, w), w))
-    op = Opinion.from_fiber(list(vals), w)
-    ratio = float(np.mean(Consensus(multiplicity=r).present(op).confidence) / np.mean(op.sum_w))
+    op = Opinion.from_fiber(list(vals), w, multiplicity=r)
+    ratio = float(np.mean(Consensus().present(op).confidence) / np.mean(op.sum_w))
     assert ratio > 0.9, f"independent frames discounted to {ratio:.3f} of Σw"
+
+
+def test_a_stored_opinion_is_read_back_corrected():
+    """The reason `multiplicity` lives on the Opinion and not on the aggregator: `verdict` builds
+    its own `Consensus()` with no arguments, so a correction held by the aggregator could never
+    reach the stored-readout path -- which is the path the persistence design exists for."""
+    F, N, C = 5, 4, 40
+    r = np.array([1.0, 2.0, 2.0, 1.0, 1.0])
+    op = Opinion.from_fiber(list(_indep(F, N, C)), _w(F, N), multiplicity=r)
+    v = verdict(op)
+    np.testing.assert_allclose(v.confidence, (op.weights / r[:, None]).sum(0), rtol=0, atol=0)
+    assert v.n_eff == pytest.approx(float((1.0 / r).sum()))
+    # and it survives the wire boundary intact
+    restored = Opinion.from_dict(op.to_dict())
+    assert restored == op
+    np.testing.assert_array_equal(verdict(restored).confidence, v.confidence)
+
+
+def test_to_dict_omits_an_unmeasured_multiplicity():
+    """Absent-means-unmeasured, so `np.savez` in store.py never sees a None (which it would turn
+    into a 0-d object array that only reloads under allow_pickle)."""
+    op = Opinion.from_fiber(list(_indep(3, 2, 10)), _w(3, 2))
+    assert "multiplicity" not in op.to_dict()
+    assert Opinion.from_dict(op.to_dict()) == op
+
+
+def test_merge_drops_multiplicity_to_unmeasured():
+    """`r` describes correlations among ONE panel's frames. Merging two panels says nothing about
+    correlations across them -- two suites may share half their members -- so the honest result is
+    unmeasured, not "no redundancy". The merged confidence therefore falls back to Σw."""
+    F, N, C = 3, 4, 20
+    a = Opinion.from_fiber(list(_indep(F, N, C, seed=1)), _w(F, N), multiplicity=np.full(F, 2.0))
+    b = Opinion.from_fiber(list(_indep(F, N, C, seed=2)), _w(F, N), multiplicity=np.ones(F))
+    m = merge(a, b)
+    assert m.multiplicity is None
+    np.testing.assert_array_equal(Consensus().present(m).confidence, m.sum_w)
+    assert Consensus().present(m).n_eff == float(m.n)
+
+
+def test_merge_with_empty_preserves_the_operand_including_its_multiplicity():
+    """The identity short-circuit returns the other operand unchanged, so a real merge against
+    EMPTY must not silently lose a measured multiplicity."""
+    F, N, C = 3, 2, 10
+    r = np.full(F, 1.5)
+    a = Opinion.from_fiber(list(_indep(F, N, C)), _w(F, N), multiplicity=r)
+    assert merge(a, Opinion.EMPTY) is a
+    assert merge(Opinion.EMPTY, a) is a
+    np.testing.assert_array_equal(merge(a, Opinion.EMPTY).multiplicity, r)

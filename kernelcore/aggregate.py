@@ -227,23 +227,6 @@ class Consensus(Aggregator):
     `WeightedMedian`/`WeightedIQR` -- avoids reshaping the fiber via `_fiber_qtiles` twice for one
     `present` call, matching `verdict.verdict`'s own single-Sf/Wf structure exactly."""
 
-    def __init__(self, multiplicity: np.ndarray | None = None) -> None:
-        """`multiplicity` is the panel's per-frame duplicate multiplicity `r` (shape (F,)), from
-        `kernelcore.redundancy.frame_multiplicity`. Supply it and `confidence` becomes the
-        redundancy-corrected total `Σᵢ w[i]/rᵢ`; leave it None and `confidence` is plain `Σw`,
-        which OVERSTATES evidence on a correlated panel (see the class docstring).
-
-        It is injected rather than computed here because it cannot be computed from an `Opinion`:
-        see the class docstring's second paragraph. Build it once, upstream, where the pre-spike
-        discrepancies live, and pass the instance down."""
-        if multiplicity is not None:
-            multiplicity = np.asarray(multiplicity, dtype=float)
-            if multiplicity.ndim != 1:
-                raise ValueError(f"multiplicity must be 1-D (F,), got {multiplicity.shape}")
-            if (multiplicity < 1.0).any():
-                raise ValueError("multiplicity entries must be >= 1 (a frame duplicates itself)")
-        self.multiplicity = multiplicity
-
     def prepare(self, values: np.ndarray, weights: np.ndarray, *, axis: int = 0) -> Opinion:
         return _fiber_prepare(values, weights, axis)
 
@@ -255,14 +238,14 @@ class Consensus(Aggregator):
         keep = (acc.sum_w > 1e-9)[:, None]  # (N,1) degenerate-language mask
         score = weighted_quantile(Sf, Wf, 0.5)
         conflict = weighted_quantile(Sf, Wf, 0.75) - weighted_quantile(Sf, Wf, 0.25)
-        if self.multiplicity is None:
+        # The redundancy correction, if this panel measured its own. `multiplicity` rides on the
+        # Opinion rather than on this aggregator because it is a property of the evidence's panel,
+        # not of the reduction -- which is also what lets a STORED Opinion be read back corrected.
+        if acc.multiplicity is None:
             confidence, n_eff = acc.sum_w, float(acc.n)
         else:
-            if self.multiplicity.shape != (acc.n,):
-                raise ValueError(f"multiplicity {self.multiplicity.shape} does not match this "
-                                 f"opinion's {acc.n} frames")
-            confidence = (acc.weights / self.multiplicity[:, None]).sum(0)
-            n_eff = float((1.0 / self.multiplicity).sum())
+            confidence = (acc.weights / acc.multiplicity[:, None]).sum(0)
+            n_eff = float((1.0 / acc.multiplicity).sum())
         return ConsensusResult(
             score=np.where(keep, score, np.nan),
             confidence=confidence,
