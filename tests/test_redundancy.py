@@ -11,7 +11,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from kernelcore import Consensus, Opinion, merge, verdict
+from kernelcore import Consensus, Opinion, consensus_anomaly, merge, verdict
 from kernelcore.redundancy import (
     common_factor_residual,
     effective_frames,
@@ -263,3 +263,36 @@ def test_merge_with_empty_preserves_the_operand_including_its_multiplicity():
     assert merge(a, Opinion.EMPTY) is a
     assert merge(Opinion.EMPTY, a) is a
     np.testing.assert_array_equal(merge(a, Opinion.EMPTY).multiplicity, r)
+
+
+def test_consensus_anomaly_corrects_only_when_given_discrepancies():
+    """The ergonomic entry point. Omitting `discrepancies` leaves `confidence` exactly Σw; passing
+    them discounts it, and `score`/`conflict` are untouched either way -- the correction is confined
+    to the coverage axis."""
+    F, N, C = 6, 4, 200
+    rng = np.random.default_rng(0)
+    scores = [rng.normal(size=(N, C)) for _ in range(F)]
+    scores.append(scores[0].copy())                       # a duplicated frame
+    nf = np.abs(rng.normal(size=(F + 1, N))) * 0.2
+    disc = np.stack([rng.normal(size=(N, C)) for _ in range(F)])
+    disc = np.concatenate([disc, disc[0:1]])              # whose discrepancy duplicates too
+
+    plain = consensus_anomaly(scores, nf)
+    fixed = consensus_anomaly(scores, nf, discrepancies=disc)
+
+    assert plain.n_eff == float(F + 1)                    # no discount claimed
+    assert fixed.n_eff < F + 1                            # the duplicate is seen
+    assert (fixed.confidence < plain.confidence).all()
+    np.testing.assert_array_equal(fixed.score, plain.score)
+    np.testing.assert_array_equal(fixed.conflict, plain.conflict)
+
+
+def test_consensus_anomaly_rejects_mismatched_discrepancies():
+    """The shape guard: (F,N,C) has to line up with noise_floors' (F,N), or a caller passing the
+    wrong array gets an error rather than a broadcast."""
+    F, N, C = 4, 3, 20
+    rng = np.random.default_rng(1)
+    scores = [rng.normal(size=(N, C)) for _ in range(F)]
+    nf = np.abs(rng.normal(size=(F, N))) * 0.2
+    with pytest.raises(ValueError, match="must be .F,N,C."):
+        consensus_anomaly(scores, nf, discrepancies=rng.normal(size=(F - 1, N, C)))

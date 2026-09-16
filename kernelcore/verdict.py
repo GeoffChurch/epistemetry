@@ -93,7 +93,8 @@ class ConsensusResult:
         )
 
 
-def consensus_anomaly(scores: list[np.ndarray], noise_floors: np.ndarray) -> ConsensusResult:
+def consensus_anomaly(scores: list[np.ndarray], noise_floors: np.ndarray,
+                       discrepancies: np.ndarray | None = None) -> ConsensusResult:
     """Reliability-weighted-median consensus across frames (the soft replacement for hard-gate + plain
     median). scores: per-frame (N,C) anomaly; noise_floors: (frames, N) → per-frame reliabilities.
     Returns a ConsensusResult: the weighted-median anomaly (score (N,C)), per-language total reliability
@@ -106,10 +107,35 @@ def consensus_anomaly(scores: list[np.ndarray], noise_floors: np.ndarray) -> Con
     (`frame_reliability` applied first, matching the pre-migration `S = np.stack(scores)` / `W =
     frame_reliability(noise_floors)` line order) and hands it to `Consensus().present`, which owns
     the reduction body this function used to carry inline. `Consensus` is imported here, not at
-    module level -- see the module docstring for why (import-cycle with `aggregate.py`)."""
-    from kernelcore.aggregate import Consensus
+    module level -- see the module docstring for why (import-cycle with `aggregate.py`).
 
-    opinion = Opinion.from_fiber(scores, frame_reliability(np.asarray(noise_floors)))
+    `discrepancies` (F,N,C) OPTIONALLY corrects `confidence` for panel redundancy. Pass the panel's
+    per-frame PRE-`two_way_spike` row-discrepancy field -- `AnomalyResult.discrepancy`, stacked over
+    frames -- and `confidence` becomes `Σᵢ w[i]/rᵢ` instead of `Σw`, which otherwise counts
+    correlated frames as independent evidence (on the pinned-14 panel, appending exact duplicates
+    makes `Σw` RISE, slope +0.5552, and consensus variance falls as only F**-0.79 where
+    independence gives F**-1). Omit it and `confidence` is exactly `Σw`, unchanged.
+
+    THE PARAMETER IS NAMED AFTER THE INPUT IT REQUIRES, deliberately. The estimator is validated
+    ONLY on discrepancies: `two_way_spike` is a clipped double-robust-z that destroys the linear
+    common-factor structure it depends on, and re-running the Phase-A validity gate on K built from
+    the post-spike SCORES reads 1.5072 +- 0.0187 against a <=1.3 band -- no better than the
+    confounded form it replaces, while the same estimator on discrepancies reads 1.0867. Nothing
+    downstream can detect the difference, so the parameter name is the only place that requirement
+    can live. Passing `scores` here would silently produce an invalid discount. See
+    `kernelcore.redundancy`."""
+    from kernelcore.aggregate import Consensus
+    from kernelcore.redundancy import common_factor_residual, frame_gram, frame_multiplicity
+
+    W = frame_reliability(np.asarray(noise_floors))
+    r = None
+    if discrepancies is not None:
+        disc = np.asarray(discrepancies, dtype=float)
+        if disc.shape[:2] != W.shape:
+            raise ValueError(f"discrepancies {disc.shape} must be (F,N,C) matching noise_floors "
+                             f"{W.shape}")
+        r = frame_multiplicity(frame_gram(common_factor_residual(disc, W), W))
+    opinion = Opinion.from_fiber(scores, W, multiplicity=r)
     return Consensus().present(opinion)
 
 
