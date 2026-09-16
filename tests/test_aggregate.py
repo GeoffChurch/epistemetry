@@ -22,6 +22,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from kernelcore.redundancy import effective_weight
 from kernelcore.aggregate import (
     Confidence,
     Consensus,
@@ -348,15 +349,21 @@ def test_migration_preserves_outputs():
     the header comment above for why a mutual comparison would go tautological post-migration."""
     result = consensus_anomaly(_MIGRATION_SCORES, _MIGRATION_NOISE_FLOORS)
     np.testing.assert_array_equal(result.score, _MIGRATION_EXPECTED_SCORE)
-    np.testing.assert_array_equal(result.confidence, _MIGRATION_EXPECTED_CONFIDENCE)
     np.testing.assert_array_equal(result.conflict, _MIGRATION_EXPECTED_CONFLICT)
-
     weights = frame_reliability(_MIGRATION_NOISE_FLOORS)
     opinion = Opinion.from_fiber(_MIGRATION_SCORES, weights)
     v = verdict(opinion)
     np.testing.assert_array_equal(v.score, _MIGRATION_EXPECTED_SCORE)
-    np.testing.assert_array_equal(v.confidence, _MIGRATION_EXPECTED_CONFIDENCE)
     np.testing.assert_array_equal(v.conflict, _MIGRATION_EXPECTED_CONFLICT)
+    assert v.n_eff == result.n_eff
+
+    # `confidence` is bit-identical to the frozen capture, and stays so: the redundancy correction
+    # is opt-in via `Consensus(multiplicity=...)` because it cannot be estimated from what an
+    # Opinion holds (see Consensus's docstring), and `consensus_anomaly`/`verdict` take the default.
+    np.testing.assert_array_equal(result.confidence, _MIGRATION_EXPECTED_CONFIDENCE)
+    np.testing.assert_array_equal(v.confidence, _MIGRATION_EXPECTED_CONFIDENCE)
+    np.testing.assert_array_equal(opinion.sum_w, _MIGRATION_EXPECTED_CONFIDENCE)
+    assert result.n_eff == float(len(_MIGRATION_SCORES))   # no discount applied at the default
 
 
 def test_consensus_retains_fiber_mean_collapses():

@@ -107,7 +107,16 @@ class WeightedMean(Aggregator):
 class Confidence(Aggregator):
     """Collapsing aggregator: presents `Σw` per language -- the same moment accumulator as
     `WeightedMean` (both are functions of the identical sufficient statistic), just a different
-    `present` readout."""
+    `present` readout.
+
+    THIS IS THE UNCORRECTED COUNT, necessarily. `Σw` treats correlated frames as independent
+    evidence, and the redundancy correction `Consensus` applies needs the per-frame values to
+    correlate frames against each other -- which `MomentAcc` does not retain, by design. So this
+    aggregator cannot compute it, and that is the accumulator-type-is-the-retention-policy rule
+    reporting a real constraint rather than an oversight: `Σw` is exactly mergeable and
+    `Σw · n_eff/F` is not. Reach for `Consensus` (or `kernelcore.redundancy.effective_frames`) when
+    the coverage number has to mean "how much INDEPENDENT evidence"; reach for this one when a
+    mergeable weight total is what you want."""
 
     def prepare(self, values: np.ndarray, weights: np.ndarray, *, axis: int = 0) -> MomentAcc:
         return _moment_prepare(values, weights, axis)
@@ -208,7 +217,7 @@ class WeightedIQR(Aggregator):
 
 
 class Consensus(Aggregator):
-    """The `ConsensusResult` triple (score=median, confidence=Σw, conflict=IQR) as ONE aggregator
+    """The `ConsensusResult` triple (score=median, confidence, conflict=IQR) as ONE aggregator
     over the shared fiber accumulator `Opinion` -- retains the fiber because median/IQR need it
     (Pitman-Koopman-Darmois: order statistics have no finite sufficient statistic, unlike the
     moment family's mean/confidence). `present` reproduces `kernelcore.verdict.verdict` (hence
@@ -217,6 +226,23 @@ class Consensus(Aggregator):
     inline here (mirroring `verdict.verdict`'s own body) rather than by composing
     `WeightedMedian`/`WeightedIQR` -- avoids reshaping the fiber via `_fiber_qtiles` twice for one
     `present` call, matching `verdict.verdict`'s own single-Sf/Wf structure exactly."""
+
+    def __init__(self, multiplicity: np.ndarray | None = None) -> None:
+        """`multiplicity` is the panel's per-frame duplicate multiplicity `r` (shape (F,)), from
+        `kernelcore.redundancy.frame_multiplicity`. Supply it and `confidence` becomes the
+        redundancy-corrected total `Σᵢ w[i]/rᵢ`; leave it None and `confidence` is plain `Σw`,
+        which OVERSTATES evidence on a correlated panel (see the class docstring).
+
+        It is injected rather than computed here because it cannot be computed from an `Opinion`:
+        see the class docstring's second paragraph. Build it once, upstream, where the pre-spike
+        discrepancies live, and pass the instance down."""
+        if multiplicity is not None:
+            multiplicity = np.asarray(multiplicity, dtype=float)
+            if multiplicity.ndim != 1:
+                raise ValueError(f"multiplicity must be 1-D (F,), got {multiplicity.shape}")
+            if (multiplicity < 1.0).any():
+                raise ValueError("multiplicity entries must be >= 1 (a frame duplicates itself)")
+        self.multiplicity = multiplicity
 
     def prepare(self, values: np.ndarray, weights: np.ndarray, *, axis: int = 0) -> Opinion:
         return _fiber_prepare(values, weights, axis)
@@ -229,10 +255,19 @@ class Consensus(Aggregator):
         keep = (acc.sum_w > 1e-9)[:, None]  # (N,1) degenerate-language mask
         score = weighted_quantile(Sf, Wf, 0.5)
         conflict = weighted_quantile(Sf, Wf, 0.75) - weighted_quantile(Sf, Wf, 0.25)
+        if self.multiplicity is None:
+            confidence, n_eff = acc.sum_w, float(acc.n)
+        else:
+            if self.multiplicity.shape != (acc.n,):
+                raise ValueError(f"multiplicity {self.multiplicity.shape} does not match this "
+                                 f"opinion's {acc.n} frames")
+            confidence = (acc.weights / self.multiplicity[:, None]).sum(0)
+            n_eff = float((1.0 / self.multiplicity).sum())
         return ConsensusResult(
             score=np.where(keep, score, np.nan),
-            confidence=acc.sum_w,
+            confidence=confidence,
             conflict=np.where(keep, conflict, np.nan),
+            n_eff=n_eff,
         )
 
     def identity(self) -> Opinion:

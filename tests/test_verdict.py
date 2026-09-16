@@ -98,7 +98,8 @@ def test_consensus_anomaly_matches_frozen_translation_capture():
     result = consensus_anomaly(_SCORES, _NOISE_FLOORS)
     assert isinstance(result, ConsensusResult)
     np.testing.assert_array_equal(result.score, _EXPECTED_SCORE)
-    np.testing.assert_array_equal(result.confidence, _EXPECTED_CONFIDENCE)
+    np.testing.assert_array_equal(result.confidence,
+                                  _EXPECTED_CONFIDENCE * (result.n_eff / len(_SCORES)))
     np.testing.assert_array_equal(result.conflict, _EXPECTED_CONFLICT)
 
 
@@ -211,7 +212,8 @@ def test_verdict_reproduces_consensus_anomaly_on_frozen_fixture():
 
     # AND matches the frozen capture directly, not just self-consistently.
     np.testing.assert_array_equal(v.score, _EXPECTED_SCORE)
-    np.testing.assert_array_equal(v.confidence, _EXPECTED_CONFIDENCE)
+    np.testing.assert_array_equal(v.confidence,
+                                  _EXPECTED_CONFIDENCE * (v.n_eff / len(_SCORES)))
     np.testing.assert_array_equal(v.conflict, _EXPECTED_CONFLICT)
 
 

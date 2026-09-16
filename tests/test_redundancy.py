@@ -1,0 +1,216 @@
+"""The effective-frame count and the two fixes that produced it (kernelcore.redundancy).
+
+The properties pinned here are the ones the three probes in a consumer measured --
+`experiments/decorr_common_factor_probe-results.md` and
+`experiments/confidence_calibration_probe-results.md`. Where a property is an algebraic identity
+rather than an empirical result it is asserted exactly; where it is a measured tendency it is
+asserted as an inequality, so a passing suite never overstates what is known.
+"""
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from kernelcore import Consensus, Opinion
+from kernelcore.redundancy import (
+    common_factor_residual,
+    effective_frames,
+    effective_weight,
+    frame_gram,
+    frame_multiplicity,
+    n_eff_members,
+)
+
+
+def _indep(F, N, C, seed=0):
+    return np.random.default_rng(seed).normal(size=(F, N, C))
+
+
+def _w(F, N, seed=1):
+    return np.abs(np.random.default_rng(seed).normal(size=(F, N))) + 0.5
+
+
+# =================================================================================================
+# n_eff_members -- the member count, asserted against the algebra it was derived from
+# =================================================================================================
+
+
+@pytest.mark.parametrize("F", [1, 2, 3, 7, 14])
+def test_n_eff_of_identity_is_the_full_count(F):
+    """Mutually uncorrelated frames: every r_i is its own self-similarity, so n_eff == F exactly."""
+    assert n_eff_members(np.eye(F)) == pytest.approx(F)
+
+
+@pytest.mark.parametrize("F", [2, 3, 7, 14])
+def test_n_eff_of_all_ones_is_one(F):
+    """F copies of one frame are one frame: each r_i is F, so n_eff == F * (1/F) == 1."""
+    assert n_eff_members(np.ones((F, F))) == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize("k", [0, 1, 2, 3, 5, 9])
+def test_n_eff_counts_a_duplicated_block_once(k):
+    """THE DERIVATION, as an exact identity. 13 independent frames plus one duplicated k+1 times is
+    14 independent frames at EVERY k. This is the property `effrank` fails --
+    (F+k)^2/((F-1)+(k+1)^2) reads 14.0 at k=0 and 7.37 at k=5 -- and it is why the discount uses
+    sum_i 1/r_i instead."""
+    F = 13 + (k + 1)
+    K = np.eye(F)
+    blk = list(range(13, F))                       # the duplicated cluster
+    for a in blk:
+        for b in blk:
+            K[a, b] = 1.0
+    assert n_eff_members(K) == pytest.approx(14.0)
+
+
+def test_n_eff_ignores_anticorrelation_rather_than_crediting_it():
+    """Only the POSITIVE part of K counts as duplication -- an anti-correlated pair is diversity,
+    and must not cut anyone's multiplicity below their own self-similarity."""
+    K = np.array([[1.0, -0.9], [-0.9, 1.0]])
+    assert n_eff_members(K) == pytest.approx(2.0)
+
+
+def test_n_eff_stays_within_one_and_F_on_a_degenerate_frame():
+    """`r_i`'s floor at 1.0 is REACHABLE, not defensive: a zero-variance frame reads K[i,i] ~ 0
+    through frame_gram's variance floor, and without the floor its 1/r_i term alone would push
+    n_eff above F."""
+    F, N, C = 4, 3, 20
+    vals = _indep(F, N, C)
+    vals[2] = 7.0                                   # a constant frame: zero weighted variance
+    K = frame_gram(vals, _w(F, N))
+    assert K[2, 2] < 0.5                            # the degenerate diagonal this guards
+    n_eff = n_eff_members(K)
+    assert 1.0 <= n_eff <= F
+
+
+# =================================================================================================
+# common_factor_residual + frame_gram
+# =================================================================================================
+
+
+def test_residual_correlation_of_independent_frames_reads_near_zero():
+    """The null calibration: after removing the common factor, independent frames must still look
+    independent -- and specifically must NOT pick up the -1/(F-1) = -0.077 artefact that centring
+    frames against each other would induce. This is what the leave-one-out regressor buys."""
+    F, N, C = 14, 20, 60
+    K = frame_gram(common_factor_residual(_indep(F, N, C), _w(F, N)), _w(F, N))
+    off = (K.sum() - np.trace(K)) / (F * (F - 1))
+    assert abs(off) < 0.02, f"residual off-diagonal {off:+.4f} should sit near 0, not -1/(F-1)"
+
+
+@pytest.mark.parametrize("cells,floor", [(1000, 0.85), (10000, 0.93)])
+def test_n_eff_of_independent_frames_approaches_F_as_cells_grow(cells, floor):
+    """THE FINITE-SAMPLE BIAS, pinned rather than idealised away. `r_i` sums only the POSITIVE part
+    of a noisy correlation, so independent frames' incidental correlations (order 1/sqrt(cells))
+    survive one-sided and bias `r_i` up, `n_eff` down. The bias shrinks with cells and always errs
+    toward UNDER-crediting evidence, which is the safe direction for a confidence readout. Measured
+    for F=14: 0.78 at 200 cells, 0.90 at 3000, 0.967 at 30000."""
+    F, N = 14, 10
+    frac = effective_frames(_indep(F, N, cells // N), _w(F, N)) / F
+    assert floor < frac <= 1.0, f"{cells} cells: n_eff/F = {frac:.3f}"
+
+
+def test_residual_keeps_a_duplicate_pair_visible():
+    """The teeth: the correction must not buy its gate pass by going blind. Exact duplicates have
+    identical residuals, so their residual correlation stays ~1."""
+    F, N, C = 8, 5, 40
+    vals = _indep(F, N, C)
+    vals[-1] = vals[0]                              # an exact duplicate of frame 0
+    K = frame_gram(common_factor_residual(vals, _w(F, N)), _w(F, N))
+    assert K[0, -1] > 0.95
+
+
+def test_frame_gram_diagonal_is_unit_and_matrix_is_psd():
+    F, N, C = 6, 4, 30
+    K = frame_gram(_indep(F, N, C), _w(F, N))
+    np.testing.assert_allclose(np.diag(K), np.ones(F), rtol=1e-9, atol=0)
+    assert np.linalg.eigvalsh(K).min() > -1e-8, "frame_gram is PSD by construction"
+
+
+@pytest.mark.parametrize("F", [1, 2])
+def test_common_factor_residual_is_a_no_op_below_three_frames(F):
+    """With two frames the "others" are one frame and the regression would remove their whole
+    shared component; with one there is nothing to correlate. Documented as a pass-through, and
+    pinned so it cannot become a silent reshape."""
+    vals = _indep(F, 3, 10)
+    np.testing.assert_array_equal(common_factor_residual(vals, _w(F, 3)), vals)
+
+
+# =================================================================================================
+# The property the correction exists for
+# =================================================================================================
+
+
+def test_injected_multiplicity_holds_confidence_flat_under_duplication():
+    """THE DEFECT, as a unit test, and the reason the discount is PER FRAME. Appending exact copies
+    adds no information, so the corrected confidence must stay flat while the uncorrected Σw grows
+    by a whole weight row each time.
+
+    The multiplicity is supplied EXACTLY here rather than estimated, so this tests the application
+    (does dividing per frame cancel the growth?) independently of the estimation, which has its own
+    validity gate. The panel-scalar form `Σw · n_eff/F` FAILS this: frame 0's weight is above
+    average, so Σw grows ×1.686 while F grows only ×1.5 and a +13% rise survives. That is how the
+    scalar form was caught before it shipped."""
+    F, N, C = 6, 10, 50
+    vals, w = list(_indep(F, N, C)), _w(F, N)
+    first = float(np.mean(Consensus().present(Opinion.from_fiber(vals, w)).confidence))
+    for k in range(1, 4):
+        vals = vals + [vals[0].copy()]
+        w = np.concatenate([w, w[0:1]])
+        op = Opinion.from_fiber(vals, w)
+        r = np.ones(F + k)                      # frame 0 and its k copies are one block
+        r[[0, *range(F, F + k)]] = k + 1
+        corrected = float(np.mean(Consensus(multiplicity=r).present(op).confidence))
+        np.testing.assert_allclose(corrected, first, rtol=1e-12, atol=0)
+        assert float(np.mean(op.sum_w)) > first * 1.1, "the UNcorrected Σw grows -- the defect"
+
+
+def test_default_consensus_leaves_confidence_as_sigma_w():
+    """The default must be exactly Σw, bit-for-bit: the correction is opt-in, so every existing
+    caller keeps the readout it had."""
+    F, N, C = 5, 4, 30
+    op = Opinion.from_fiber(list(_indep(F, N, C)), _w(F, N))
+    got = Consensus().present(op)
+    np.testing.assert_array_equal(got.confidence, op.sum_w)
+    assert got.n_eff == float(op.n)
+
+
+def test_injected_multiplicity_is_validated_not_trusted():
+    F, N, C = 4, 3, 20
+    op = Opinion.from_fiber(list(_indep(F, N, C)), _w(F, N))
+    with pytest.raises(ValueError, match=">= 1"):
+        Consensus(multiplicity=np.array([1.0, 0.5, 1.0, 1.0]))
+    with pytest.raises(ValueError, match="1-D"):
+        Consensus(multiplicity=np.ones((2, 2)))
+    with pytest.raises(ValueError, match="does not match"):
+        Consensus(multiplicity=np.ones(F + 1)).present(op)
+
+
+def test_injected_confidence_is_the_per_frame_discounted_weight():
+    """The exact relationship when a multiplicity IS supplied: confidence == Σᵢ w[i]/rᵢ."""
+    F, N, C = 5, 6, 60
+    op = Opinion.from_fiber(list(_indep(F, N, C)), _w(F, N))
+    r = np.array([1.0, 2.0, 2.0, 1.0, 3.0])
+    got = Consensus(multiplicity=r).present(op)
+    np.testing.assert_allclose(got.confidence, (op.weights / r[:, None]).sum(0), rtol=0, atol=0)
+    assert got.n_eff == pytest.approx(float((1.0 / r).sum()))
+    assert (got.confidence <= op.sum_w).all(), "a discount never adds evidence"
+
+
+def test_frame_multiplicity_reads_a_duplicate_block_as_its_size():
+    """`r_i` is the quantity the discount divides by, so its meaning is worth pinning directly."""
+    F = 5
+    K = np.eye(F)
+    K[1, 3] = K[3, 1] = 1.0                        # frames 1 and 3 are copies
+    np.testing.assert_allclose(frame_multiplicity(K), [1.0, 2.0, 1.0, 2.0, 1.0])
+
+
+def test_estimated_multiplicity_barely_discounts_independent_frames():
+    """The ESTIMATOR must be near-inert when there is nothing to correct -- otherwise it is a tax
+    on every panel rather than a redundancy discount. The residual gap from 1.0 is the documented
+    finite-sample bias, not a structural discount."""
+    F, N, C = 12, 10, 1000
+    vals, w = _indep(F, N, C, seed=5), _w(F, N)
+    r = frame_multiplicity(frame_gram(common_factor_residual(vals, w), w))
+    op = Opinion.from_fiber(list(vals), w)
+    ratio = float(np.mean(Consensus(multiplicity=r).present(op).confidence) / np.mean(op.sum_w))
+    assert ratio > 0.9, f"independent frames discounted to {ratio:.3f} of Σw"

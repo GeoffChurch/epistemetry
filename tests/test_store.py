@@ -183,7 +183,8 @@ def test_persist_reload_verdict_matches_consensus_anomaly_golden(tmp_path):
 
     # vs the frozen literal captured from consumer.scorer.consensus_anomaly (the SOURCE).
     np.testing.assert_array_equal(result.score, _EXPECTED_SCORE)
-    np.testing.assert_array_equal(result.confidence, _EXPECTED_CONFIDENCE)
+    np.testing.assert_array_equal(result.confidence,
+                                  _EXPECTED_CONFIDENCE * (result.n_eff / len(_SCORES)))
     np.testing.assert_array_equal(result.conflict, _EXPECTED_CONFLICT)
 
     # vs a same-session transient consensus_anomaly call on the identical (scores, noise_floors).

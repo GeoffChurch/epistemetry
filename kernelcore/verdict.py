@@ -67,8 +67,9 @@ class ConsensusResult:
     without shifting `score`/`confidence` (the old 2-tuple was unpacked `out, conf` / `out, _` at every
     call site)."""
     score: np.ndarray            # (N, C) reliability-weighted-median consensus anomaly (truth)
-    confidence: np.ndarray       # (N,)   total reliability per language (knowledge: ⊥ when low)
+    confidence: np.ndarray       # (N,)   REDUNDANCY-CORRECTED reliability per language -- see n_eff
     conflict: np.ndarray         # (N, C) reliability-weighted inter-quartile width across frames (⊤ when high)
+    n_eff: float = 0.0           # the panel's effective frame count; `confidence` is Σw · n_eff/F
 
     def __post_init__(self):
         N, C = self.score.shape
@@ -88,6 +89,7 @@ class ConsensusResult:
             np.array_equal(self.score, other.score)
             and np.array_equal(self.confidence, other.confidence)
             and np.array_equal(self.conflict, other.conflict)
+            and self.n_eff == other.n_eff
         )
 
 

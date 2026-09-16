@@ -51,6 +51,14 @@ from kernelcore.moments import (
     weighted_quantile,
 )
 from kernelcore.opinion import MomentAcc, Opinion, merge, merge_moment
+from kernelcore.redundancy import (
+    common_factor_residual,
+    effective_frames,
+    effective_weight,
+    frame_gram,
+    frame_multiplicity,
+    n_eff_members,
+)
 from kernelcore.residual import (
     AnomalyResult,
     EmbedderScorer,
@@ -105,6 +113,13 @@ __all__ = [
     "merge",
     "MomentAcc",
     "merge_moment",
+    # kernelcore.redundancy
+    "effective_frames",
+    "effective_weight",
+    "frame_gram",
+    "frame_multiplicity",
+    "common_factor_residual",
+    "n_eff_members",
     # kernelcore.store
     "write_opinion",
     "read_opinion",
