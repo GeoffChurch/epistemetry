@@ -27,6 +27,7 @@ test_hygiene.py enforces numpy-only repo-wide).
 """
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from math import comb
 
@@ -48,11 +49,22 @@ def mean_pairwise_dispersion(emb: np.ndarray) -> float:
     return 1.0 - off_mean
 
 
-def half_life(hops: list[dict], *, key: str = "mrr", threshold: float = 0.5):
-    """First hop index where hops[*][key] falls below threshold; None if it never does."""
-    for h in hops:
-        if h[key] < threshold:
-            return h["hop"]
+def half_life(values: Sequence[float], labels: Sequence, *, threshold: float = 0.5):
+    """The label of the first entry whose value falls below `threshold`; None if none does.
+
+    Takes two parallel sequences rather than records plus a field NAME. The previous signature was
+    `half_life(hops: list[dict], *, key="mrr")` and indexed `h[key]` / `h["hop"]` -- a runtime
+    string lookup into a record whose fields are fixed and known wherever a caller is written, so
+    a renamed field failed at runtime (or silently, had the key carried a default) instead of
+    being caught. The caller now names its own field, where it knew the name anyway:
+
+        half_life([h["mrr"] for h in hops], [h["hop"] for h in hops])
+
+    `labels` is returned verbatim and is not required to be numeric -- callers label hops by index
+    today, but nothing here depends on that."""
+    for label, v in zip(labels, values):
+        if v < threshold:
+            return label
     return None
 
 

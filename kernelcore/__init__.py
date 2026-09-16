@@ -64,6 +64,7 @@ from kernelcore.residual import (
     weighted_pearson_rows,
 )
 from kernelcore.spectral import DifferenceSpectrum, difference_spectrum
+from kernelcore.store import read_opinion, write_opinion
 from kernelcore.verdict import ConsensusResult, consensus_anomaly, verdict
 
 __all__ = [
@@ -100,6 +101,9 @@ __all__ = [
     "merge",
     "MomentAcc",
     "merge_moment",
+    # kernelcore.store
+    "write_opinion",
+    "read_opinion",
     # kernelcore.verdict
     "verdict",
     "consensus_anomaly",

@@ -22,7 +22,7 @@ in the same test, via a throwaway (uncommitted) script equivalent to:
 
     import dataclasses, math
     import numpy as np
-    from consumer.telephone import mean_pairwise_dispersion, half_life, hop0_pca_project
+    from kernelcore import mean_pairwise_dispersion, half_life, hop0_pca_project
     from consumer.estimator import Fidelity, CollisionFidelityEstimator
 
     # -- mean_pairwise_dispersion --
@@ -35,10 +35,10 @@ in the same test, via a throwaway (uncommitted) script equivalent to:
 
     # -- half_life --
     hops = [{"hop": k, "mrr": m} for k, m in zip(range(5), [1.0, 0.8, 0.55, 0.4, 0.2])]
-    print(half_life(hops, key="mrr", threshold=0.5))                       # crosses at hop 3
-    print(half_life([{"hop": 0, "mrr": 1.0}], key="mrr", threshold=0.5))   # never crosses -> None
-    print(half_life([{"hop": "a", "mrr": 0.9}, {"hop": "b", "mrr": 0.3}])) # default key/threshold
-    print(half_life([]))                                                  # empty -> None
+    print(half_life([1.0, 0.8, 0.55, 0.4, 0.2], range(5), threshold=0.5))  # crosses at hop 3
+    print(half_life([1.0], [0], threshold=0.5))                            # never crosses -> None
+    print(half_life([0.9, 0.3], ["a", "b"]))                               # default threshold
+    print(half_life([], []))                                               # empty -> None
 
     # -- hop0_pca_project --
     rng = np.random.default_rng(0); n, d = 10, 8
@@ -149,32 +149,27 @@ def test_mean_pairwise_dispersion_tight_cluster_below_distinct_cloud():
 
 
 def test_half_life_crosses_at_hop_3():
-    # captured: consumer.telephone.half_life(hops, key="mrr", threshold=0.5)
-    hops = [{"hop": k, "mrr": m} for k, m in zip(range(5), [1.0, 0.8, 0.55, 0.4, 0.2])]
-    assert half_life(hops, key="mrr", threshold=0.5) == 3
+    mrr = [1.0, 0.8, 0.55, 0.4, 0.2]
+    assert half_life(mrr, range(5), threshold=0.5) == 3
 
 
 def test_half_life_never_crosses_returns_none():
-    # captured: consumer.telephone.half_life([{"hop": 0, "mrr": 1.0}], key="mrr", threshold=0.5)
-    assert half_life([{"hop": 0, "mrr": 1.0}], key="mrr", threshold=0.5) is None
+    assert half_life([1.0], [0], threshold=0.5) is None
 
 
-def test_half_life_default_key_and_threshold_returns_hop_value_verbatim():
-    # captured: consumer.telephone.half_life([...]) with no key/threshold kwargs (defaults
-    # "mrr"/0.5); "hop" values are non-integer strings to prove h["hop"] is returned literally.
-    hops = [{"hop": "a", "mrr": 0.9}, {"hop": "b", "mrr": 0.3}]
-    assert half_life(hops) == "b"
+def test_half_life_default_threshold_returns_label_verbatim():
+    # Non-numeric labels, to pin that `labels` is returned as given and never interpreted.
+    assert half_life([0.9, 0.3], ["a", "b"]) == "b"
 
 
-def test_half_life_custom_key_retention():
-    # captured: consumer.telephone.half_life(hops, key="retention", threshold=0.8)
-    hops = [{"hop": 0, "retention": 0.95}, {"hop": 1, "retention": 0.85}, {"hop": 2, "retention": 0.75}]
-    assert half_life(hops, key="retention", threshold=0.8) == 2
+def test_half_life_any_series_not_just_mrr():
+    # The old signature took key="retention" to read a second field; the caller now passes the
+    # series it wants, so there is no field name inside the function to get wrong.
+    assert half_life([0.95, 0.85, 0.75], [0, 1, 2], threshold=0.8) == 2
 
 
-def test_half_life_empty_hops_returns_none():
-    # captured: consumer.telephone.half_life([])
-    assert half_life([]) is None
+def test_half_life_empty_returns_none():
+    assert half_life([], []) is None
 
 
 # =================================================================================================
