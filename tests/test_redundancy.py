@@ -324,8 +324,9 @@ def test_a_stored_opinion_is_read_back_corrected():
 
 
 def test_to_dict_omits_an_unmeasured_multiplicity():
-    """Absent-means-unmeasured, so `np.savez` in store.py never sees a None (which it would turn
-    into a 0-d object array that only reloads under allow_pickle)."""
+    """Absent-means-unmeasured, so a caller's `np.savez` never sees a None (which it would turn
+    into a 0-d object array that only reloads under allow_pickle). The in-repo `store.py` that
+    motivated this was deleted unused in 2026-09; the hazard belongs to np.savez, not to it."""
     op = Opinion.from_fiber(list(_indep(3, 2, 10)), _w(3, 2))
     assert "multiplicity" not in op.to_dict()
     assert Opinion.from_dict(op.to_dict()) == op
