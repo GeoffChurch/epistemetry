@@ -50,15 +50,26 @@ COMPOSITION PRECISION: +-0.5 EFFECTIVE MEMBERS, roughly independent of F and of 
 exact duplicate adds no independent members, so inserting one must leave `n_eff` unchanged -- but
 it also changes every OTHER frame's leave-one-out regressor, and the panel-level count moves.
 Measured on the pinned grid at 30000 cells (spread over which frame was duplicated): 0.665 at F=4,
-0.436 at F=5, 0.563 at F=8, 0.468 at F=14, while the mean delta stays within [-0.077, +0.029] at
-every F. So the estimator is UNBIASED with respect to duplication and imprecise by about half a
-member, which is 6.5% of n_eff at F=14 but ~20% at F=5. It does not shrink with more cells: on a
-real 5-frame panel the spread is flat from 40 to 150 cells (0.83 -> 0.74) where genuine cell noise
-falls as 1/sqrt(cells), so it is structural in F -- at F=5 each regressor is a mean of only four
-others. Report `n_eff` with that width (the pinned-14 panel is 7.22 +- 0.47, not 7.22), and note
-that being unbiased is what lets a small panel adopt the correction anyway: the alternative asserts
-n_eff == F, which is a larger and one-directional error. Numbers: a consumer's
-`experiments/consensus_quality_gate_probe-results.md`.
+0.436 at F=5, 0.563 at F=8, 0.468 at F=14 -- about half a member throughout, which is 6.5% of n_eff
+at F=14 but ~20% at F=5. It does not shrink with more cells: on a real 5-frame panel the spread
+RISES from 0.79 at 40 cells to 0.91 at 150, where genuine cell noise would fall as 1/sqrt(cells), so
+it is structural in F -- at F=5 each regressor is a mean of only four others. Report `n_eff` with
+that width: the pinned-14 panel is 7.22 +- 0.47, not 7.22.
+
+PLUS A SMALL PANEL-SPECIFIC BIAS, sign not predictable. The mean delta -- averaged over which frame
+is duplicated -- is NOT universally zero, and an earlier version of this paragraph claimed it was.
+Pinned-grid subsets read -0.077 to +0.029 across F=4..14, but a consumer's real 5-frame
+MT-quality panel reads **+0.167**, with a without-replacement subsample interval of [+0.020, +0.280]
+that excludes zero, at every cell count from 40 to 150 (it GROWS with cells, so it is not
+finite-sample). Same estimator, opposite sign: the duplication response depends on a panel's own
+correlation structure. Budget it at order +-0.2 members on top of the +-0.5 spread.
+
+WHY A SMALL PANEL SHOULD STILL CORRECT. Total error budget ~0.7 members against a correction of
+1.39 on that panel (n_eff 3.61 against an uncorrected assertion of 5), so the correction is about
+twice its own uncertainty. And on that panel the bias is POSITIVE -- the estimator under-detects
+redundancy, hence UNDER-discounts, the same direction as the uncorrected `sum_w` -- so the residual
+error points the same way as the error being removed rather than overshooting past it. Numbers:
+that repo's `experiments/consensus_quality_gate_probe-results.md`.
 
 Three independent tests, and only this combination clears all of them: the validity gate (is the
 estimate confounded), a duplication ladder (does the discount respond correctly -- +0.0063 against

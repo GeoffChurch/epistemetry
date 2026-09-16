@@ -113,20 +113,23 @@ def test_n_eff_of_independent_frames_approaches_F_as_cells_grow(cells, floor):
 
 
 def test_inserting_a_duplicate_does_not_move_n_eff_on_average():
-    """UNBIASEDNESS UNDER DUPLICATION-INSERTION -- the property that licenses a SMALL panel adopting
-    the correction at all.
+    """DUPLICATION-INSERTION IS UNBIASED ON INDEPENDENT FRAMES, which is the reference case and all
+    this test claims.
 
     An exact duplicate adds no independent members, so `n_eff` must not move. But inserting a frame
     also changes every OTHER frame's leave-one-out regressor, so each individual delta is nonzero;
-    what must hold is that they average to ~0 rather than drifting one way. Measured on the pinned
-    grid, the mean delta stays inside [-0.077, +0.029] for every F from 4 to 14 while the SPREAD is
-    about half a member -- imprecise, not biased. That distinction is the whole argument for
-    correcting a 5-frame panel whose count reads 3.58 +- 0.74: the uncorrected alternative asserts
-    n_eff == F, which is a bigger error and always in the same direction.
+    what must hold here is that they average to ~0. On INDEPENDENT synthetic frames they do.
+
+    SCOPE, and it is narrower than an earlier version of this docstring claimed: a real panel can
+    carry a genuine panel-specific bias, because the duplication response depends on the
+    correlation structure. Pinned-grid subsets read -0.077 to +0.029 across F=4..14, while
+    a consumer's real 5-frame MT-quality panel reads +0.167 with an interval excluding
+    zero. So this test pins the null behaviour, NOT a universal property, and a consumer owes its
+    own panel this measurement -- see `kernelcore/redundancy.py`'s COMPOSITION PRECISION paragraph
+    for the error budget that follows (+-0.5 spread, +-0.2 panel bias).
 
     Fixed seeds, and the bound is loose against the measured value (|mean| ~ 0.04 at these
-    parameters) because this is a statistical property, not an identity -- see
-    `kernelcore/redundancy.py`'s COMPOSITION PRECISION paragraph."""
+    parameters) because this is a statistical property, not an identity."""
     F, N, C = 5, 1, 1000
     deltas = []
     for seed in range(6):
