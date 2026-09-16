@@ -102,11 +102,44 @@ def test_n_eff_of_independent_frames_approaches_F_as_cells_grow(cells, floor):
     """THE FINITE-SAMPLE BIAS, pinned rather than idealised away. `r_i` sums only the POSITIVE part
     of a noisy correlation, so independent frames' incidental correlations (order 1/sqrt(cells))
     survive one-sided and bias `r_i` up, `n_eff` down. The bias shrinks with cells and always errs
-    toward UNDER-crediting evidence, which is the safe direction for a confidence readout. Measured
-    for F=14: 0.78 at 200 cells, 0.90 at 3000, 0.967 at 30000."""
+    toward UNDER-crediting evidence, which is the safe direction for a confidence readout. The
+    measured table lives in `kernelcore/redundancy.py`'s docstring and is NOT repeated here -- two
+    copies of an empirical table drift, and this one did (it carried pre-2026-09-16 numbers from a
+    different replication count while the module's were corrected). The floors below are what this
+    test pins; the module says what was measured and at which cell counts."""
     F, N = 14, 10
     frac = effective_frames(_indep(F, N, cells // N), _w(F, N)) / F
     assert floor < frac <= 1.0, f"{cells} cells: n_eff/F = {frac:.3f}"
+
+
+def test_inserting_a_duplicate_does_not_move_n_eff_on_average():
+    """UNBIASEDNESS UNDER DUPLICATION-INSERTION -- the property that licenses a SMALL panel adopting
+    the correction at all.
+
+    An exact duplicate adds no independent members, so `n_eff` must not move. But inserting a frame
+    also changes every OTHER frame's leave-one-out regressor, so each individual delta is nonzero;
+    what must hold is that they average to ~0 rather than drifting one way. Measured on the pinned
+    grid, the mean delta stays inside [-0.077, +0.029] for every F from 4 to 14 while the SPREAD is
+    about half a member -- imprecise, not biased. That distinction is the whole argument for
+    correcting a 5-frame panel whose count reads 3.58 +- 0.74: the uncorrected alternative asserts
+    n_eff == F, which is a bigger error and always in the same direction.
+
+    Fixed seeds, and the bound is loose against the measured value (|mean| ~ 0.04 at these
+    parameters) because this is a statistical property, not an identity -- see
+    `kernelcore/redundancy.py`'s COMPOSITION PRECISION paragraph."""
+    F, N, C = 5, 1, 1000
+    deltas = []
+    for seed in range(6):
+        vals = _indep(F, N, C, seed=seed)
+        base = n_eff_members(frame_gram(common_factor_residual(vals, _w(F, N)), _w(F, N)))
+        for f in range(F):
+            grown = np.concatenate([vals, vals[f : f + 1]], axis=0)
+            wg = _w(F + 1, N)
+            deltas.append(
+                n_eff_members(frame_gram(common_factor_residual(grown, wg), wg)) - base
+            )
+    mean = float(np.mean(deltas))
+    assert abs(mean) < 0.15, f"mean delta {mean:+.3f} -- duplication-insertion has become biased"
 
 
 def test_residual_keeps_a_duplicate_pair_visible():

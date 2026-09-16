@@ -32,10 +32,33 @@ before the next one surfaced:
 
 FINITE-SAMPLE BIAS, since `r_i` sums only the POSITIVE part of a noisy correlation. Independent
 frames pick up incidental correlations of order 1/sqrt(cells), and clipping at zero keeps only the
-upward half, so `r_i` is biased up and `n_eff` down. Measured for F=14: n_eff/F reads 0.78 at 200
-cells, 0.90 at 3000, 0.967 at 30000, 0.982 at 100000. The pinned-14 panel has 30000 cells, so the
-bias there is ~3% -- small against the redundancy being measured (7.2 of 14) but NOT negligible for
-a small panel, and it always errs toward under-crediting evidence.
+upward half, so `r_i` is biased up and `n_eff` down. Measured for F=14: n_eff/F reads 0.75 at 200
+cells, 0.88 at 1000, 0.972 at 30000. The pinned-14 panel has 30000 cells, so the bias there is ~3%
+-- small against the redundancy being measured (7.2 of 14), and it always errs toward
+under-crediting evidence.
+
+CELLS BIND, NOT FRAMES. This paragraph used to warn that the bias is "not negligible for a small
+panel", which is backwards: at EQUAL cell count a smaller panel is BETTER behaved, because there
+are fewer off-diagonal entries for the clip to bias. Independent synthetic frames at 200 cells read
+n_eff/F = 0.919 at F=5 against 0.754 at F=14; at 1000 cells, 0.965 against 0.878. So the quantity to
+check before trusting a discount is the CELL COUNT (`N*C`), and it is worth checking because for
+some consumers it is a caller's choice per call rather than a property of the panel --
+a consumer's `metrics/consensus_quality.py` scores whatever batch it is handed, so its
+cell count is `len(hyps)`: ~10% spurious discount at 150 sentences, ~4% at 1000.
+
+COMPOSITION PRECISION: +-0.5 EFFECTIVE MEMBERS, roughly independent of F and of cell count. An
+exact duplicate adds no independent members, so inserting one must leave `n_eff` unchanged -- but
+it also changes every OTHER frame's leave-one-out regressor, and the panel-level count moves.
+Measured on the pinned grid at 30000 cells (spread over which frame was duplicated): 0.665 at F=4,
+0.436 at F=5, 0.563 at F=8, 0.468 at F=14, while the mean delta stays within [-0.077, +0.029] at
+every F. So the estimator is UNBIASED with respect to duplication and imprecise by about half a
+member, which is 6.5% of n_eff at F=14 but ~20% at F=5. It does not shrink with more cells: on a
+real 5-frame panel the spread is flat from 40 to 150 cells (0.83 -> 0.74) where genuine cell noise
+falls as 1/sqrt(cells), so it is structural in F -- at F=5 each regressor is a mean of only four
+others. Report `n_eff` with that width (the pinned-14 panel is 7.22 +- 0.47, not 7.22), and note
+that being unbiased is what lets a small panel adopt the correction anyway: the alternative asserts
+n_eff == F, which is a larger and one-directional error. Numbers: a consumer's
+`experiments/consensus_quality_gate_probe-results.md`.
 
 Three independent tests, and only this combination clears all of them: the validity gate (is the
 estimate confounded), a duplication ladder (does the discount respond correctly -- +0.0063 against
