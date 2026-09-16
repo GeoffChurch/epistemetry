@@ -1,6 +1,6 @@
 [project]
 name = "kernelcore"
-version = "0.0.2"
+version = "0.0.3"
 description = "Panel measurement layer: many disagreeing instruments over shared items -> (score, confidence, conflict)."
 requires-python = ">=3.12"
 dependencies = ["numpy"]

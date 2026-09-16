@@ -66,6 +66,8 @@ import numpy as np
 import pytest
 
 from kernelcore.residual import (
+    loo_median,
+    row_discrepancy_loo,
     AnomalyResult,
     EmbedderScorer,
     anomaly_from_stack,
@@ -253,35 +255,23 @@ def _build_scorers():
     return scorers
 
 
-_EXPECTED_SCORE = np.array(
-    [
+_EXPECTED_SCORE = np.array([
         [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-        [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-        [0.0, 0.19870038926173916, 0.0, 0.0, 0.0, 0.0],
-        [0.26039166330789554, 0.0, 0.0, 0.0, 0.0, 0.6743234375093273],
-        [0.8692811101213944, 0.14853637544023499, 0.0, 74.57579898616675, 0.0, 0.0],
-    ]
-)
-_EXPECTED_DISCREPANCY = np.array(
-    [
-        [0.9949944000871084, 0.9892526491630795, 1.3286530500256077e-06, 0.00035847120152898704,
-         2.2813953592937253e-07, 0.9339227161111731],
-        [0.9949236680112818, 0.9893020732590246, 1.6573036593636736e-05, 9.753129829037643e-05,
-         2.1660151927616056e-07, 0.9344166933313207],
-        [0.9949501343182392, 0.9894750413981573, 1.83576003628394e-05, 0.00011034153118594237,
-         2.8568511245552486e-07, 0.93213636869463],
-        [0.9950390802139264, 0.9894489207320148, 2.5252617848470216e-05, 0.0002447692906025756,
-         2.0365827546608983e-07, 0.9352766709384813],
-        [1.0024197041647473, 0.9897743242722528, 8.494816079451795e-06, 1.9999780758274395,
-         5.059235486437608e-06, 0.9392875588898513],
-    ]
-)
-_EXPECTED_NOISE_FLOOR = np.array(
-    [0.467140593656351, 0.46725711231480554, 0.466123355112908, 0.46776072011454195, 0.964530941581052]
-)
-_EXPECTED_RELIABILITY = np.array(
-    [0.283939146928906, 0.28381498437915975, 0.2850242719558981, 0.28327865105299094, 0.001258054105126745]
-)
+        [0.0, 0.0, 0.0, 0.0, 0.0, 0.9482971907613584],
+        [0.0, 0.5286428224017454, 0.0, 0.0, 0.0, 0.0],
+        [0.23170184576040942, 0.0, 0.0, 0.0, 0.0, 0.9666667369820429],
+        [0.9820891474309484, 0.2105986143641446, 0.0, 74.9544565187512, 0.0, 0.0],
+    ])
+_EXPECTED_DISCREPANCY = np.array([
+        [0.9950097047745923, 0.9892090951341912, 2.5453965191157835e-07, 0.0003063373348856091, 2.6614355697063274e-07, 0.9152875328452789],
+        [0.9949246764069024, 0.9892172221222001, 2.4650519510616142e-05, 0.0001122405451320363, 2.34077258687293e-07, 0.9368429908807548],
+        [0.9949577605589259, 0.9895640502298969, 2.5649569730945565e-05, 0.00017750134885929914, 3.3399930332578265e-07, 0.9085736703097712],
+        [0.9950452474996901, 0.9893877992999751, 2.805335268052378e-05, 0.00023947242953992198, 1.93890848709799e-07, 0.9375825931981701],
+        [1.0024198302223755, 0.9898479117633898, 2.819265771913937e-05, 1.999978486283867, 4.843509502361343e-06, 0.9180692483772744],
+    ])
+_EXPECTED_NOISE_FLOOR = np.array([0.45779693509008224, 0.46847761571294344, 0.45437558582931525, 0.468911032813855, 0.9539585800703321])
+_EXPECTED_RELIABILITY = np.array([0.2939841635977085, 0.28251604499819744, 0.2977060013391029, 0.28205549106684613, 0.002119812349140023])
+_EXPECTED_NOISE_FLOOR_INCL = np.array([0.467140593656351, 0.46725711231480554, 0.466123355112908, 0.46776072011454195, 0.964530941581052])
 _EXPECTED_CONSENSUS = np.array(
     [
         [1.0000000000000002, -0.15873481809889523, -0.009580458060418429, 0.4700134006840445,
@@ -300,8 +290,11 @@ _EXPECTED_CONSENSUS = np.array(
 )
 
 
-def test_relational_anomaly_matches_translation_end_to_end():
-    # captured: consumer.scorer.relational_anomaly(scorers) on the fixture above
+def test_relational_anomaly_matches_frozen_end_to_end():
+    # Frozen regression literals, REFRESHED when the leave-one-out consensus became the default:
+    # `discrepancy`/`noise_floor`/`reliability`/`score` are now measured against each frame's
+    # consensus of the OTHERS. `_EXPECTED_CONSENSUS` is unchanged -- it is still the self-inclusive
+    # entrywise median, which is what `AnomalyResult.consensus` reports.
     r = relational_anomaly(_build_scorers())
     assert isinstance(r, AnomalyResult)
     np.testing.assert_array_equal(r.score, _EXPECTED_SCORE)
@@ -309,10 +302,13 @@ def test_relational_anomaly_matches_translation_end_to_end():
     np.testing.assert_array_equal(r.noise_floor, _EXPECTED_NOISE_FLOOR)
     np.testing.assert_array_equal(r.reliability, _EXPECTED_RELIABILITY)
     np.testing.assert_array_equal(r.consensus, _EXPECTED_CONSENSUS)
+    np.testing.assert_array_equal(r.noise_floor_incl, _EXPECTED_NOISE_FLOOR_INCL)
+    np.testing.assert_array_equal(r.identification_gap,
+                                  _EXPECTED_NOISE_FLOOR - _EXPECTED_NOISE_FLOOR_INCL)
 
 
-def test_anomaly_from_stack_matches_translation():
-    # captured: consumer.scorer.anomaly_from_stack(G) where G = np.stack([s.emb for s in scorers])
+def test_anomaly_from_stack_matches_frozen():
+    # Same frozen literals as relational_anomaly: anomaly_from_stack is the pre-stacked entry point.
     scorers = _build_scorers()
     G = np.stack([s.emb for s in scorers])
     r = anomaly_from_stack(G)
@@ -320,8 +316,9 @@ def test_anomaly_from_stack_matches_translation():
     np.testing.assert_array_equal(r.discrepancy, _EXPECTED_DISCREPANCY)
 
 
-def test_coembedding_em_iters0_matches_translation_corner():
-    # captured: consumer.scorer.coembedding_em(scorers, iters=0) == relational_anomaly(scorers)
+def test_coembedding_em_iters0_matches_frozen_corner():
+    # `iters=0` IS the corner and must stay bit-identical to relational_anomaly(scorers) --
+    # including its LOO consensus, which is why coembedding_em delegates rather than recomputing.
     scorers = _build_scorers()
     em0 = coembedding_em(scorers, iters=0)
     np.testing.assert_array_equal(em0.score, _EXPECTED_SCORE)
@@ -466,6 +463,7 @@ def test_stack_matrices_shape_and_values():
         ("noise_floor", np.zeros(3)),          # must be (F,)
         ("reliability", np.zeros(3)),          # must be (F,)
         ("consensus", np.zeros((5, 5))),       # must be (C,C)
+        ("noise_floor_incl", np.zeros(3)),     # must be (F,)
     ],
 )
 def test_anomaly_result_post_init_validates_shapes(field, bad_value):
@@ -476,6 +474,7 @@ def test_anomaly_result_post_init_validates_shapes(field, bad_value):
         noise_floor=np.zeros(F),
         reliability=np.zeros(F),
         consensus=np.zeros((C, C)),
+        noise_floor_incl=np.zeros(F),
     )
     kwargs[field] = bad_value
     with pytest.raises(ValueError):
@@ -494,6 +493,7 @@ _AR_KWARGS = dict(
     noise_floor=np.array([0.5, 0.6]),
     reliability=np.array([0.7, 0.8]),
     consensus=np.array([[1.0, 0.0], [0.0, 1.0]]),
+    noise_floor_incl=np.array([0.45, 0.55]),
 )
 
 
@@ -528,3 +528,63 @@ def test_fit_psd_lowrank_is_psd_and_matches_full_rank_reconstruction():
     np.testing.assert_allclose(out, kernel, atol=1e-10)
     eigvals = np.linalg.eigvalsh(out)
     assert (eigvals >= -1e-10).all()
+
+
+# =================================================================================================
+# The leave-one-out consensus (default since the LOO re-bless) and the identification gap
+# =================================================================================================
+
+
+@pytest.mark.parametrize("shape", [(5, 7, 7), (2, 5, 7, 7), (3, 2, 5, 6, 6)])
+def test_loo_median_exact_against_brute_force(shape):
+    """The O(1)-per-frame order-statistic trick must equal the O(F) `np.delete` recomputation
+    EXACTLY -- it is an identity, not an approximation, so atol=0 is the right gate here."""
+    rng = np.random.default_rng(0)
+    for F in range(2, 16):
+        dims = list(shape); dims[-3] = F
+        M = rng.standard_normal(dims)
+        brute = np.stack([np.median(np.delete(M, f, axis=-3), axis=-3) for f in range(F)], axis=-3)
+        np.testing.assert_array_equal(loo_median(M), brute)
+
+
+def test_loo_median_raises_below_two_frames():
+    """Leaving one out of one frame leaves an empty median -- no default, raise."""
+    with pytest.raises(ValueError, match="at least 2"):
+        loo_median(np.zeros((1, 3, 3)))
+
+
+def test_row_discrepancy_loo_equals_per_frame_shared_reference():
+    """`row_discrepancy_loo` moves the frame axis into the batch position to give each frame its
+    own reference. That reshaping must not change the arithmetic: scoring frames one at a time
+    through the shared-reference `row_discrepancy` against the same LOO consensus agrees to
+    float-reassociation only (the two paths sum in a different order, hence rtol not atol=0)."""
+    rng = np.random.default_rng(1)
+    E = rng.standard_normal((5, 9, 12))
+    E /= np.linalg.norm(E, axis=-1, keepdims=True)
+    M = E @ np.swapaxes(E, -1, -2)
+    cons = loo_median(M, axis=-3)
+    brute = np.stack([row_discrepancy(M[f:f + 1], cons[f])[0] for f in range(5)])
+    np.testing.assert_allclose(row_discrepancy_loo(M), brute, rtol=1e-12, atol=0)
+
+
+def test_noise_floor_is_the_median_of_its_own_discrepancy():
+    """The invariant a reader assumes, and the reason LOO could not be applied to `noise_floor`
+    alone: the reported floor must be the median of the reported discrepancy, both leave-one-out."""
+    r = relational_anomaly(_build_scorers())
+    np.testing.assert_array_equal(r.noise_floor, np.median(r.discrepancy, axis=-1))
+
+
+def test_caller_supplied_consensus_has_no_frame_to_leave_out():
+    """A caller-supplied reference is external to the panel by construction (a translator's forward
+    kernels against the GOLDEN consensus), so no frame is in it and the LOO and self-inclusive
+    paths must coincide -- `identification_gap` is exactly zero, not merely small."""
+    scorers = _build_scorers()
+    external = np.median(stack_matrices(_build_scorers()[:3]), axis=0)
+    r = relational_anomaly(scorers, consensus=external)
+    np.testing.assert_array_equal(r.noise_floor, r.noise_floor_incl)
+    np.testing.assert_array_equal(r.identification_gap, np.zeros_like(r.noise_floor))
+
+
+def test_identification_gap_is_the_difference_of_the_two_bounds():
+    r = relational_anomaly(_build_scorers())
+    np.testing.assert_array_equal(r.identification_gap, r.noise_floor - r.noise_floor_incl)

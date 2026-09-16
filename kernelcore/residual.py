@@ -136,18 +136,41 @@ class AnomalyResult:
     panels scored in one relational_anomaly call. The shapes below are the un-batched (batch=())
     case; __post_init__ checks trailing dims against whatever leading batch shape `score` carries."""
     score: np.ndarray            # (...,F,C) two-way-spike anomaly per (frame, concept)
-    discrepancy: np.ndarray      # (...,F,C) row-discrepancy vs the consensus
-    noise_floor: np.ndarray      # (...,F)   median row-discrepancy per frame
+    discrepancy: np.ndarray      # (...,F,C) row-discrepancy vs each frame's LEAVE-ONE-OUT consensus
+    noise_floor: np.ndarray      # (...,F)   median row-discrepancy per frame == median(discrepancy)
     reliability: np.ndarray      # (...,F)   (1 - noise_floor)² = R² with the consensus
     consensus: np.ndarray        # (...,C,C) reference matrix (entrywise-median center: NOT guaranteed PSD — see relational_anomaly)
+    noise_floor_incl: np.ndarray  # (...,F)  the SELF-INCLUSIVE bound — see `identification_gap`
+
+    @property
+    def identification_gap(self) -> np.ndarray:
+        """(...,F) `noise_floor - noise_floor_incl` — how much a frame's grade depends on the
+        frame being in its own consensus; it is the WIDTH that carries the signal, and the sign is
+        informative but not guaranteed (the mean shift was positive at every panel size measured,
+        yet an individual frame can move either way, because dropping it changes WHICH order
+        statistic the entrywise median lands on). The two noise floors BRACKET an unobservable: the
+        self-inclusive one overstates reliability (a frame graded against a reference it helped
+        write), the leave-one-out one understates it (the F-1 reference is noisier). Neither is
+        unbiased, so the width between them is the honest read on whether this panel's reliability
+        ordering is determined at all.
+
+        Narrow (measured: +1.3% of the floor at F=200, reliability-rank Spearman 0.9993 between the
+        two) — the ordering is stable and either bound would do. Wide (+32% at F=5, Spearman 0.53)
+        — the ordering is substantially arbitrary, and a caller leaning on these weights should
+        know. No single number can report that about itself, which is why the bound is a field and
+        not an internal. Numbers: a consumer's
+        `experiments/loo_consensus_probe-results.md`."""
+        return self.noise_floor - self.noise_floor_incl
 
     def __post_init__(self):
         *batch, F, C = self.score.shape                          # the load-bearing shapes (trailing)
         if self.discrepancy.shape != (*batch, F, C):
             raise ValueError(f"discrepancy {self.discrepancy.shape} != score {(*batch, F, C)}")
-        if self.noise_floor.shape != (*batch, F) or self.reliability.shape != (*batch, F):
-            raise ValueError(f"noise_floor/reliability must be {(*batch, F)}, got "
-                             f"{self.noise_floor.shape}/{self.reliability.shape}")
+        if (self.noise_floor.shape != (*batch, F) or self.reliability.shape != (*batch, F)
+                or self.noise_floor_incl.shape != (*batch, F)):
+            raise ValueError(f"noise_floor/reliability/noise_floor_incl must be {(*batch, F)}, got "
+                             f"{self.noise_floor.shape}/{self.reliability.shape}/"
+                             f"{self.noise_floor_incl.shape}")
         if self.consensus.shape != (*batch, C, C):
             raise ValueError(f"consensus {self.consensus.shape} != {(*batch, C, C)}")
 
@@ -164,6 +187,7 @@ class AnomalyResult:
             and np.array_equal(self.noise_floor, other.noise_floor)
             and np.array_equal(self.reliability, other.reliability)
             and np.array_equal(self.consensus, other.consensus)
+            and np.array_equal(self.noise_floor_incl, other.noise_floor_incl)
         )
 
 
@@ -189,6 +213,62 @@ def row_discrepancy(matrices: np.ndarray, consensus: np.ndarray) -> np.ndarray:
     return disc
 
 
+def loo_median(a: np.ndarray, axis: int = -3) -> np.ndarray:
+    """Leave-one-out entrywise medians along `axis`: `out[..., f, ...]` is the median over every
+    slice BUT `f`. Same shape as `a`.
+
+    O(1) per frame on top of the one sort a plain median already pays, via order statistics. Sort
+    once along `axis`; for even F the full median averages ranks F/2 and F/2+1 (1-indexed), and
+    dropping one element leaves F-1 (odd) whose median is the remainder's rank F/2 -- which is the
+    ORIGINAL rank F/2+1 when the dropped element ranked at or below F/2, and the original rank F/2
+    otherwise. Odd F is the mirror image, with the third case (dropping the median itself) averaging
+    its two neighbours. Verified exact (atol=0) against brute-force `np.delete` in
+    tests/test_residual.py, batched and unbatched, for F in 2..15.
+
+    Why this exists: `relational_anomaly` grades every frame against a consensus CONTAINING that
+    frame, which is the optimistic bound of a pair RSA has reported since Nili et al. 2014 (each
+    subject's RDM against the group mean "either including (upper bound) or excluding (lower bound)
+    that participant's data"). Measured, the including-self ranking recovers a large-panel target
+    worse than leave-one-out at every panel size -- 0.465 against 0.693 at F=5, 0.708 against 0.814
+    at F=14 (a consumer's `experiments/loo_vs_incl_probe-results.md`)."""
+    a = np.moveaxis(a, axis, 0)
+    F = a.shape[0]
+    if F < 2:
+        raise ValueError(f"loo_median needs at least 2 slices along axis {axis}, got {F}")
+    order = np.argsort(a, axis=0)
+    S = np.take_along_axis(a, order, axis=0)
+    rank = np.argsort(order, axis=0)                 # rank[f] = 0-indexed sorted position of slice f
+    if F % 2 == 0:
+        lo, hi = F // 2 - 1, F // 2                  # the two order stats the full median averages
+        out = np.where(rank <= lo, S[hi], S[lo])
+    else:
+        m = F // 2                                   # 0-indexed rank of the full median
+        below, above = 0.5 * (S[m] + S[m + 1]), 0.5 * (S[m - 1] + S[m])
+        out = np.where(rank < m, below, np.where(rank > m, above, 0.5 * (S[m - 1] + S[m + 1])))
+    return np.moveaxis(out, 0, axis)
+
+
+def row_discrepancy_loo(matrices: np.ndarray) -> np.ndarray:
+    """Per-frame row-discrepancy against each frame's OWN leave-one-out consensus.
+    matrices:(...,F,C,C) -> (...,F,C). The self-inclusive twin is `row_discrepancy`.
+
+    Structurally identical to `row_discrepancy` except that every frame is scored against a
+    different reference, so the shared-`db` broadcast that function relies on does not apply: the
+    frame axis is moved into the BATCH position (row axis size 1) and `weighted_pearson_rows`
+    reduces one row per frame against that frame's own consensus profile. The per-concept loop is
+    kept for the same reason it is kept there -- unrolling it would reorder float summation."""
+    *batch, F, C, _ = matrices.shape
+    cons = loo_median(matrices, axis=-3)                             # (...,F,C,C), one per frame
+    disc = np.zeros((*batch, F, C))
+    for i in range(C):
+        cols = [j for j in range(C) if j != i]
+        db = cons[..., i, cols]                                      # (...,F,C-1) per-frame profile
+        Dr = matrices[..., i, cols][..., None, :]                    # (...,F,1,C-1): F is batch now
+        disc[..., :, i] = 1 - weighted_pearson_rows(
+            Dr, db, np.clip(db, 0, None) + 1e-9)[..., 0]
+    return disc
+
+
 def fit_psd_lowrank(kernel: np.ndarray, rank: int) -> np.ndarray:
     """Best rank-`rank` PSD projection of a kernel: M Mᵀ from the top eigenpairs (negatives clipped).
     The co-embedding M-step (denoises the consensus). Single source — was copied across the EM scripts."""
@@ -208,7 +288,24 @@ def relational_anomaly(
     accept) a consensus kernel, score each cell by the two-way spike of its row-discrepancy, with a
     CONTINUOUS per-frame reliability (no hard gate). Pass `consensus` to score one scorer set (e.g.
     a translator's forward kernels) against a DIFFERENT reference (e.g. the golden consensus); for
-    the batched ndarray path, a passed-in `consensus` must carry the matching (...,C,C) batch shape."""
+    the batched ndarray path, a passed-in `consensus` must carry the matching (...,C,C) batch shape.
+
+    LEAVE-ONE-OUT BY DEFAULT. When this function forms the consensus itself, each frame is scored
+    against the entrywise median of the OTHERS (`row_discrepancy_loo`), not against one containing
+    it. The self-inclusive form is the optimistic bound of a pair RSA has reported since Nili et al.
+    2014, and measurably the worse of the two: its reliability ranking recovers a large-panel target
+    at Spearman 0.465 against leave-one-out's 0.693 at F=5, and 0.708 against 0.814 at F=14, winning
+    65-88% of draws (a consumer's `experiments/loo_vs_incl_probe-results.md`).
+    `discrepancy`/`noise_floor`/`reliability`/`score` are all the leave-one-out reading; the
+    self-inclusive floor is kept as `noise_floor_incl`, because the WIDTH between them is the only
+    signal a caller has that a small panel's reliability ordering is not determined at all -- see
+    `AnomalyResult.identification_gap`.
+
+    A caller-supplied `consensus` is external to the panel by construction, so there is no frame to
+    leave out and the two readings coincide exactly (`identification_gap` is zero).
+
+    Re-blessed against the certifier when this became the default: REAL 0.9964 / ARTIFACT 0.5164 /
+    SPLIT-top 0.9922, all inside their pre-registered bands, and ABS/chrF r=0.8615 unmoved."""
     M = stack_matrices(scorers) if isinstance(scorers, list) else scorers
     if consensus is None:
         # Entrywise median of the stacked kernels — a deliberately ROBUST center, not a
@@ -225,9 +322,15 @@ def relational_anomaly(
         # the injection-battery credentials (consumer repo,
         # a consumer's docs/plans/2026-07-02-kernelcore-refactor-backlog.md §P2.5).
         consensus = np.median(M, axis=-3)          # the F axis -- 3rd-from-last, batch-agnostic
-    disc = row_discrepancy(M, consensus)
+        disc = row_discrepancy_loo(M)              # each frame vs the consensus of the OTHERS
+    else:
+        # A caller-supplied reference is external to this panel by construction (e.g. a translator's
+        # forward kernels scored against the GOLDEN consensus), so no frame is in it and there is
+        # nothing to leave out -- the LOO and self-inclusive paths coincide.
+        disc = row_discrepancy(M, consensus)
     nf = np.median(disc, axis=-1)                  # the C axis -- last, batch-agnostic
-    return AnomalyResult(two_way_spike(disc), disc, nf, frame_reliability(nf), consensus)
+    nf_incl = np.median(row_discrepancy(M, consensus), axis=-1)   # the self-inclusive bound
+    return AnomalyResult(two_way_spike(disc), disc, nf, frame_reliability(nf), consensus, nf_incl)
 
 
 def coembedding_em(scorers: list[EmbedderScorer], *, rank: int = 40, iters: int = 0) -> AnomalyResult:
@@ -236,12 +339,22 @@ def coembedding_em(scorers: list[EmbedderScorer], *, rank: int = 40, iters: int 
     (M-step) and re-weights frames by reliability (E-step). Frames may be embedder-frames OR
     (embedder,language) frames — the single- and multi-embedder EMs are THIS one function with more
     frames, not two implementations."""
+    if iters == 0:
+        # Delegate, don't reimplement: `iters=0` IS the corner, so it must stay bit-identical to
+        # relational_anomaly(scorers) -- including its leave-one-out consensus. Passing an
+        # explicitly-computed median here instead would take relational_anomaly's caller-supplied-
+        # reference branch, which skips LOO, and silently break the identity this docstring states.
+        return relational_anomaly(scorers)
     M = stack_matrices(scorers)
     consensus = np.median(M, axis=0)      # entrywise-median start (PSD caveat: see relational_anomaly)
     for _ in range(iters):
         r = frame_reliability(np.median(row_discrepancy(M, consensus), axis=1))
         Wk = (r[:, None, None] * M).sum(0) / r.sum()
         consensus = fit_psd_lowrank(Wk, rank)
+    # KNOWN LIMITATION (iters>0 only): the refitted `consensus` is built FROM these frames, so
+    # scoring them against it is self-inclusive -- the very thing the iters=0 path now avoids. An
+    # LOO variant would have to refit F times per iteration. Not built: this path ships unused
+    # (`iters=0` is the default and every caller takes it), so the cost is documented, not paid.
     return relational_anomaly(scorers, consensus=consensus)
 
 
