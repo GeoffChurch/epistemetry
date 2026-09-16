@@ -134,6 +134,9 @@ from kernelcore import EmbedderScorer, relational_anomaly
 scorers = [EmbedderScorer(name, emb) for name, emb in instruments]   # emb: (C, d), L2-normalized
 r = relational_anomaly(scorers)
 # r.score (F,C)  r.discrepancy (F,C)  r.noise_floor (F,)  r.reliability (F,)  r.consensus (C,C)
+# Each frame is scored against the consensus of the OTHERS. r.noise_floor_incl (F,) is the
+# self-inclusive bound; r.identification_gap is the width between them -- wide means this
+# panel's reliability ordering is not determined, which no single number can tell you.
 ```
 
 **Many panels** — reduced across instruments to the verdict triple:
