@@ -1,13 +1,13 @@
 [project]
 name = "kernelcore"
 version = "0.0.2"
-description = "Numpy-only Scorer-basis QC engine (deviation generators + opinion object + verdict readout)."
+description = "Panel measurement layer: many disagreeing instruments over shared items -> (score, confidence, conflict)."
 requires-python = ">=3.12"
 dependencies = ["numpy"]
 
-# No optional-dependency groups: this package is the data-AGNOSTIC numpy core. Data adapters
-# (FLORES/run-artifact loaders) are consumer-specific (they encode the consumer's or consumer's own
-# data layout) and live in each consumer repo, not here — see README "Adapter boundary".
+# No optional-dependency groups: this package is data-AGNOSTIC. Corpus / run-artifact loaders are
+# consumer-specific (they encode each consumer's own data layout) and live in the consumer repo,
+# not here — see README "Boundaries". numpy is today's only dependency, not a design commitment.
 
 [build-system]
 requires = ["setuptools>=68"]

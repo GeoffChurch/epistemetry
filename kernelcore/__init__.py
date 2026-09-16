@@ -3,7 +3,7 @@
 The Scorer basis (deviation generators: residual / spectral / coherence, plus anchor/ABS, the
 opinion object, and the verdict moment-readout) extracted from the ``consumer`` repo's validated
 QC modules. Populated bit-identically over Phase 1; Task 1.9 fills this ``__init__`` with the full
-re-export surface. Design spec: ``notes
+re-export surface. Design spec: a consumer's ``docs/superpowers/specs/2026-07-04-kernelcore-refactor-design.md``
 (in the ``consumer`` repo); the injection/golden certifier lives in ``consumer/kernelcore_cert/``.
 
 This module is a PURE re-export surface -- no logic, no computation of its own. It exists so Task

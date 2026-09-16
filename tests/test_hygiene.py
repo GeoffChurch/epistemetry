@@ -1,6 +1,6 @@
 """Dependency-hygiene guard for the `kernelcore` core: it is numpy-only, so it can be consumed
 (by `consumer`, `consumer`, ...) without pulling in torch/transformers/embedders/run machinery
-(notes in the consumer repo). This is
+(a consumer's docs/superpowers/specs/2026-07-04-kernelcore-refactor-design.md, in the consumer repo). This is
 the STANDING GUARD that later Phase-1 tasks are gated against as they relocate the QC modules into
 `kernelcore/*.py` -- it walks the whole package directory and parses imports with `ast` (no
 hardcoded file list), so it keeps working unmodified as files are added."""

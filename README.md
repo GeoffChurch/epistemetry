@@ -1,45 +1,173 @@
 # kernelcore
 
-Numpy-only core of the QC engine — the Scorer-basis restructuring of the `consumer` repo's
-validated QC modules (deviation generators: residual / spectral / coherence, plus anchor/ABS, the
-opinion object, and the verdict moment-readout). Its own repo so `consumer` and `consumer` can both
-consume it as the capstone's measurement layer.
+**A measurement layer for panels of disagreeing instruments.**
 
-## Install
+You have $F$ instruments — embedders, LLM judges, annotators, model checkpoints — each producing
+a similarity structure over the *same* $C$ items. They disagree. kernelcore turns that
+disagreement into a verdict that says three separate things:
 
-    pip install -e .
+- **score** — how anomalous is this item?
+- **confidence** — how much competent attention was on it?
+- **conflict** — did the competent instruments *disagree*?
 
-Plain editable install — no `--config-settings` flag. (The package dir `kernelcore/` sits directly
-under the repo root with an `__init__.py`, so no project-root/import-name namespace collision arises.)
+The third is the one most pipelines cannot express, and the reason this package exists as a
+package.
 
-## Scope
+---
 
-- **Core** (this package): numpy only. `tests/test_hygiene.py` enforces that nothing under
-  `kernelcore/` imports torch, transformers, sentence-transformers, fasttext, or the the consumer run
-  machinery / embedders / translators / index.
+## The capability that needs more than one instrument
 
-## Testing
+A single instrument cannot tell **"I am broken"** from **"the thing I am measuring is broken."**
+That is not a quality problem, it is a structural one: the distinction is a fact about
+*agreement between instruments*, and a panel of one has no agreement to read.
 
-Run `pytest` from the repo root -- this suite is the package's correctness gate and must be green
-before any change merges.
+Measured on a 14-embedder panel (200 languages × 150 concepts), corrupting exactly one member and
+asking each reading to flag the corrupted cells:
 
-## Adapter boundary
+| | flags a genuinely bad reference | flags its own malfunction |
+|---|---|---|
+| best single instrument alone | 0.994 | **0.990** ← cannot tell the difference |
+| the 14-way consensus | 0.994 | **0.52** ← rejects it |
 
-kernelcore is **data-agnostic**: it operates on numpy arrays a caller supplies, and knows nothing
-about any repo's data layout. The FLORES / embedding-discovery / run-artifact **loaders** are
-consumer-specific — `consumer`'s live in `consumer/` (`frame.py`/`frames.py`/`report.py`, some
-importing the run machinery like `consumer.workers`), and `consumer` brings its own. They are
-deliberately NOT part of kernelcore; each consumer feeds its own data into the shared core. (A future
-*generic* embedding-loader could warrant a `kernelcore[panel]` extra, but that's a refactor, not part
-of the bit-identical Phase-1 extraction.)
+The panel buys **attribution**, not sharpness. On detecting real errors the best single
+instrument is statistically tied with the panel (0.9928 vs 0.9963). What it cannot do at any
+panel size of one is refuse to believe itself.
 
-## Certifier
+**The robust reducer is what delivers this.** Swap the weighted lower median for a weighted mean
+and the same panel reads 0.89 on its own artifact — one corrupted member's outlier flows straight
+into the verdict. `Consensus` carries a do-not-change-this-to-a-mean comment for that reason.
 
-The injection-AUC + golden + ABS/chrF certifier that gates every Phase-1 relocation lives in
-`consumer/kernelcore_cert/` (it needs the consumer repo's recorded embedder data). Each module
-relocation is proven bit-identical against that frozen certifier + golden.
+## conflict ≠ low confidence
 
-## Design
+A tie means two opposite things and one number cannot say which. Re-pooling `a consumer`'s
+stored LLM-judge verdicts through `Consensus` split 20 pairs its 80%-rule called "tie" into **9
+genuinely contested** (reliable judges disagree) and **10 uncovered** (the judges were coins on
+that case; panel weight 0.33 against another case's 6.78). Opposite situations. A Bradley–Terry
+rating, or any single scalar, collapses them.
 
-`notes and the Phase-0/1 plan
-`notes (both in the `consumer` repo).
+That split is the most portable thing here, and it is why the package left its home repo.
+
+## What it computes
+
+Five generators over a panel, and one readout. Each answers a different question about the same
+data.
+
+| module | question | key entry points |
+|---|---|---|
+| `residual` | which (instrument, item) cells disagree with the consensus? | `relational_anomaly`, `coembedding_em`, `EmbedderScorer` |
+| `spectral` | did the outputs collapse toward an attractor, and where is it? | `difference_spectrum` |
+| `coherence` | how fast does meaning decay under repeated application? | `CollisionFidelityEstimator`, `half_life`, `mean_pairwise_dispersion` |
+| `anchor` | how far is this from a trusted reference, in absolute terms? | `forward_accuracy`, `anchored_confirm` |
+| `opinion` | the panel's evidence as a **mergeable object**, not a scalar | `Opinion`, `MomentAcc`, `merge` |
+| `aggregate` / `verdict` | reduce a panel to (score, confidence, conflict) | `Consensus`, `WeightedMean`, `Confidence`, `verdict` |
+
+Three of these are worth calling out as capabilities rather than functions:
+
+**`relational_anomaly`** scores cells, not items. `two_way_spike` requires a cell to look
+anomalous from the **instrument margin and the item margin** — a geometric mean of positive
+robust-$z$ on both — which kills the "one hard item drags its whole row" failure mode. It is
+rank-polymorphic: a batch of panels scores in one call.
+
+**`difference_spectrum`** reads a paired difference field $D = \text{hyp} - \text{gold}$ by an
+*uncentered* SVD. $D = \mathbf{1}\bar d^\top + D_c$ splits exactly, because the offset's left
+singular vector is uniform and orthogonal to the mean-zero part — so the attractor falls out of
+an affine fit instead of being centered away. This sees mean-reversion in the regime where
+retrieval saturates at rank-1 and $\cos(\text{hyp},\text{gold}) \approx 1$ hides the shrink.
+
+**`Opinion` and the aggregator family.** The accumulator's *type* is its retention policy, with
+no flag anywhere saying so. Statistics with a finite sufficient statistic (mean, $\Sigma w$) use
+`MomentAcc` and merge in $O(1)$; order statistics (median, IQR) have no such statistic, so their
+accumulator is the exact fiber and merging concatenates. A reader can tell which from the
+signature.
+
+## What is measured, and what is not
+
+This package's claims are unusually well-instrumented, which also means its gaps are known rather
+than suspected. Both halves belong in the README.
+
+**Earned.** The REAL/ARTIFACT/SPLIT acceptance battery is a standing gate: three named corruption
+scenarios with pre-registered AUC bands, a golden hash asserted in-script, and a seed-variance
+check. `a consumer`'s `kernelcore_cert/` runs it. The conflict axis reads 0.992 on a
+designed 50/50 split and 0.00 on synthetic unanimity.
+
+**Not earned — three open defects, in descending severity:**
+
+1. **`confidence` counts correlated instruments as independent evidence.** The 14-embedder panel
+   is worth **3–5** independent members (design-effect ESS 3.01, effective rank 5.07,
+   $\bar\rho = 0.28$). Injecting duplicate instruments makes $\Sigma w$ *rise*, slope +0.516. The
+   fix was designed and voided by a pre-registered validity gate, not refuted.
+2. **The reliability weight is not validated.** The one held-out test of it — predict a
+   held-out judge from the others, weighted vs unweighted — is a null: 0.780 vs 0.773,
+   $+0.007 \pm 0.020$. `frame_reliability` is a plug-in $(1-\text{nf})^2$, not a fitted parameter.
+3. **Every instrument is scored against a consensus containing it.** RSA has reported this class
+   of estimate as the *optimistic* bound of a pair since 2014; kernelcore computes only that bound.
+
+**Prior art.** The panel-discrepancy engine is a re-assembly of RSA noise ceilings, multi-view
+outlier detection's attribute/class taxonomy, Dawid–Skene reliability estimation, and outlier
+ensembles — three of which are strictly more developed. What survives the comparison is the
+two-way spike, the (conflict, confidence) readout, and a working implementation.
+
+Full argument and numbers: [the panel LOO-surprise
+engine](https://github.com/notes/blob/master/pages/methods/panel-loo-surprise.md)
+and [the effective size of a correlated
+panel](https://github.com/notes/blob/master/pages/methods/effective-panel-size.md).
+
+## Install and use
+
+```
+pip install -e .
+```
+
+Every public symbol is reachable from the top level — callers never need to know which submodule
+defines a name:
+
+**One panel** — $F$ instruments over the same $C$ items, scored per cell:
+
+```python
+from kernelcore import EmbedderScorer, relational_anomaly
+
+scorers = [EmbedderScorer(name, emb) for name, emb in instruments]   # emb: (C, d), L2-normalized
+r = relational_anomaly(scorers)
+# r.score (F,C)  r.discrepancy (F,C)  r.noise_floor (F,)  r.reliability (F,)  r.consensus (C,C)
+```
+
+**Many panels** — reduced across instruments to the verdict triple:
+
+```python
+from kernelcore import consensus_anomaly
+
+v = consensus_anomaly(scores, noise_floors)   # scores: F arrays of (N,C); noise_floors: (F,N)
+# v.score (N,C)   v.confidence (N,)   v.conflict (N,C)
+```
+
+**Or store the panel's evidence and read it out later** — `Opinion` is a mergeable object, so
+panels pooled from different sources combine lawfully instead of by re-running the reduction:
+
+```python
+from kernelcore import Consensus, Opinion, frame_reliability
+
+op = Opinion.from_fiber(scores, frame_reliability(noise_floors))
+v  = Consensus().present(op)                  # identical to consensus_anomaly above, exactly
+```
+
+## Boundaries
+
+kernelcore is **data-agnostic**: it operates on arrays a caller supplies and knows nothing about
+any repo's data layout. Corpus loaders, embedders, translators and run machinery live in the
+consumers — that boundary is what let the same aggregator serve MT quality control and LLM-judge
+pooling without modification.
+
+Current consumers: `a consumer` (the full surface) and `a consumer`
+(`Consensus` + `frame_reliability`, pinned by git rev).
+
+**Dependencies are currently numpy only**, and `tests/test_hygiene.py` enforces that by AST-scanning
+the package. That is a fact about today, not a design commitment — nothing in the concepts above
+depends on it, and a torch backend for the batched reductions is a live option. Relaxing it means
+deleting or narrowing that test.
+
+## Design docs
+
+Implementation specs and plans live in `docs/` here (the aggregator-monoid generalization) and in
+`a consumer`'s `docs/` (the original Scorer-basis refactor). The *findings* — what is
+known, what it cost, what did not work — live in `notes` under
+`pages/methods/` and `pages/`.

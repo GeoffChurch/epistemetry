@@ -1,5 +1,5 @@
 """Tests for kernelcore.verdict -- the moment-triple readout (Task 1.8 of
-notes in the consumer repo). TWO
+a consumer's docs/superpowers/specs/2026-07-04-kernelcore-refactor-design.md, in the consumer repo). TWO
 pieces under one module, mirroring verdict.py itself:
 
   (a) `ConsensusResult` / `consensus_anomaly` -- `ConsensusResult` relocated VERBATIM from the

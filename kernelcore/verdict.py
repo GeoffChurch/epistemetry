@@ -1,6 +1,6 @@
 """verdict.py -- the moment-triple readout (Task 1.8 of
-notes in the consumer repo). Task 3
-of notes migrated both entry
+a consumer's docs/superpowers/specs/2026-07-04-kernelcore-refactor-design.md, in the consumer repo). Task 3
+of docs/superpowers/plans/2026-07-18-aggregator-monoid-generalization.md migrated both entry
 points below onto the `kernelcore.aggregate.Consensus` aggregator -- neither one carries its own
 reduction body anymore, both DELEGATE:
 

@@ -1,6 +1,6 @@
 """Tests for kernelcore.spectral -- GENERATOR 2 (the difference-spectrum affine-fit + SVD read),
 relocated 1:1 VERBATIM from consumer/geometry.py (Task 1.5 of
-notes in the consumer repo). Unlike
+a consumer's docs/superpowers/specs/2026-07-04-kernelcore-refactor-design.md, in the consumer repo). Unlike
 residual.py (Task 1.4, which combined two source files and so earned a new provenance docstring),
 spectral.py is a byte-for-byte copy of the WHOLE of geometry.py -- every top-level def/class,
 including the original module docstring, unchanged. Naturalization (the difference_spectrum

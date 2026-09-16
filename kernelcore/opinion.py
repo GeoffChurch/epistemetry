@@ -1,5 +1,5 @@
 """The mergeable Opinion object -- the Scorer basis's stored primitive (design doc
-notes §2 `opinion.py`, theory
+a consumer's docs/superpowers/specs/2026-07-04-kernelcore-refactor-design.md §2 `opinion.py`, theory
 neural-free-mt.md §12.3, both in the consumer repo). BUILD-NEW, not a relocation: `kernelcore.verdict.consensus_anomaly` builds the per-cell
 facet-fiber transiently --
 

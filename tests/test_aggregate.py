@@ -1,7 +1,7 @@
 """Tests for kernelcore.aggregate -- the Aggregator ABC + the moment (collapsing) family (Task 1) +
 the fiber (retaining) family (Task 2) (design doc
-notes plan
-notes
+docs/superpowers/specs/2026-07-18-aggregator-monoid-generalization-design.md, plan
+docs/superpowers/plans/2026-07-18-aggregator-monoid-generalization.md).
 
 `Aggregator.prepare`/`combine`/`present` is a monoid over an accumulator type; the accumulator TYPE
 an aggregator returns IS its retention policy. Section 1-2 below cover the moment family
