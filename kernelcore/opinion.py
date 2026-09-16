@@ -159,10 +159,12 @@ class Opinion:
         """Lossless wire-boundary serialization (owner convention: a dataclass in memory,
         `dataclasses.asdict()` at the boundary -- never a bespoke hand-rolled dict).
 
-        An unmeasured `multiplicity` is OMITTED rather than written as None: `store.write_opinion`
-        hands this dict straight to `np.savez`, which would turn None into a 0-d object array that
-        only reloads under `allow_pickle=True`. Absent-means-unmeasured round-trips through
-        `from_dict` without an encoding to remember."""
+        An unmeasured `multiplicity` is OMITTED rather than written as None, because a caller
+        handing this dict straight to `np.savez` would turn None into a 0-d object array that only
+        reloads under `allow_pickle=True`. Absent-means-unmeasured round-trips through `from_dict`
+        without an encoding to remember. (The in-repo `store.write_opinion` that originally
+        motivated this was deleted unused in 2026-09; the hazard is a property of `np.savez`, not
+        of that module, and tests/test_redundancy.py still exercises the round-trip.)"""
         return {k: v for k, v in dataclasses.asdict(self).items() if v is not None}
 
     @staticmethod
