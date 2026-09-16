@@ -93,10 +93,14 @@ designed 50/50 split and 0.00 on synthetic unanimity.
 
 **Not earned — two open defects and one fixed, in descending severity:**
 
-1. **`confidence` counts correlated instruments as independent evidence.** The 14-embedder panel
-   is worth **3–5** independent members (design-effect ESS 3.01, effective rank 5.07,
-   $\bar\rho = 0.28$). Injecting duplicate instruments makes $\Sigma w$ *rise*, slope +0.516. The
-   fix was designed and voided by a pre-registered validity gate, not refuted.
+1. **`confidence` counts correlated instruments as independent evidence — fix available, not yet
+   the default.** The 14-embedder panel is worth **7.2** independent members of 14, and injecting
+   duplicates makes $\Sigma w$ *rise* (slope +0.516). `kernelcore.redundancy` ships the corrected
+   count, validated on three independent tests (a confounding gate, a duplication ladder, and a
+   calibration slope of −1.15 with CI [−1.33, −0.97]). It is **opt-in** via
+   `Consensus(multiplicity=…)` because the estimate has to be built from pre-`two_way_spike`
+   discrepancies, which an `Opinion` does not carry — a self-computing version fails the gate at
+   1.5072. So the default readout is still the uncorrected $\Sigma w$.
 2. **The reliability weight is not validated.** The one held-out test of it — predict a
    held-out judge from the others, weighted vs unweighted — is a null: 0.780 vs 0.773,
    $+0.007 \pm 0.020$. `frame_reliability` is a plug-in $(1-\text{nf})^2$, not a fitted parameter.
