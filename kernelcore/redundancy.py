@@ -112,8 +112,31 @@ from __future__ import annotations
 
 import numpy as np
 
+# SHAPE ANNOTATIONS ARE OPTIONAL AND CHECKED WHEN PRESENT. jaxtyping's `Float[np.ndarray, "F N C"]`
+# names each axis and verifies the names AGREE across arguments -- so `weights: "F N"` against
+# `values: "F N C"` is a checked contract, not a docstring. This package stays numpy-only for
+# consumers: with `pip install kernelcore[shapecheck]` (plus the import hook tests/conftest.py
+# installs) every call is verified; without it the stub below makes the annotations inert and
+# nothing is imported beyond numpy.
+#
+# `if TYPE_CHECKING:` WOULD NOT WORK HERE, and the failure is silent -- measured, not assumed. With
+# the import guarded that way, `Float` is unresolvable at runtime, beartype SKIPS the annotation,
+# and wrong rank / inconsistent dimensions / wrong dtype all pass without error. Annotations that
+# look enforced and are not are worse than none, so the import is real-or-stubbed, never deferred.
+try:
+    from jaxtyping import Float
+except ImportError:                      # pragma: no cover - the numpy-only consumer path
+    class _UncheckedShape:
+        """Subscriptable no-op so `Float[np.ndarray, "F N C"]` stays a legal annotation."""
 
-def frame_gram(values: np.ndarray, weights: np.ndarray) -> np.ndarray:
+        def __class_getitem__(cls, _item: object) -> type:
+            return np.ndarray
+
+    Float = _UncheckedShape             # type: ignore[assignment, misc]
+
+
+def frame_gram(values: Float[np.ndarray, "F N C"],
+                weights: Float[np.ndarray, "F N"]) -> Float[np.ndarray, "F F"]:
     """(F,F) weighted Pearson correlation of frames, treating frames as the variables and the
     flattened (language, concept) cells as the observations.
 
@@ -139,7 +162,8 @@ def frame_gram(values: np.ndarray, weights: np.ndarray) -> np.ndarray:
     return cov / np.sqrt(np.outer(var, var) + 1e-12)
 
 
-def common_factor_residual(values: np.ndarray, weights: np.ndarray) -> np.ndarray:
+def common_factor_residual(values: Float[np.ndarray, "F N C"],
+                            weights: Float[np.ndarray, "F N"]) -> Float[np.ndarray, "F N C"]:
     """Remove from each frame the part explained by the OTHER frames' common component.
 
     `values` (F,N,C) -> residual (F,N,C). For frame f the regressor is `mean_{g != f} values[g]`,
@@ -178,7 +202,7 @@ def common_factor_residual(values: np.ndarray, weights: np.ndarray) -> np.ndarra
     return out.reshape(F, N, C)
 
 
-def frame_multiplicity(K: np.ndarray) -> np.ndarray:
+def frame_multiplicity(K: Float[np.ndarray, "F F"]) -> Float[np.ndarray, "F"]:
     """(F,) `r_i = sum_j max(K[i,j], 0)` -- frame i's duplicate MULTIPLICITY. 1 for a frame with no
     positive correlates, k+1 for each member of a duplicated block of that size.
 
@@ -213,7 +237,7 @@ def clip_bias(F: int, cells: int) -> float:
     return float((F - 1) / np.sqrt(2.0 * np.pi * max(cells, 1)))
 
 
-def debias_multiplicity(r: np.ndarray, F: int, cells: int) -> np.ndarray:
+def debias_multiplicity(r: Float[np.ndarray, "F"], F: int, cells: int) -> Float[np.ndarray, "F"]:
     """(F,) `r` with the null expectation removed: `1 + max(r - 1 - clip_bias, 0)`.
 
     Kept separate from `frame_multiplicity` on purpose. That function is an ALGEBRAIC identity on a
@@ -228,7 +252,8 @@ def debias_multiplicity(r: np.ndarray, F: int, cells: int) -> np.ndarray:
     return 1.0 + np.maximum(np.asarray(r, dtype=float) - 1.0 - clip_bias(F, cells), 0.0)
 
 
-def estimate_multiplicity(discrepancy: np.ndarray, weights: np.ndarray) -> np.ndarray:
+def estimate_multiplicity(discrepancy: Float[np.ndarray, "F N C"],
+                           weights: Float[np.ndarray, "F N"]) -> Float[np.ndarray, "F"]:
     """(F,) THE production path: residual correlation -> multiplicity -> debias.
 
     `discrepancy` is the PRE-`two_way_spike` field (F,N,C) -- see this module's docstring, the
@@ -241,7 +266,7 @@ def estimate_multiplicity(discrepancy: np.ndarray, weights: np.ndarray) -> np.nd
     return debias_multiplicity(frame_multiplicity(K), F, N * C)
 
 
-def n_eff_members(K: np.ndarray) -> float:
+def n_eff_members(K: Float[np.ndarray, "F F"]) -> float:
     """`sum_i 1/r_i` -- the panel's effective member count, in [1, F] for any correlation matrix.
 
     Gives a duplicated block of size k+1 a total of 1 and each independent frame 1, which is the
@@ -252,7 +277,8 @@ def n_eff_members(K: np.ndarray) -> float:
     return float((1.0 / frame_multiplicity(K)).sum())
 
 
-def effective_weight(discrepancy: np.ndarray, weights: np.ndarray) -> np.ndarray:
+def effective_weight(discrepancy: Float[np.ndarray, "F N C"],
+                      weights: Float[np.ndarray, "F N"]) -> Float[np.ndarray, "N"]:
     """(N,) the panel's redundancy-corrected total weight per language: `sum_i w[i] / r_i`.
 
     `discrepancy` is the PRE-`two_way_spike` field (`AnomalyResult.discrepancy`), not the score --
@@ -277,7 +303,8 @@ def effective_weight(discrepancy: np.ndarray, weights: np.ndarray) -> np.ndarray
     return (np.asarray(weights, dtype=float) / r[:, None]).sum(0)
 
 
-def effective_frames(discrepancy: np.ndarray, weights: np.ndarray) -> float:
+def effective_frames(discrepancy: Float[np.ndarray, "F N C"],
+                      weights: Float[np.ndarray, "F N"]) -> float:
     """The panel's effective frame COUNT, for reporting (`discrepancy`, not score -- see above): `n_eff_members` of the
     common-factor-residual correlation, debiased. Measured on the pinned-14 embedder panel: 7.35 of 14
     (7.22 before the clip-bias correction). The

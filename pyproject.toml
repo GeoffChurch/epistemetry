@@ -9,6 +9,11 @@ dependencies = ["numpy"]
 # consumer-specific (they encode each consumer's own data layout) and live in the consumer repo,
 # not here — see README "Boundaries". numpy is today's only dependency, not a design commitment.
 
+[project.optional-dependencies]
+# Runtime shape checking for the jaxtyping annotations. OPTIONAL on purpose: the package stays
+# numpy-only for consumers, and `tests/conftest.py` enables the import hook when this is present.
+shapecheck = ["jaxtyping>=0.2", "beartype>=0.17"]
+
 [build-system]
 requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
