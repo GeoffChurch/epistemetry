@@ -1,0 +1,23 @@
+# The test suite, WITH shape checking on. Running it without the `shapecheck` extra would pass
+# vacuously: tests/test_shapecheck.py skips, and the jaxtyping annotations in kernelcore.redundancy
+# go unenforced (measured -- an unresolvable `Float` makes beartype skip the annotation silently).
+# So CI installs the extra and asserts it imported, which is what makes the annotations a contract
+# rather than decoration.
+name: tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e '.[shapecheck,dev]'
+      - name: shape checking must be available, or the suite proves nothing
+        run: python -c "import jaxtyping, beartype; print(jaxtyping.__version__, beartype.__version__)"
+      - run: pytest -q -rs

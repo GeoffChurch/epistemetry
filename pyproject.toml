@@ -5,14 +5,16 @@ description = "Panel measurement layer: many disagreeing instruments over shared
 requires-python = ">=3.12"
 dependencies = ["numpy"]
 
-# No optional-dependency groups: this package is data-AGNOSTIC. Corpus / run-artifact loaders are
-# consumer-specific (they encode each consumer's own data layout) and live in the consumer repo,
-# not here — see README "Boundaries". numpy is today's only dependency, not a design commitment.
+# No DATA optional-dependency groups: this package is data-AGNOSTIC. Corpus / run-artifact loaders
+# are consumer-specific (they encode each consumer's own data layout) and live in the consumer repo,
+# not here — see README "Boundaries". numpy is today's only runtime dependency, not a design
+# commitment; the groups below are development tooling and are never needed to consume the package.
 
 [project.optional-dependencies]
 # Runtime shape checking for the jaxtyping annotations. OPTIONAL on purpose: the package stays
 # numpy-only for consumers, and `tests/conftest.py` enables the import hook when this is present.
 shapecheck = ["jaxtyping>=0.2", "beartype>=0.17"]
+dev = ["pytest"]
 
 [build-system]
 requires = ["setuptools>=68"]

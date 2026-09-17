@@ -176,14 +176,14 @@ def test_debias_can_only_reduce_a_discount_never_invent_one():
     must never push `r` below 1 (which would read as super-independence and INFLATE confidence past
     Sigma w), and must never raise `r`."""
     r = np.array([1.0, 1.05, 2.0, 5.0])
-    out = debias_multiplicity(r, F=4, cells=100)
+    out = debias_multiplicity(r, cells=100)
     assert (out >= 1.0).all(), "a multiplicity below 1 would invent independence"
     assert (out <= r + 1e-12).all(), "the debias must not raise a multiplicity"
     # The reduction is bounded by the noise estimate itself -- the exact property, rather than an
     # approximate identity at large `cells` (an earlier version asserted rtol=1e-6 at cells=1e12,
     # where the residual bias is 1.2e-6 and so just exceeded its own tolerance).
     for cells in (100, 10**4, 10**8):
-        out = debias_multiplicity(r, F=4, cells=cells)
+        out = debias_multiplicity(r, cells=cells)
         assert ((r - out) <= clip_bias(4, cells) + 1e-12).all()
     # and it vanishes as the cell count grows, which is what makes it a finite-sample correction
     assert clip_bias(4, 10**8) < clip_bias(4, 10**4) < clip_bias(4, 100)
@@ -195,7 +195,7 @@ def test_estimate_multiplicity_is_the_composed_production_path():
     F, N, C = 6, 3, 40
     vals, w = _indep(F, N, C), _w(F, N)
     expected = debias_multiplicity(
-        frame_multiplicity(frame_gram(common_factor_residual(vals, w), w)), F, N * C)
+        frame_multiplicity(frame_gram(common_factor_residual(vals, w), w)), N * C)
     np.testing.assert_allclose(estimate_multiplicity(vals, w), expected, rtol=0, atol=0)
 
 

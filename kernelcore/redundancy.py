@@ -237,7 +237,7 @@ def clip_bias(F: int, cells: int) -> float:
     return float((F - 1) / np.sqrt(2.0 * np.pi * max(cells, 1)))
 
 
-def debias_multiplicity(r: Float[np.ndarray, "F"], F: int, cells: int) -> Float[np.ndarray, "F"]:
+def debias_multiplicity(r: Float[np.ndarray, "F"], cells: int) -> Float[np.ndarray, "F"]:
     """(F,) `r` with the null expectation removed: `1 + max(r - 1 - clip_bias, 0)`.
 
     Kept separate from `frame_multiplicity` on purpose. That function is an ALGEBRAIC identity on a
@@ -248,8 +248,15 @@ def debias_multiplicity(r: Float[np.ndarray, "F"], F: int, cells: int) -> Float[
     The `max(..., 0)` floor means the correction can only ever REDUCE a discount, never invent one:
     a panel whose measured excess is smaller than the noise floor reads r=1, i.e. fully independent.
     That errs toward crediting evidence the panel may not have, the same direction as the
-    uncorrected `sum_w`, rather than over-discounting past the truth."""
-    return 1.0 + np.maximum(np.asarray(r, dtype=float) - 1.0 - clip_bias(F, cells), 0.0)
+    uncorrected `sum_w`, rather than over-discounting past the truth.
+
+    The frame count is `len(r)` and is NOT a parameter. It used to be, and annotating `r` as
+    `"F"` made the redundancy obvious: every call site passed `r.shape[0]`, so the argument existed
+    only to be passed inconsistently. Deriving it removes a way to be wrong -- the clip bias depends
+    on how many frames were correlated against each other, which is exactly how many multiplicities
+    there are."""
+    r = np.asarray(r, dtype=float)
+    return 1.0 + np.maximum(r - 1.0 - clip_bias(r.shape[0], cells), 0.0)
 
 
 def estimate_multiplicity(discrepancy: Float[np.ndarray, "F N C"],
@@ -263,7 +270,7 @@ def estimate_multiplicity(discrepancy: Float[np.ndarray, "F N C"],
     caller assembling its own chain can silently get a combination nothing validated."""
     F, N, C = np.asarray(discrepancy).shape
     K = frame_gram(common_factor_residual(discrepancy, weights), weights)
-    return debias_multiplicity(frame_multiplicity(K), F, N * C)
+    return debias_multiplicity(frame_multiplicity(K), N * C)
 
 
 def n_eff_members(K: Float[np.ndarray, "F F"]) -> float:
