@@ -10,7 +10,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from conftest import SHAPE_CHECKING_ACTIVE
+from tests.conftest import SHAPE_CHECKING_ACTIVE
 from kernelcore.redundancy import frame_gram
 
 pytestmark = pytest.mark.skipif(
