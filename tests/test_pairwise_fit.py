@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from kernelcore.pairwise import Curvature, Design, fit
+from kernelcore.pairwise import Curvature, Design, _Hyper, _penalized_ml, _unpack, fit, fit_map
 from tests.pairwise_sim import data_of, simulate
 
 
@@ -40,6 +40,30 @@ def test_the_schur_elimination_is_exact() -> None:
     assert np.max(np.abs(np.linalg.solve(dense, r) - c.solve(r))) < 1e-8
     assert np.max(np.abs(np.diag(np.linalg.inv(dense)) - c.inverse_diagonal())) < 1e-8
     assert abs(np.linalg.slogdet(dense)[1] - c.logdet) < 1e-8
+
+
+def test_the_marginal_likelihood_gradient_is_exact() -> None:
+    """In the log spreads, priors included, with the optimum refitted at each perturbation:
+    the gradient L-BFGS-B is handed includes how the optimum moves with the spreads. The step
+    is 1e-3 because the value carries noise of order 1e-8 from where Newton stops (the log
+    determinant moves with theta at first order), which a 1e-5 step amplifies to 3e-3."""
+    rng = np.random.default_rng(0)
+    cs, _ = simulate(rng, 10, ((0.3, 0.5, 0), (-0.2, 0.0, 1)), 300, sw=0.5, su=0.3)
+    d = Design.of(data_of(cs, 10, 2))
+    counts = np.array([np.bincount(owner, minlength=d.n_inst) for (_, _, owner) in d.blocks()])
+    h = _Hyper(counts, counts > 0)
+    x = np.concatenate([[np.log(0.7)], rng.normal(np.log(0.3), 0.3, int(h.free.sum()))])
+
+    def value(x: np.ndarray) -> tuple[float, np.ndarray]:
+        quality_spread, spreads = _unpack(d, h, x)
+        prec = d.precision(quality_spread, spreads)
+        return _penalized_ml(d, h, fit_map(d, prec, np.zeros(d.n)), quality_spread, spreads)
+
+    _, grad = value(x)
+    eps = 1e-3
+    numeric = np.array([(value(x + eps * e)[0] - value(x - eps * e)[0]) / (2 * eps)
+                        for e in np.eye(len(x))])
+    assert np.max(np.abs(numeric - grad)) < 1e-5
 
 
 def test_plain_bradley_terry_data_shrink_every_spread_to_the_floor() -> None:

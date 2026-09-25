@@ -65,6 +65,7 @@ from kernelcore.moments import (
 from kernelcore.opinion import MomentAcc, Opinion, merge, merge_moment
 from kernelcore.pairwise import (
     BIAS_SD,
+    QUALITY_SPREAD_MODE,
     QUALITY_SPREAD_START,
     SPREAD_CAP,
     SPREAD_FLOOR,
@@ -188,6 +189,7 @@ __all__ = [
     "SPREAD_CAP",
     "SPREAD_START",
     "QUALITY_SPREAD_START",
+    "QUALITY_SPREAD_MODE",
     "Z95",
     # kernelcore.priors
     "pc_rate",

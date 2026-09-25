@@ -72,7 +72,8 @@ DEPENDENT_IMPORTS = {
 # reachable from the top level like every other public symbol.
 CONSTANTS = {
     # kernelcore.pairwise
-    "TERMS", "BIAS_SD", "SPREAD_FLOOR", "SPREAD_CAP", "SPREAD_START", "QUALITY_SPREAD_START", "Z95",
+    "TERMS", "BIAS_SD", "SPREAD_FLOOR", "SPREAD_CAP", "SPREAD_START", "QUALITY_SPREAD_START",
+    "QUALITY_SPREAD_MODE", "Z95",
     # kernelcore.priors
     "PC_RATE",
     # kernelcore.checks

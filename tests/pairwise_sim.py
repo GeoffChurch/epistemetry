@@ -25,10 +25,10 @@ class Truth(NamedTuple):
 
 def simulate(rng: np.random.Generator, n_item: int,
              instruments: tuple[tuple[float, float, int], ...], n: int, *,
-             sw: float = 0.0, sz: float = 0.0, su: float = 0.0, sv: float = 0.0,
+             sq: float = 1.0, sw: float = 0.0, sz: float = 0.0, su: float = 0.0, sv: float = 0.0,
              pairs: list[tuple[int, int]] | None = None,
              group: np.ndarray | None = None) -> tuple[list[Comparison], Truth]:
-    q = rng.normal(0, 1, n_item)
+    q = rng.normal(0, sq, n_item)
     grp = group if group is not None else rng.integers(0, 2, n_item)
     S = len(instruments)
     u = rng.normal(0, su, (n_item, S)) if su else np.zeros((n_item, S))

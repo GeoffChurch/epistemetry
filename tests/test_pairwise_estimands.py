@@ -106,6 +106,37 @@ def test_a_group_nothing_links_gets_wide_intervals() -> None:
     assert unlinked > 2 * linked
 
 
+def test_one_judgment_leaves_its_pair_undetermined() -> None:
+    """Whether quality or the order advantage won one judgment is not in the data. By symmetry
+    its marginal likelihood is flat in the quality spread, so only a prior on the spread decides
+    how far apart the two items may be (kernelcore 7290493, with none: 0.500 in (0.497, 0.503))."""
+    f = fit(data_of([Comparison(0, 0, 1, 1.0, 0.0, 0.0)], 2, 1))
+    for e in f.percentiles(0).values():
+        assert e.lo < 0.2 and e.hi > 0.8
+
+
+@pytest.mark.parametrize(("n_item", "order", "n", "spread", "floor"), [
+    (8, 1.0, 12, 1.0, 0.8),         # sparse
+    (8, 0.5, 30, 0.3, 0.9),         # a small true spread, which the prior's mode overstates
+])
+def test_sparse_percentiles_cover_the_simulated_truth(n_item: int, order: float, n: int,
+                                                      spread: float, floor: float) -> None:
+    """Coverage of the 95% intervals over simulated stores too sparse to determine the quality
+    spread: 0.86 and 0.96 on these 40 stores each. With no prior on the spread (kernelcore
+    7290493) they covered 0.48 and 0.63: its estimate fell toward zero and took every interval
+    with it. Coverage is clustered by store, so 40 stores measure it to about 0.05; the larger
+    measurement is `experiments/quality_spread_coverage.py`."""
+    rng = np.random.default_rng(11)
+    covered = []
+    for _ in range(40):
+        cs, truth = simulate(rng, n_item, ((order, 0.0, 9),), n, sq=spread)
+        f = _fit(cs, n_item, 1)
+        est = {f.data.items.index(t): e for t, e in f.percentiles(0).items()}
+        tru = true_percentiles(truth, 0, sorted(est))
+        covered += [est[t].lo <= tru[t] <= est[t].hi for t in est]
+    assert np.mean(covered) >= floor
+
+
 def test_an_instrument_that_never_compared_across_affinity_has_no_bonus() -> None:
     rng = np.random.default_rng(8)
     cs, _ = simulate(rng, 20, ((0.2, 0.0, 9),), 600, group=np.zeros(20, dtype=int))

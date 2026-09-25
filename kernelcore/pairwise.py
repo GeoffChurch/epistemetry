@@ -32,10 +32,36 @@ effect's spread carries a penalized-complexity prior, exponential at rate
 `kernelcore.priors.PC_RATE` (P(spread > 1) = 0.05), which shrinks the term to zero -- plain
 Bradley-Terry -- unless the data demand it. On consumer's store a pair is judged about once, the
 pair-level likelihood is nearly flat, and without the prior the estimates sat wherever the
-optimizer started (prototype, 2026-09-25). The quality spread carries no prior. The outer
-optimization is L-BFGS-B over the log spreads with the EXACT gradient, including the term from
-the weights' dependence on the optimum (`_penalized_ml`); without it the line search failed on
-the real store.
+optimizer started (prototype, 2026-09-25). The outer optimization is L-BFGS-B over the log
+spreads with the EXACT gradient, including the term from the weights' dependence on the optimum
+(`_penalized_ml`); without it the line search failed on the real store.
+
+**The quality spread's prior avoids zero instead.** A PC prior's mode is the term absent, but
+items differing is what the model measures, not a term to switch off. With no prior, sparse
+data sent the spread's estimate toward zero, and every interval, which is conditional on it,
+went with it: one judgment is equally likely under any spread by symmetry, and gave 0.500 in
+(0.497, 0.503). The prior is Gamma(2, rate 1 / QUALITY_SPREAD_MODE) on the spread (Chung et
+al., 2013, "A nondegenerate penalized likelihood estimator for variance parameters in multilevel
+models"). Its density vanishes at zero, so a mode-based estimate never lands there. It adds
+log(spread) - spread / QUALITY_SPREAD_MODE to the objective, whose pull on the log spread is at
+most one pseudo-observation, so any store that determines the spread overrules it.
+
+Coverage of the 95% percentile intervals on simulated stores, measured by
+`experiments/quality_spread_coverage.py` (200 stores each; the last column on 60):
+
+    store                                          no prior   prior   integrated
+    8 items, 12 comparisons                          0.63     0.91      0.97
+    8 items, 30, an order advantage of 2.5           0.54     0.88      0.95
+    8 items, 30, a true spread of 0.3                0.53     0.98      0.99
+    12 items, 60, a true spread of 2                 0.94     0.94      0.95
+    20 items, 200                                    0.94     0.94      0.95
+
+**Intervals are conditional on the spreads.** "Integrated" also integrates over the quality
+spread, on a grid in its log weighted by the penalized marginal likelihood. It is not done here.
+It matters only where the spread is undetermined, most where a strong order advantage confounds
+quality, and it costs a refit per grid point. The random-effect spreads are plug-ins too, and a
+PC prior's mode is zero, so a term the data do not demand sits at the floor and adds no
+uncertainty.
 
 **Computation.** Each pair's two effects (w, z) touch only that pair's comparisons, so the
 Hessian's pair block is 2x2 block-diagonal and is eliminated exactly (`Curvature`); what
@@ -69,6 +95,8 @@ SPREAD_FLOOR = 1e-3
 SPREAD_CAP = 10.0
 SPREAD_START = 0.1
 QUALITY_SPREAD_START = 1.0
+#: The quality spread's prior is Gamma(2, rate 1 / QUALITY_SPREAD_MODE): its mode, on the logit scale.
+QUALITY_SPREAD_MODE = 1.0
 Z95 = 1.959963984540054
 
 #: An item's label and an instrument's: whatever hashable the caller chose, handed back as given.
@@ -302,15 +330,16 @@ def _unpack(d: Design, h: _Hyper, x: np.ndarray) -> tuple[float, np.ndarray]:
 
 def _penalized_ml(d: Design, h: _Hyper, th: np.ndarray, quality_spread: float,
                   spreads: np.ndarray) -> tuple[float, np.ndarray]:
-    """Minus (the Laplace log marginal likelihood minus the PC penalty), and its exact
-    gradient in [log quality_spread, the free log spreads]. The gradient includes the term
+    """Minus (the Laplace log marginal likelihood plus the log priors on the spreads), and its
+    exact gradient in [log quality_spread, the free log spreads]. The gradient includes the term
     from the weights' dependence on the optimum: -1/2 sum_k w'_k h_k (J dtheta/dlog sigma)_k."""
     prec = d.precision(quality_spread, spreads)
     f, _ = d.objective(th, prec)
     curv = Curvature.of(d, d.hessian(th, prec))
     ml = (-f + 0.5 * float(np.sum(np.log(prec[: d.n_item])))
           + 0.5 * float(np.sum(np.log(prec[d.o_u:]))) - 0.5 * curv.logdet)
-    penalty = PC_RATE * float(np.sum(spreads[h.free]))
+    penalty = (PC_RATE * float(np.sum(spreads[h.free]))
+               - math.log(quality_spread) + quality_spread / QUALITY_SPREAD_MODE)
     diag = curv.inverse_diagonal()
     p = expit(d.J @ th)
     third = p * (1 - p) * (1 - 2 * p) * _leverages(d, curv)
@@ -325,6 +354,7 @@ def _penalized_ml(d: Design, h: _Hyper, th: np.ndarray, quality_spread: float,
     extra = -0.5 * (third[:, None] * (d.J @ curv.solve(rhs))).sum(axis=0)
     grad = np.array([(float(np.sum(th[idx] ** 2)) + float(np.sum(diag[idx]))) * prec[idx[0]]
                      - len(idx) + extra[j] for j, idx in enumerate(groups)])
+    grad[0] += 1.0 - quality_spread / QUALITY_SPREAD_MODE
     grad[1:] -= PC_RATE * spreads[h.free]
     return -(ml - penalty), -grad
 
