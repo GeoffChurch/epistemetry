@@ -50,7 +50,9 @@ That split is the most portable thing here, and it is why the package left its h
 ## What it computes
 
 Five generators over a panel, and one readout. Each answers a different question about the same
-data.
+data. Three later modules — a pairwise rating model, shrinkage priors and model checks — are shared
+by `a consumer` and `a consumer`
+(`docs/superpowers/specs/2026-09-25-pairwise-priors-checks-design.md`).
 
 | module | question | key entry points |
 |---|---|---|
@@ -61,6 +63,9 @@ data.
 | `anchor` | how far is this from a trusted reference, in absolute terms? | `forward_accuracy`, `anchored_confirm` |
 | `opinion` | the panel's evidence as a **mergeable object**, not a scalar | `Opinion`, `MomentAcc`, `merge` |
 | `aggregate` / `verdict` | reduce a panel to (score, confidence, conflict) | `Consensus`, `WeightedMean`, `Confidence`, `verdict` |
+| `pairwise` | which item wins, per instrument, net of order and affinity biases? | `fit`, `PairwiseFit`, `ComparisonData`, `Comparison` |
+| `priors` | how far should a sparse estimate shrink toward its parent? | `pc_rate`, `shrink`, `shrink_chain`, `beta_shrink` |
+| `checks` | is the model telling the truth? | `calibration`, `log_score`, `stable_across_starts` |
 
 Three of these are worth calling out as capabilities rather than functions:
 
@@ -174,10 +179,11 @@ pooling without modification.
 Current consumers: `a consumer` (the full surface) and `a consumer`
 (`Consensus` + `frame_reliability`, pinned by git rev).
 
-**Dependencies are currently numpy only**, and `tests/test_hygiene.py` enforces that by AST-scanning
-the package. That is a fact about today, not a design commitment — nothing in the concepts above
-depends on it, and a torch backend for the batched reductions is a live option. Relaxing it means
-deleting or narrowing that test.
+**Dependencies are currently numpy and scipy** — scipy for `pairwise`'s sparse matrices, Cholesky
+and L-BFGS-B — and `tests/test_hygiene.py` keeps everything heavier out by AST-scanning the
+package against a denylist. That is a fact about today, not a design commitment — nothing in the
+concepts above depends on it, and a torch backend for the batched reductions is a live option.
+Relaxing it means deleting or narrowing that test.
 
 ## Design docs
 

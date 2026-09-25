@@ -1,4 +1,4 @@
-"""kernelcore -- numpy-only Scorer-basis QC engine.
+"""kernelcore -- the Scorer-basis QC engine, and the pairwise model, priors and checks.
 
 The Scorer basis (deviation generators: residual / spectral / coherence, plus anchor/ABS, the
 opinion object, and the verdict moment-readout) extracted from the ``consumer`` repo's validated
@@ -10,7 +10,7 @@ This module is a PURE re-export surface -- no logic, no computation of its own. 
 1.12 (re-pointing the consumer's importers) is a single-line-per-file change: every public QC symbol
 is reachable directly off top-level ``kernelcore`` (``from kernelcore import X``), not just off the
 submodule that happens to define it (``from kernelcore.residual import X``) -- callers should not
-need to know which of the eight submodules below houses a given name.
+need to know which of the submodules below houses a given name.
 
 ``__all__`` is the authoritative surface: every public symbol each extracted module defines, i.e.
 the union of (a) every QC symbol the consumer's dependent files (``scripts/*.py``, ``tests/*.py``,
@@ -24,6 +24,10 @@ re-exported here: ``load_originals`` (FLORES-corpus IO) and ``telephone_trajecto
 (translator/embedder/index run-orchestration) -- both are IO/orchestration that
 ``kernelcore/coherence.py``'s own module docstring documents as left behind in ``consumer``
 (panel/orchestration territory, Task 1.11/1.12), not numpy-only core numerics.
+
+``pairwise``, ``priors`` and ``checks`` came later (``docs/superpowers/specs/2026-09-25-pairwise-
+priors-checks-design.md``), shared by a consumer and a consumer. Their constants
+(``PC_RATE``, ``Z95``, ``TERMS``, ...) are public symbols too and are re-exported with them.
 """
 from __future__ import annotations
 
@@ -37,6 +41,14 @@ from kernelcore.aggregate import (
     moment_prior,
 )
 from kernelcore.anchor import anchored_confirm, forward_accuracy
+from kernelcore.checks import (
+    LOG_SCORE_CLIP,
+    CalibrationBin,
+    Stability,
+    calibration,
+    log_score,
+    stable_across_starts,
+)
 from kernelcore.coherence import (
     CollisionFidelityEstimator,
     Fidelity,
@@ -51,6 +63,26 @@ from kernelcore.moments import (
     weighted_quantile,
 )
 from kernelcore.opinion import MomentAcc, Opinion, merge, merge_moment
+from kernelcore.pairwise import (
+    BIAS_SD,
+    QUALITY_SPREAD_START,
+    SPREAD_CAP,
+    SPREAD_FLOOR,
+    SPREAD_START,
+    TERMS,
+    Z95,
+    Comparison,
+    ComparisonData,
+    Curvature,
+    Design,
+    Estimate,
+    InstrumentTerms,
+    PairwiseFit,
+    Spreads,
+    fit,
+    fit_map,
+)
+from kernelcore.priors import PC_RATE, beta_shrink, pc_rate, shrink, shrink_chain
 from kernelcore.redundancy import (
     clip_bias,
     debias_multiplicity,
@@ -137,4 +169,35 @@ __all__ = [
     "Consensus",
     "Confidence",
     "moment_prior",
+    # kernelcore.pairwise
+    "Comparison",
+    "ComparisonData",
+    "Design",
+    "Curvature",
+    "fit_map",
+    "fit",
+    "PairwiseFit",
+    "Estimate",
+    "Spreads",
+    "InstrumentTerms",
+    "TERMS",
+    "BIAS_SD",
+    "SPREAD_FLOOR",
+    "SPREAD_CAP",
+    "SPREAD_START",
+    "QUALITY_SPREAD_START",
+    "Z95",
+    # kernelcore.priors
+    "pc_rate",
+    "PC_RATE",
+    "shrink",
+    "shrink_chain",
+    "beta_shrink",
+    # kernelcore.checks
+    "calibration",
+    "CalibrationBin",
+    "log_score",
+    "LOG_SCORE_CLIP",
+    "stable_across_starts",
+    "Stability",
 ]

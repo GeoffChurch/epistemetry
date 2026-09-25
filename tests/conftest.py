@@ -1,6 +1,6 @@
 """Turn on runtime shape checking when the optional `shapecheck` extra is installed.
 
-`kernelcore.redundancy`'s jaxtyping annotations are inert on their own -- they are only enforced by
+The package's jaxtyping annotations are inert on their own -- they are only enforced by
 an import hook, and the hook has to be installed BEFORE the package is imported, which is why this
 lives in conftest.py rather than in a test. pytest imports conftest first, so annotating a module
 and adding it to `SHAPE_CHECKED` below is all it takes to bring it under enforcement.
@@ -11,7 +11,12 @@ from an enforced one at a glance.
 """
 from __future__ import annotations
 
-SHAPE_CHECKED = ("kernelcore.redundancy",)
+SHAPE_CHECKED = (
+    "kernelcore.redundancy",
+    "kernelcore.pairwise",
+    "kernelcore.priors",
+    "kernelcore.checks",
+)
 
 try:
     from jaxtyping import install_import_hook

@@ -7,7 +7,8 @@ be reachable directly off the top-level `kernelcore` package -- not just off its
 Three checks:
   1. `test_api_surface_complete` -- every name in `kernelcore.__all__` is importable from top-level
      `kernelcore` and is callable or a class/type (i.e. actually a function/dataclass, not e.g. a
-     stray module or constant left over from a copy-paste).
+     stray module or constant left over from a copy-paste), unless it is one of the public
+     `CONSTANTS` declared below.
   2. `test_all_matches_reexports` -- `set(__all__)` matches what's ACTUALLY bound in the `kernelcore`
      namespace (excluding dunders and the implicitly-bound submodule objects themselves, e.g.
      `kernelcore.moments` -- Python binds a package's submodules as attributes of the package as a
@@ -65,14 +66,38 @@ DEPENDENT_IMPORTS = {
 }
 
 
+# The public CONSTANTS, the one kind of symbol that is neither callable nor a type. Listed by name
+# so a stray constant left over from a copy-paste still fails `test_api_surface_complete`, while a
+# constant a consumer is meant to read (the PC prior's rate, the interval's z, the term names) is
+# reachable from the top level like every other public symbol.
+CONSTANTS = {
+    # kernelcore.pairwise
+    "TERMS", "BIAS_SD", "SPREAD_FLOOR", "SPREAD_CAP", "SPREAD_START", "QUALITY_SPREAD_START", "Z95",
+    # kernelcore.priors
+    "PC_RATE",
+    # kernelcore.checks
+    "LOG_SCORE_CLIP",
+}
+
+
 def test_api_surface_complete():
     assert kernelcore.__all__, "kernelcore.__all__ must not be empty"
     for name in kernelcore.__all__:
-        obj = getattr(kernelcore, name, None)
-        assert obj is not None, f"kernelcore.{name} is listed in __all__ but not importable"
+        # `name` comes from iterating a declared list (an open set here), so dynamic access is
+        # right -- and it has no default, so a listed-but-unbound name raises.
+        obj = getattr(kernelcore, name)
+        if name in CONSTANTS:
+            assert isinstance(obj, (int, float, tuple)), (
+                f"kernelcore.{name} is declared a constant but is {obj!r}"
+            )
+            continue
         assert callable(obj) or isinstance(obj, type), (
             f"kernelcore.{name} is neither callable nor a class/type: {obj!r}"
         )
+
+
+def test_every_declared_constant_is_exported():
+    assert CONSTANTS <= set(kernelcore.__all__), CONSTANTS - set(kernelcore.__all__)
 
 
 def test_all_matches_reexports():

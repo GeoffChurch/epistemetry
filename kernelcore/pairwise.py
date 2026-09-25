@@ -1,0 +1,488 @@
+"""The joint pairwise model: one fit over every comparison a panel of instruments made.
+
+docs/superpowers/specs/2026-09-25-pairwise-priors-checks-design.md §1. Ported from the prototype
+a consumer wrote for its joint rating model (that repo's
+`docs/superpowers/plans/2026-09-25-benchmark-5-joint-model.md`, Tasks 2 and 3), with its
+items renamed items and its own-family bonus renamed affinity. consumer keeps its match-log adapter
+and what an instrument is; a consumer will use the same model with questions as the items.
+
+For a comparison by instrument s with item a shown first against item b, the log-odds that a
+wins is
+
+    eta = (q_a + u_as) - (q_b + u_bs)          quality, and this instrument's offset from it
+        + alpha_s + v_as                        its order advantage, and a's own sensitivity
+        + o_ab * w_abs + z_abs                  this pair's intransitivity and order effect
+        + gamma_s * (aff_as - aff_bs)           the affinity bonus
+
+where o_ab = +1 when a sorts before b, and -1 otherwise, so w is one number per unordered
+pair. q ~ N(0, quality_spread^2); alpha, gamma ~ N(0, BIAS_SD^2); each random effect ~
+N(0, spread^2), one spread per term per instrument.
+
+**Affinity** is whatever relation the consumer declares between an instrument and an item that
+might bias its verdict: consumer's "the judge's own model family wrote this item", a consumer's "this
+grader wrote this question". The model does not know which.
+
+**Decisiveness is not a term.** It multiplies quality, its scale is not identified across
+items no two instruments share, and on consumer's stored judgments it made the fit non-convex
+(deferred 2026-09-25). Without it, eta is LINEAR in the parameters: the objective is convex,
+and Newton's Hessian J^T W J + P is exact.
+
+**Spreads** maximize the Laplace approximation to the marginal likelihood. Each random
+effect's spread carries a penalized-complexity prior, exponential at rate
+`kernelcore.priors.PC_RATE` (P(spread > 1) = 0.05), which shrinks the term to zero -- plain
+Bradley-Terry -- unless the data demand it. On consumer's store a pair is judged about once, the
+pair-level likelihood is nearly flat, and without the prior the estimates sat wherever the
+optimizer started (prototype, 2026-09-25). The quality spread carries no prior. The outer
+optimization is L-BFGS-B over the log spreads with the EXACT gradient, including the term from
+the weights' dependence on the optimum (`_penalized_ml`); without it the line search failed on
+the real store.
+
+**Computation.** Each pair's two effects (w, z) touch only that pair's comparisons, so the
+Hessian's pair block is 2x2 block-diagonal and is eliminated exactly (`Curvature`); what
+remains is a dense system over the qualities, the instrument terms and u, v. On consumer's store
+of 2026-09-25 (4,096 judgments, 22 instruments, 136 items, 758 reduced parameters) a fit takes
+about 70 s, most of it in the per-comparison leverages the exact gradient needs. The reduced
+system grows with items x instruments; a store an order of magnitude larger will want the
+leverages sampled (Hutchinson) rather than exact.
+"""
+from __future__ import annotations
+
+import math
+from collections.abc import Hashable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any, NamedTuple
+
+import numpy as np
+import scipy.sparse as sp
+from scipy.linalg import cho_factor, cho_solve
+from scipy.optimize import minimize
+from scipy.special import expit
+from scipy.stats import chi2
+
+from kernelcore._shape import Float, Int
+from kernelcore.priors import PC_RATE
+
+#: Prior sd of an instrument's order advantage and affinity bonus, on the logit scale.
+BIAS_SD = 2.0
+#: Every spread lies in [SPREAD_FLOOR, SPREAD_CAP]; at the floor its term has vanished.
+SPREAD_FLOOR = 1e-3
+SPREAD_CAP = 10.0
+SPREAD_START = 0.1
+QUALITY_SPREAD_START = 1.0
+Z95 = 1.959963984540054
+
+
+class Comparison(NamedTuple):
+    """One decided comparison, in indices: `first` was shown first."""
+
+    instrument: int
+    first: int
+    second: int
+    first_won: float
+    first_affine: float     #: 1.0 when `first` is affine to the instrument
+    second_affine: float
+
+
+@dataclass(frozen=True)
+class ComparisonData:
+    """Items and instruments are opaque labels the caller chooses; a comparison refers to them
+    by index."""
+
+    items: tuple[Hashable, ...]
+    instruments: tuple[Hashable, ...]
+    comparisons: tuple[Comparison, ...]            #: sorted
+
+    @classmethod
+    def of(cls, items: Sequence[Hashable], instruments: Sequence[Hashable],
+           comparisons: Iterable[Comparison]) -> ComparisonData:
+        """The comparisons sorted, so a fit is a function of the set, not the order."""
+        return cls(tuple(items), tuple(instruments), tuple(sorted(comparisons)))
+
+
+@dataclass(frozen=True)
+class Design:
+    """The parameter layout and the linear predictor's design matrix: eta = J @ theta.
+    Blocks, in order: q (per item), alpha, gamma (per instrument), u, v (per rated
+    item x instrument), w, z (per compared unordered pair x instrument)."""
+
+    n_item: int
+    n_inst: int
+    ts: Mapping[tuple[int, int], int]              #: (item, instrument) -> index in the u/v blocks
+    pairs: Mapping[tuple[int, int, int], int]      #: (lo, hi, instrument) -> index in the w/z blocks
+    ts_inst: Int[np.ndarray, "rated"]
+    pair_inst: Int[np.ndarray, "paired"]
+    J: sp.csr_matrix
+    y: Float[np.ndarray, "comparisons"]
+
+    @property
+    def o_a(self) -> int:
+        return self.n_item
+
+    @property
+    def o_g(self) -> int:
+        return self.n_item + self.n_inst
+
+    @property
+    def o_u(self) -> int:
+        return self.n_item + 2 * self.n_inst
+
+    @property
+    def o_v(self) -> int:
+        return self.o_u + len(self.ts)
+
+    @property
+    def o_w(self) -> int:
+        return self.o_v + len(self.ts)
+
+    @property
+    def o_z(self) -> int:
+        return self.o_w + len(self.pairs)
+
+    @property
+    def n(self) -> int:
+        return self.o_z + len(self.pairs)
+
+    def blocks(self) -> tuple[tuple[int, int, np.ndarray], ...]:
+        """(start, stop, owning instrument per entry) for the four random-effect blocks, in
+        the order of `TERMS`."""
+        return ((self.o_u, self.o_v, self.ts_inst), (self.o_v, self.o_w, self.ts_inst),
+                (self.o_w, self.o_z, self.pair_inst), (self.o_z, self.n, self.pair_inst))
+
+    @classmethod
+    def of(cls, data: ComparisonData) -> Design:
+        cs = data.comparisons
+        n_item, n_inst = len(data.items), len(data.instruments)
+        ts = {k: i for i, k in enumerate(sorted({(t, c.instrument) for c in cs
+                                                 for t in (c.first, c.second)}))}
+        pairs = {k: i for i, k in enumerate(sorted({(min(c.first, c.second), max(c.first, c.second),
+                                                     c.instrument) for c in cs}))}
+        o_u = n_item + 2 * n_inst
+        o_v = o_u + len(ts)
+        o_w = o_v + len(ts)
+        o_z = o_w + len(pairs)
+        rows: list[int] = []
+        cols: list[int] = []
+        vals: list[float] = []
+        for k, c in enumerate(cs):
+            s = c.instrument
+            lo, hi = min(c.first, c.second), max(c.first, c.second)
+            p = pairs[(lo, hi, s)]
+            for col, v in ((c.first, 1.0), (c.second, -1.0),
+                           (o_u + ts[(c.first, s)], 1.0), (o_u + ts[(c.second, s)], -1.0),
+                           (n_item + s, 1.0), (o_v + ts[(c.first, s)], 1.0),
+                           (o_w + p, 1.0 if c.first == lo else -1.0), (o_z + p, 1.0),
+                           (n_item + n_inst + s, c.first_affine - c.second_affine)):
+                rows.append(k)
+                cols.append(col)
+                vals.append(v)
+        n = o_z + len(pairs)
+        J = sp.csr_matrix((vals, (rows, cols)), shape=(len(cs), n))
+        return cls(n_item, n_inst, ts, pairs,
+                   np.array([k[1] for k in ts], dtype=np.int64),
+                   np.array([k[2] for k in pairs], dtype=np.int64),
+                   J, np.array([c.first_won for c in cs], dtype=np.float64))
+
+    def precision(self, quality_spread: float,
+                  spreads: Float[np.ndarray, "4 S"]) -> Float[np.ndarray, "n"]:
+        p = np.empty(self.n)
+        p[: self.n_item] = 1.0 / quality_spread ** 2
+        p[self.o_a:self.o_u] = 1.0 / BIAS_SD ** 2
+        for g, (a, b, owner) in enumerate(self.blocks()):
+            p[a:b] = 1.0 / spreads[g, owner] ** 2
+        return p
+
+    def objective(self, th: Float[np.ndarray, "n"],
+                  prec: Float[np.ndarray, "n"]) -> tuple[float, Float[np.ndarray, "n"]]:
+        """The negative log posterior (up to a constant) and its gradient."""
+        eta = self.J @ th
+        nll = float(np.sum(np.logaddexp(0.0, eta) - self.y * eta))
+        grad = self.J.T @ (expit(eta) - self.y) + prec * th
+        return nll + 0.5 * float(np.sum(prec * th * th)), np.asarray(grad)
+
+    def hessian(self, th: Float[np.ndarray, "n"], prec: Float[np.ndarray, "n"]) -> sp.csr_matrix:
+        """Exact: eta is linear in theta."""
+        p = expit(self.J @ th)
+        return (self.J.T @ sp.diags(p * (1 - p)) @ self.J + sp.diags(prec)).tocsr()
+
+
+@dataclass(frozen=True)
+class Curvature:
+    """The Hessian with its 2x2-per-pair block eliminated by Schur complement."""
+
+    n: int
+    n_reduced: int
+    d_inv: sp.csr_matrix              #: the pair block's inverse
+    b: sp.csr_matrix                  #: the reduced-by-pair coupling
+    cho: tuple[np.ndarray, Any]       #: cho_factor's (factor, lower), handed back to cho_solve as is;
+                                      #: the flag's type varies by scipy (a bool, a 0-d array)
+    logdet: float
+
+    @classmethod
+    def of(cls, d: Design, H: sp.csr_matrix) -> Curvature:
+        nr, k = d.o_w, len(d.pairs)
+        A = H[:nr, :nr].toarray()
+        B = H[:nr, nr:].tocsr()
+        P = H[nr:, nr:].tocsr()
+        a, c = P.diagonal()[:k], P.diagonal()[k:]
+        off = np.asarray(P[np.arange(k), k + np.arange(k)]).ravel()
+        det = a * c - off * off
+        idx = np.arange(k)
+        d_inv = sp.csr_matrix((np.concatenate([c / det, -off / det, -off / det, a / det]),
+                               (np.concatenate([idx, idx, k + idx, k + idx]),
+                                np.concatenate([idx, k + idx, idx, k + idx]))), shape=(2 * k, 2 * k))
+        cho = cho_factor(A - (B @ d_inv @ B.T).toarray(), lower=True)
+        logdet = float(2 * np.sum(np.log(np.diag(cho[0]))) + np.sum(np.log(det)))
+        return cls(d.n, nr, d_inv, B, cho, logdet)
+
+    def solve(self, rhs: Float[np.ndarray, "n *k"]) -> Float[np.ndarray, "n *k"]:
+        r = rhs.reshape(self.n, -1)
+        r_red, r_pair = r[: self.n_reduced], r[self.n_reduced:]
+        x_red = cho_solve(self.cho, r_red - self.b @ (self.d_inv @ r_pair))
+        x_pair = self.d_inv @ (r_pair - self.b.T @ x_red)
+        return np.asarray(np.vstack([x_red, x_pair]).reshape(rhs.shape))
+
+    def inverse_diagonal(self) -> Float[np.ndarray, "n"]:
+        s_inv = cho_solve(self.cho, np.eye(self.n_reduced))
+        m = (self.d_inv @ self.b.T).tocsr()
+        pair = self.d_inv.diagonal() + np.asarray(m.multiply(m @ s_inv).sum(axis=1)).ravel()
+        return np.concatenate([np.diag(s_inv), pair])
+
+
+def fit_map(d: Design, prec: Float[np.ndarray, "n"],
+            th0: Float[np.ndarray, "n"]) -> Float[np.ndarray, "n"]:
+    """Newton with backtracking on a convex objective."""
+    th = th0.copy()
+    f, g = d.objective(th, prec)
+    for _ in range(100):
+        step = Curvature.of(d, d.hessian(th, prec)).solve(g)
+        t = 1.0
+        while True:
+            cand = th - t * step
+            fc, gc = d.objective(cand, prec)
+            if fc <= f - 1e-4 * t * float(g @ step) or t < 1e-12:
+                break
+            t *= 0.5
+        th, f, g = cand, fc, gc
+        if float(np.max(np.abs(g))) < 1e-8:
+            break
+    return th
+
+
+def _leverages(d: Design, curv: Curvature, chunk: int = 2048) -> np.ndarray:
+    """h_k = J_k H^{-1} J_k^T, a chunk of comparisons at a time."""
+    h = np.empty(d.J.shape[0])
+    for s in range(0, d.J.shape[0], chunk):
+        rows = d.J[s:s + chunk]
+        x = curv.solve(rows.T.toarray())
+        h[s:s + chunk] = np.asarray(rows.multiply(x.T).sum(axis=1)).ravel()
+    return h
+
+
+class _Hyper(NamedTuple):
+    counts: np.ndarray          #: (4, S) random effects per term per instrument
+    free: np.ndarray            #: (4, S) the spreads with anything to estimate
+
+
+def _unpack(d: Design, h: _Hyper, x: np.ndarray) -> tuple[float, np.ndarray]:
+    spreads = np.full((4, d.n_inst), SPREAD_FLOOR)
+    spreads[h.free] = np.exp(x[1:])
+    return float(np.exp(x[0])), spreads
+
+
+def _penalized_ml(d: Design, h: _Hyper, th: np.ndarray, quality_spread: float,
+                  spreads: np.ndarray) -> tuple[float, np.ndarray]:
+    """Minus (the Laplace log marginal likelihood minus the PC penalty), and its exact
+    gradient in [log quality_spread, the free log spreads]. The gradient includes the term
+    from the weights' dependence on the optimum: -1/2 sum_k w'_k h_k (J dtheta/dlog sigma)_k."""
+    prec = d.precision(quality_spread, spreads)
+    f, _ = d.objective(th, prec)
+    curv = Curvature.of(d, d.hessian(th, prec))
+    ml = (-f + 0.5 * float(np.sum(np.log(prec[: d.n_item])))
+          + 0.5 * float(np.sum(np.log(prec[d.o_u:]))) - 0.5 * curv.logdet)
+    penalty = PC_RATE * float(np.sum(spreads[h.free]))
+    diag = curv.inverse_diagonal()
+    p = expit(d.J @ th)
+    third = p * (1 - p) * (1 - 2 * p) * _leverages(d, curv)
+    groups = [np.arange(d.n_item)]
+    for g, (a, b, owner) in enumerate(d.blocks()):
+        for s in range(d.n_inst):
+            if h.free[g, s]:
+                groups.append(a + np.flatnonzero(owner == s))
+    rhs = np.zeros((d.n, len(groups)))
+    for j, idx in enumerate(groups):
+        rhs[idx, j] = 2.0 * prec[idx] * th[idx]
+    extra = -0.5 * (third[:, None] * (d.J @ curv.solve(rhs))).sum(axis=0)
+    grad = np.array([(float(np.sum(th[idx] ** 2)) + float(np.sum(diag[idx]))) * prec[idx[0]]
+                     - len(idx) + extra[j] for j, idx in enumerate(groups)])
+    grad[1:] -= PC_RATE * spreads[h.free]
+    return -(ml - penalty), -grad
+
+
+class Estimate(NamedTuple):
+    value: float
+    lo: float | None          #: None where no interval is determined
+    hi: float | None
+
+
+class Spreads(NamedTuple):
+    quality_offset: Estimate
+    order_sensitivity: Estimate
+    intransitivity: Estimate
+    pair_order: Estimate
+
+
+#: The random-effect terms, in the order of `PairwiseFit.spreads`' rows and of `Spreads`' fields.
+TERMS: tuple[str, ...] = Spreads._fields
+
+
+class InstrumentTerms(NamedTuple):
+    order_advantage: Estimate
+    affinity_bonus: Estimate | None    #: None: it never compared an affine item with a non-affine one
+    spreads: Spreads
+
+
+@dataclass(frozen=True)
+class PairwiseFit:
+    data: ComparisonData
+    design: Design
+    theta: Float[np.ndarray, "n"]
+    quality_spread: float
+    spreads: Float[np.ndarray, "4 S"]          #: (len(TERMS), instruments)
+    curvature: Curvature
+    evaluations: int
+
+    def index(self, instrument: Hashable) -> int:
+        return self.data.instruments.index(instrument)
+
+    def count(self, i: int) -> int:
+        """How many comparisons instrument i made."""
+        return sum(1 for c in self.data.comparisons if c.instrument == i)
+
+    def rated(self, i: int) -> tuple[Hashable, ...]:
+        """Every item instrument i rated: its reference set."""
+        return tuple(self.data.items[t] for (t, s) in sorted(self.design.ts) if s == i)
+
+    def _pair_terms(self, i: int, t: int, r: int) -> tuple[float, float, float, float, int | None]:
+        """(delta, e1, e2, orientation, pair index) for t against r under i, bonus removed:
+        e1 with t shown first, e2 with r shown first."""
+        d, th = self.design, self.theta
+        ut, vt = d.o_u + d.ts[(t, i)], d.o_v + d.ts[(t, i)]
+        ur, vr = d.o_u + d.ts[(r, i)], d.o_v + d.ts[(r, i)]
+        lo, hi = min(t, r), max(t, r)
+        o = 1.0 if t == lo else -1.0
+        k = d.pairs.get((lo, hi, i))            # an open set: a pair i never compared has none
+        w = 0.0 if k is None else th[d.o_w + k]
+        z = 0.0 if k is None else th[d.o_z + k]
+        delta = th[t] + th[ut] - th[r] - th[ur]
+        alpha = th[d.o_a + i]
+        return (delta, delta + alpha + th[vt] + o * w + z,
+                -delta + alpha + th[vr] - o * w + z, o, k)
+
+    def win_probability(self, i: int, a: Hashable, b: Hashable) -> float:
+        """P(a beats b) under instrument i: both presentation orders averaged, the affinity
+        bonus removed."""
+        t, r = self.data.items.index(a), self.data.items.index(b)
+        _, e1, e2, _, _ = self._pair_terms(i, t, r)
+        return 0.5 * (float(expit(e1)) + 1.0 - float(expit(e2)))
+
+    def percentiles(self, i: int) -> dict[Hashable, Estimate]:
+        """Each rated item's mean win probability over the others instrument i rated, with a
+        95% interval: the delta method through the curvature, on the logit scale."""
+        d = self.design
+        rated = [t for (t, s) in sorted(d.ts) if s == i]
+        if len(rated) < 2:
+            raise ValueError(f"instrument {self.data.instruments[i]!r} rated {len(rated)} item; a "
+                             "percentile is a share of the others")
+        grads = np.zeros((len(rated), d.n))
+        values = np.empty(len(rated))
+        for row, t in enumerate(rated):
+            acc = 0.0
+            g = grads[row]
+            ut, vt = d.o_u + d.ts[(t, i)], d.o_v + d.ts[(t, i)]
+            for r in rated:
+                if r == t:
+                    continue
+                ur, vr = d.o_u + d.ts[(r, i)], d.o_v + d.ts[(r, i)]
+                _, e1, e2, o, k = self._pair_terms(i, t, r)
+                p1, p2 = float(expit(e1)), float(expit(e2))
+                acc += 0.5 * (p1 + 1.0 - p2)
+                c1, c2 = 0.5 * p1 * (1 - p1), -0.5 * p2 * (1 - p2)
+                dd = c1 - c2
+                g[t] += dd
+                g[r] -= dd
+                g[ut] += dd
+                g[ur] -= dd
+                g[d.o_a + i] += c1 + c2
+                g[vt] += c1
+                g[vr] += c2
+                if k is not None:
+                    g[d.o_w + k] += o * dd
+                    g[d.o_z + k] += c1 + c2
+            values[row] = acc / (len(rated) - 1)
+            grads[row] /= len(rated) - 1
+        var = np.sum(grads.T * self.curvature.solve(grads.T.copy()), axis=0)
+        out = {}
+        for row, t in enumerate(rated):
+            pct = float(values[row])
+            sd = math.sqrt(max(float(var[row]), 0.0)) / (pct * (1.0 - pct))
+            logit = math.log(pct / (1.0 - pct))
+            out[self.data.items[t]] = Estimate(pct, float(expit(logit - Z95 * sd)),
+                                               float(expit(logit + Z95 * sd)))
+        return out
+
+    def _normal(self, index: int) -> Estimate:
+        sd = math.sqrt(float(self.curvature.inverse_diagonal()[index]))
+        v = float(self.theta[index])
+        return Estimate(v, v - Z95 * sd, v + Z95 * sd)
+
+    def _spread(self, term: int, i: int) -> Estimate:
+        """Approximate 95% interval: a chi-square on the effects the data determine (MacKay's
+        well-determined count, n - sum(posterior var / prior var)); none below one."""
+        a, _, owner = self.design.blocks()[term]
+        mine = a + np.flatnonzero(owner == i)
+        value = float(self.spreads[term, i])
+        if len(mine) == 0:
+            return Estimate(value, None, None)
+        well = len(mine) - float(np.sum(self.curvature.inverse_diagonal()[mine])) / value ** 2
+        if well < 1.0:
+            return Estimate(value, None, None)
+        ss = float(np.sum(self.theta[mine] ** 2))
+        return Estimate(value, math.sqrt(ss / chi2.ppf(0.975, well)),
+                        math.sqrt(ss / chi2.ppf(0.025, well)))
+
+    def terms(self, i: int) -> InstrumentTerms:
+        d = self.design
+        across_affinity = any(c.first_affine != c.second_affine for c in self.data.comparisons
+                              if c.instrument == i)
+        return InstrumentTerms(
+            self._normal(d.o_a + i),
+            self._normal(d.o_g + i) if across_affinity else None,
+            Spreads(*(self._spread(g, i) for g in range(len(TERMS)))))
+
+
+def fit(data: ComparisonData) -> PairwiseFit:
+    """The MAP estimate at the spreads that maximize the penalized Laplace marginal likelihood.
+    Deterministic: a function of `data`, whose comparisons `ComparisonData.of` sorts."""
+    d = Design.of(data)
+    counts = np.array([np.bincount(owner, minlength=d.n_inst) for (_, _, owner) in d.blocks()])
+    h = _Hyper(counts, counts > 0)
+    theta = np.zeros(d.n)           # the warm start, carried between evaluations of this one fit
+    evaluations = 0
+
+    def neg(x: np.ndarray) -> tuple[float, np.ndarray]:
+        nonlocal theta, evaluations
+        quality_spread, spreads = _unpack(d, h, x)
+        theta = fit_map(d, d.precision(quality_spread, spreads), theta)
+        evaluations += 1
+        return _penalized_ml(d, h, theta, quality_spread, spreads)
+
+    x0 = np.concatenate([[math.log(QUALITY_SPREAD_START)],
+                         np.full(int(h.free.sum()), math.log(SPREAD_START))])
+    bounds = [(math.log(SPREAD_FLOOR), math.log(SPREAD_CAP))] * len(x0)
+    out = minimize(neg, x0, jac=True, method="L-BFGS-B", bounds=bounds,
+                   options={"maxiter": 500, "ftol": 1e-12, "gtol": 1e-6})
+    quality_spread, spreads = _unpack(d, h, out.x)
+    prec = d.precision(quality_spread, spreads)
+    th = fit_map(d, prec, theta)
+    return PairwiseFit(data, d, th, quality_spread, spreads, Curvature.of(d, d.hessian(th, prec)),
+                       evaluations)

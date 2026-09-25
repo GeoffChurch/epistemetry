@@ -1,5 +1,5 @@
 # The test suite, WITH shape checking on. Running it without the `shapecheck` extra would pass
-# vacuously: tests/test_shapecheck.py skips, and the jaxtyping annotations in kernelcore.redundancy
+# vacuously: tests/test_shapecheck.py skips, and the package's jaxtyping annotations
 # go unenforced (measured -- an unresolvable `Float` makes beartype skip the annotation silently).
 # So CI installs the extra and asserts it imported, which is what makes the annotations a contract
 # rather than decoration.

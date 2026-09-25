@@ -1,0 +1,83 @@
+"""The joint pairwise model's fit, on simulated data.
+
+Ported with a consumer's prototype (its plan
+`docs/superpowers/plans/2026-09-25-benchmark-5-joint-model.md`, Task 2). The thresholds
+are the prototype's, measured on this code: a failure means the code is wrong, not the threshold.
+"""
+from __future__ import annotations
+
+import numpy as np
+
+from kernelcore.pairwise import Curvature, Design, fit
+from tests.pairwise_sim import data_of, simulate
+
+
+def test_the_gradient_and_hessian_are_exact() -> None:
+    rng = np.random.default_rng(0)
+    cs, _ = simulate(rng, 10, ((0.3, 0.5, 0), (-0.2, 0.0, 1), (0.0, 0.0, 1)), 300)
+    d = Design.of(data_of(cs, 10, 3))
+    th = rng.normal(0, 0.4, d.n)
+    prec = d.precision(1.3, np.full((4, 3), 0.5))
+    f, g = d.objective(th, prec)
+    eps = 1e-6
+    num_g = np.array([(d.objective(th + eps * e, prec)[0] - d.objective(th - eps * e, prec)[0]) / (2 * eps)
+                      for e in np.eye(d.n)])
+    num_h = np.array([(d.objective(th + eps * e, prec)[1] - d.objective(th - eps * e, prec)[1]) / (2 * eps)
+                      for e in np.eye(d.n)])
+    assert np.max(np.abs(num_g - g)) < 1e-5
+    assert np.max(np.abs(num_h - d.hessian(th, prec).toarray())) < 1e-5
+
+
+def test_the_schur_elimination_is_exact() -> None:
+    rng = np.random.default_rng(0)
+    cs, _ = simulate(rng, 10, ((0.3, 0.5, 0), (-0.2, 0.0, 1)), 300, sw=0.5)
+    d = Design.of(data_of(cs, 10, 2))
+    th = rng.normal(0, 0.4, d.n)
+    H = d.hessian(th, d.precision(1.0, np.full((4, 2), 0.5)))
+    c = Curvature.of(d, H)
+    r = rng.normal(size=d.n)
+    dense = H.toarray()
+    assert np.max(np.abs(np.linalg.solve(dense, r) - c.solve(r))) < 1e-8
+    assert np.max(np.abs(np.diag(np.linalg.inv(dense)) - c.inverse_diagonal())) < 1e-8
+    assert abs(np.linalg.slogdet(dense)[1] - c.logdet) < 1e-8
+
+
+def test_plain_bradley_terry_data_shrink_every_spread_to_the_floor() -> None:
+    """Prototype: every spread 0.001 (the floor), order advantage 0.337 for a true 0.3."""
+    rng = np.random.default_rng(3)
+    cs, _ = simulate(rng, 40, ((0.3, 0.0, 0), (0.0, 0.0, 1)), 3000)
+    f = fit(data_of(cs, 40, 2))
+    assert np.all(f.spreads <= 0.01)
+    assert abs(f.theta[f.design.o_a] - 0.3) < 0.2
+
+
+def test_known_terms_are_recovered() -> None:
+    """Prototype: order advantage 0.766/-0.486 (true 0.8/-0.4), affinity bonus 1.19 (true
+    1.0), quality correlation 0.87."""
+    rng = np.random.default_rng(1)
+    cs, truth = simulate(rng, 60, ((0.8, 1.0, 0), (-0.4, 0.0, 1)), 4000, su=0.4, sv=0.3)
+    f = fit(data_of(cs, 60, 2))
+    d, th = f.design, f.theta
+    assert abs(th[d.o_a] - 0.8) < 0.15 and abs(th[d.o_a + 1] + 0.4) < 0.15
+    assert abs(th[d.o_g] - 1.0) < 0.35
+    assert np.corrcoef(th[: d.n_item], truth.q)[0, 1] > 0.8
+
+
+def test_intransitivity_and_the_pair_order_effect_are_measured() -> None:
+    """Prototype: intransitivity spread 0.829 (true 1.0), pair order spread 0.481 (true 0.5)."""
+    rng = np.random.default_rng(2)
+    n = 16
+    pairs = [(a, b) for a in range(n) for b in range(a + 1, n)]
+    cs, _ = simulate(rng, n, ((0.2, 0.0, 9),), 4800, sw=1.0, sz=0.5, pairs=pairs)
+    f = fit(data_of(cs, n, 1))
+    assert 0.6 < f.spreads[2, 0] < 1.3
+    assert 0.3 < f.spreads[3, 0] < 0.8
+
+
+def test_a_fit_is_a_function_of_its_comparisons() -> None:
+    rng = np.random.default_rng(7)
+    cs, _ = simulate(rng, 25, ((0.3, 0.5, 0), (0.0, 0.0, 1)), 1200, sw=0.5)
+    a = fit(data_of(cs, 25, 2))
+    b = fit(data_of(list(reversed(cs)), 25, 2))
+    assert np.array_equal(a.theta, b.theta) and np.array_equal(a.spreads, b.spreads)
+    assert a.quality_spread == b.quality_spread

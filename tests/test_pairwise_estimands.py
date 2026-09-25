@@ -1,0 +1,155 @@
+"""The pairwise model's estimands: percentile (both orders, bonus removed), instrument terms,
+intervals.
+
+Ported with a consumer's prototype (its plan
+`docs/superpowers/plans/2026-09-25-benchmark-5-joint-model.md`, Task 3). The thresholds
+are the prototype's, measured on this code: a failure means the code is wrong, not the threshold.
+"""
+from __future__ import annotations
+
+import numpy as np
+import pytest
+from scipy.special import expit
+
+from kernelcore.pairwise import Comparison, ComparisonData, PairwiseFit, fit
+from tests.pairwise_sim import data_of, simulate, true_percentiles
+
+
+def _fit(cs: list[Comparison], n_item: int, n_inst: int) -> PairwiseFit:
+    return fit(data_of(cs, n_item, n_inst))
+
+
+def _bradley_terry_percentile(q: dict[str, float]) -> dict[str, float]:
+    """The reference: each item's mean over the others of expit(q_a - q_b)."""
+    return {a: float(np.mean([expit(q[a] - q[b]) for b in q if b != a])) for a in q}
+
+
+def test_under_plain_bradley_terry_it_is_the_plain_percentile() -> None:
+    """Defined without the model, so with every other term zero it is plain Bradley-Terry's."""
+    rng = np.random.default_rng(3)
+    cs, _ = simulate(rng, 12, ((0.0, 0.0, 9),), 400)
+    f = _fit(cs, 12, 1)
+    th = f.theta.copy()
+    th[f.design.o_a:] = 0.0                      # every term but quality zeroed
+    zeroed = PairwiseFit(f.data, f.design, th, f.quality_spread, f.spreads, f.curvature, 0)
+    rated = zeroed.rated(0)
+    q = {t: float(th[f.data.items.index(t)]) for t in rated}
+    got = {t: e.value for t, e in zeroed.percentiles(0).items()}
+    want = _bradley_terry_percentile(q)
+    assert max(abs(got[t] - want[t]) for t in rated) < 1e-12
+
+
+def test_percentiles_match_the_simulated_truth_and_cover_it() -> None:
+    """Prototype: coverage 0.87 / 0.95, mean absolute error 0.049 / 0.044."""
+    rng = np.random.default_rng(1)
+    cs, truth = simulate(rng, 60, ((0.8, 1.0, 0), (-0.4, 0.0, 1)), 4000, su=0.4, sv=0.3)
+    f = _fit(cs, 60, 2)
+    for s in (0, 1):
+        est = f.percentiles(s)
+        rated = [f.data.items.index(t) for t in est]
+        tru = true_percentiles(truth, s, rated)
+        keyed = {f.data.items.index(t): e for t, e in est.items()}
+        cover = np.mean([keyed[t].lo <= tru[t] <= keyed[t].hi for t in rated])
+        mae = np.mean([abs(keyed[t].value - tru[t]) for t in rated])
+        assert cover >= 0.8 and mae < 0.07
+
+
+def test_removing_the_affinity_bonus_moves_percentiles_as_simulated() -> None:
+    """Prototype: bonus 1.491 for a true 1.5; mean error to the bonus-free truth 0.027, to the
+    biased one 0.117."""
+    rng = np.random.default_rng(6)
+    grp = np.array([0] * 20 + [1] * 20)
+    cs, truth = simulate(rng, 40, ((0.0, 1.5, 0), (0.0, 0.0, 1), (0.0, 0.0, 2)), 4000, group=grp)
+    f = _fit(cs, 40, 3)
+    terms = f.terms(0)
+    assert terms.affinity_bonus is not None and abs(terms.affinity_bonus.value - 1.5) < 0.3
+    est = {f.data.items.index(t): e.value for t, e in f.percentiles(0).items()}
+    rated = sorted(est)
+    clean = true_percentiles(truth, 0, rated)
+    q = truth.q
+    biased = {t: np.mean([expit(q[t] - q[r] + 1.5 * (float(grp[t] == 0) - float(grp[r] == 0)))
+                          for r in rated if r != t]) for t in rated}
+    to_clean = np.mean([abs(est[t] - clean[t]) for t in rated])
+    to_biased = np.mean([abs(est[t] - biased[t]) for t in rated])
+    assert to_clean < to_biased / 2
+
+
+def test_a_pair_compared_many_times_converges_to_its_observed_rate() -> None:
+    """Prototype: fitted 0.786, observed 0.800, the qualities alone predict 0.383."""
+    rng = np.random.default_rng(4)
+    cs, truth = simulate(rng, 20, ((0.0, 0.0, 9),), 1500)
+    extra = []
+    for k in range(400):
+        a, b = (0, 1) if k % 2 == 0 else (1, 0)
+        zero_wins = rng.random() < 0.8
+        extra.append(Comparison(0, a, b, float(zero_wins) if a == 0 else float(not zero_wins), 0.0, 0.0))
+    f = _fit(cs + extra, 20, 1)
+    pair = [c for c in cs + extra if {c.first, c.second} == {0, 1}]
+    observed = np.mean([c.first_won if c.first == 0 else 1 - c.first_won for c in pair])
+    fitted = f.win_probability(0, f.data.items[0], f.data.items[1])
+    assert abs(fitted - observed) < 0.05
+    assert abs(fitted - expit(truth.q[0] - truth.q[1])) > 0.2
+
+
+def test_a_group_nothing_links_gets_wide_intervals() -> None:
+    """Prototype: mean width 0.155 linked, 0.344 unlinked."""
+    rng = np.random.default_rng(5)
+    cs, _ = simulate(rng, 30, ((0.0, 0.0, 9),), 2000)
+    extra = [Comparison(0, int(a), int(b), float(rng.random() < 0.5), 0.0, 0.0)
+             for a, b in (rng.choice(np.arange(30, 35), 2, replace=False) for _ in range(100))]
+    f = _fit(cs + extra, 35, 1)
+    est = {f.data.items.index(t): e for t, e in f.percentiles(0).items()}
+    linked = np.mean([est[t].hi - est[t].lo for t in range(30)])
+    unlinked = np.mean([est[t].hi - est[t].lo for t in range(30, 35)])
+    assert unlinked > 2 * linked
+
+
+def test_an_instrument_that_never_compared_across_affinity_has_no_bonus() -> None:
+    rng = np.random.default_rng(8)
+    cs, _ = simulate(rng, 20, ((0.2, 0.0, 9),), 600, group=np.zeros(20, dtype=int))
+    f = _fit(cs, 20, 1)
+    terms = f.terms(0)
+    assert terms.affinity_bonus is None
+    assert terms.order_advantage.lo is not None and terms.order_advantage.lo < 0.2 < terms.order_advantage.hi
+
+
+def test_an_instrument_that_rated_two_items_still_gets_percentiles() -> None:
+    rng = np.random.default_rng(9)
+    cs, _ = simulate(rng, 10, ((0.0, 0.0, 9), (0.0, 0.0, 8)), 300)
+    cs = [c for c in cs if c.instrument == 0] + [Comparison(1, 0, 1, 1.0, 0.0, 0.0)]
+    f = _fit(cs, 10, 2)
+    est = f.percentiles(1)
+    assert len(est) == 2
+    for e in est.values():
+        assert 0.0 < e.value < 1.0 and e.lo is not None and e.hi is not None and e.lo < e.value < e.hi
+
+
+def test_spreads_carry_approximate_intervals_where_determined() -> None:
+    """Prototype: intransitivity 0.829 in (0.699, 0.952); a spread at the floor has none."""
+    rng = np.random.default_rng(2)
+    n = 16
+    pairs = [(a, b) for a in range(n) for b in range(a + 1, n)]
+    cs, _ = simulate(rng, n, ((0.2, 0.0, 9),), 4800, sw=1.0, sz=0.5, pairs=pairs)
+    f = _fit(cs, n, 1)
+    s = f.terms(0).spreads
+    assert s.intransitivity.lo is not None and s.intransitivity.lo < s.intransitivity.value < s.intransitivity.hi
+    assert s.quality_offset.lo is None and s.quality_offset.value <= 0.01
+
+
+def test_labels_are_opaque_and_looked_up_by_label() -> None:
+    """Items and instruments are whatever hashable labels the caller chose."""
+    rng = np.random.default_rng(3)
+    cs, _ = simulate(rng, 6, ((0.0, 0.0, 9), (0.0, 0.0, 9)), 300)
+    items = tuple(("q", k) for k in range(6))
+    instruments = (("grader", "a"), ("grader", "b"))
+    f = fit(ComparisonData.of(items, instruments, cs))
+    i = f.index(("grader", "b"))
+    assert i == 1 and f.count(i) == sum(1 for c in cs if c.instrument == 1)
+    assert set(f.rated(i)) == set(f.percentiles(i)) <= set(items)
+
+
+def test_a_percentile_needs_two_rated_items_and_names_the_instrument() -> None:
+    cs = [Comparison(0, 0, 1, 1.0, 0.0, 0.0), Comparison(0, 1, 0, 0.0, 0.0, 0.0)]
+    f = fit(data_of(cs, 2, 2))
+    with pytest.raises(ValueError, match="instrument1"):
+        f.percentiles(1)
