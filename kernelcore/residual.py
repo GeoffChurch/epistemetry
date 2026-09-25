@@ -23,8 +23,7 @@ VERBATIM from two consumer repo sources (Task 1.4):
 respectively) now come from kernelcore.moments (Task 1.2), resolving frame_reliability's former
 dual-home. `weighted_quantile` is NOT imported here: reading every relocated function confirms
 none of them call it (only consensus_anomaly does, which stays in verdict.py). Only numpy +
-kernelcore.moments + stdlib dataclasses are imported here (tests/test_hygiene.py enforces
-numpy-only repo-wide).
+kernelcore.moments + stdlib dataclasses are imported here.
 
 Post-relocation, the relational generator was further made rank-polymorphic over LEADING (batch)
 axes, mirroring P2.1's precedent for the reduction generator (moments.py/verdict.py's last-axis

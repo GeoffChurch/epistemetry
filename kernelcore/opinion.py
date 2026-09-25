@@ -21,7 +21,7 @@ fixed dimension (median-of-merged != f(medians)), so the exact fiber is kept ALO
 moments: laws live in this object, robustness lives in the verdict-time readout (out of scope
 here -- Task 1.8).
 
-Only numpy is imported here (tests/test_hygiene.py enforces that repo-wide; `kernelcore.moments`
+Only numpy is imported here (`kernelcore.moments`
 would also be permitted -- same package -- but opinion.py doesn't need it: `from_fiber` takes
 ALREADY-reliability-weighted `weights`, not raw noise floors, and the exact-quantile verdict
 readout is Task 1.8's job, not this module's).

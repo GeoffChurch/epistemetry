@@ -38,7 +38,7 @@ finished importing, so the deferred `from kernelcore.aggregate import Consensus`
 function body resolves cleanly.
 
 Only numpy + kernelcore.moments + kernelcore.opinion (+ the lazy kernelcore.aggregate import,
-resolved at call time) are imported here (tests/test_hygiene.py enforces numpy-only repo-wide).
+resolved at call time) are imported here.
 """
 from __future__ import annotations
 

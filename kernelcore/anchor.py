@@ -32,8 +32,7 @@ anchored_confirm flags one specific cause (a corrupted reference) and is silent 
 translations. `tests/test_anchor.py`'s distinctness test constructs a fixture where each fires
 where the other doesn't.
 
-Only numpy + kernelcore.residual + kernelcore.moments are imported here (tests/test_hygiene.py
-enforces numpy-only-core repo-wide).
+Only numpy + kernelcore.residual + kernelcore.moments are imported here.
 """
 from __future__ import annotations
 

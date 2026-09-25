@@ -341,6 +341,16 @@ class InstrumentTerms(NamedTuple):
     spreads: Spreads
 
 
+class _PairTerms(NamedTuple):
+    """One item against another under one instrument, the affinity bonus removed."""
+
+    delta: float              #: the quality difference, offsets included
+    first: float              #: the log-odds the item wins when shown first
+    second: float             #: the log-odds the other wins when it is shown first
+    orientation: float        #: +1 when the item sorts before the other, else -1
+    pair: int | None          #: the pair's index; None for a pair the instrument never compared
+
+
 @dataclass(frozen=True)
 class PairwiseFit:
     data: ComparisonData
@@ -362,9 +372,8 @@ class PairwiseFit:
         """Every item instrument i rated: its reference set."""
         return tuple(self.data.items[t] for (t, s) in sorted(self.design.ts) if s == i)
 
-    def _pair_terms(self, i: int, t: int, r: int) -> tuple[float, float, float, float, int | None]:
-        """(delta, e1, e2, orientation, pair index) for t against r under i, bonus removed:
-        e1 with t shown first, e2 with r shown first."""
+    def _pair_terms(self, i: int, t: int, r: int) -> "_PairTerms":
+        """t against r under i, bonus removed."""
         d, th = self.design, self.theta
         ut, vt = d.o_u + d.ts[(t, i)], d.o_v + d.ts[(t, i)]
         ur, vr = d.o_u + d.ts[(r, i)], d.o_v + d.ts[(r, i)]
@@ -375,15 +384,15 @@ class PairwiseFit:
         z = 0.0 if k is None else th[d.o_z + k]
         delta = th[t] + th[ut] - th[r] - th[ur]
         alpha = th[d.o_a + i]
-        return (delta, delta + alpha + th[vt] + o * w + z,
-                -delta + alpha + th[vr] - o * w + z, o, k)
+        return _PairTerms(delta, delta + alpha + th[vt] + o * w + z,
+                          -delta + alpha + th[vr] - o * w + z, o, k)
 
     def win_probability(self, i: int, a: Hashable, b: Hashable) -> float:
         """P(a beats b) under instrument i: both presentation orders averaged, the affinity
         bonus removed."""
         t, r = self.data.items.index(a), self.data.items.index(b)
-        _, e1, e2, _, _ = self._pair_terms(i, t, r)
-        return 0.5 * (float(expit(e1)) + 1.0 - float(expit(e2)))
+        pt = self._pair_terms(i, t, r)
+        return 0.5 * (float(expit(pt.first)) + 1.0 - float(expit(pt.second)))
 
     def percentiles(self, i: int) -> dict[Hashable, Estimate]:
         """Each rated item's mean win probability over the others instrument i rated, with a
@@ -403,8 +412,9 @@ class PairwiseFit:
                 if r == t:
                     continue
                 ur, vr = d.o_u + d.ts[(r, i)], d.o_v + d.ts[(r, i)]
-                _, e1, e2, o, k = self._pair_terms(i, t, r)
-                p1, p2 = float(expit(e1)), float(expit(e2))
+                pt = self._pair_terms(i, t, r)
+                o, k = pt.orientation, pt.pair
+                p1, p2 = float(expit(pt.first)), float(expit(pt.second))
                 acc += 0.5 * (p1 + 1.0 - p2)
                 c1, c2 = 0.5 * p1 * (1 - p1), -0.5 * p2 * (1 - p2)
                 dd = c1 - c2

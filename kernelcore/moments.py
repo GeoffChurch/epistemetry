@@ -4,7 +4,7 @@ VERBATIM from the former consumer/relational.py (lines ~23-70); `weighted_quanti
 were relocated then vectorized to a last-axis rank-agnostic form in P2.1. Both residual.py and verdict.py
 import from here, resolving frame_reliability's former dual-home (Task 1.2 of
 a consumer's docs/superpowers/specs/2026-07-04-kernelcore-refactor-design.md, in the consumer repo). Only
-numpy is imported here (tests/test_hygiene.py enforces that repo-wide).
+numpy is imported here.
 
 `robust_z` gained an optional `floor_axis` parameter (default None, byte-identical to the original
 global-flatten contract) alongside residual.py's relational generator being made rank-polymorphic

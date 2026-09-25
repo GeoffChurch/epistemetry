@@ -22,7 +22,7 @@ itself. Two accumulator families live in this module:
 There is no `needs_fiber` flag anywhere in this surface: the accumulator TYPE an aggregator's
 `prepare`/`combine` return IS its retention policy, structurally.
 
-Only numpy is imported here (tests/test_hygiene.py enforces that repo-wide).
+Only numpy is imported here.
 """
 from __future__ import annotations
 

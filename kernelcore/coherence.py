@@ -9,8 +9,8 @@ VERBATIM from two consumer repo sources (Task 1.6):
     left-behind symbols below.
     NOT relocated: `load_originals` (~50-54) -- FLORES-corpus IO (`consumer.frame.load_flores`
     + `draw_order`), belongs to panel (Task 1.11), not the numpy-only core. `telephone_trajectory`
-    (~57-126) -- orchestrates a translator/embedder/index (the run machinery denylisted by
-    tests/test_hygiene.py); it stays in `consumer` as run orchestration, not core numerics.
+    (~57-126) -- orchestrates a translator/embedder/index (run machinery); it stays in
+    `consumer` as run orchestration, not core numerics.
     Consequently telephone.py's original `from consumer.estimator import
     CollisionFidelityEstimator` and `from consumer.frame import draw_order, load_flores` import
     lines are both DROPPED here: CollisionFidelityEstimator is now defined LOCALLY (below, moved in
@@ -22,8 +22,7 @@ VERBATIM from two consumer repo sources (Task 1.6):
     design-based two-stage cluster variance used for formal inference, and the history()-replay
     contract, is preserved in consumer/estimator.py itself -- not duplicated here.)
 
-Only numpy + stdlib (`dataclasses`, `math.comb`, `__future__`) are imported here (tests/
-test_hygiene.py enforces numpy-only repo-wide).
+Only numpy + stdlib (`dataclasses`, `math.comb`, `__future__`) are imported here.
 """
 from __future__ import annotations
 

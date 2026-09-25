@@ -179,11 +179,11 @@ pooling without modification.
 Current consumers: `a consumer` (the full surface) and `a consumer`
 (`Consensus` + `frame_reliability`, pinned by git rev).
 
-**Dependencies are currently numpy and scipy** — scipy for `pairwise`'s sparse matrices, Cholesky
-and L-BFGS-B — and `tests/test_hygiene.py` keeps everything heavier out by AST-scanning the
-package against a denylist. That is a fact about today, not a design commitment — nothing in the
-concepts above depends on it, and a torch backend for the batched reductions is a live option.
-Relaxing it means deleting or narrowing that test.
+**Dependencies are numpy and scipy** — scipy for `pairwise`'s sparse matrices, Cholesky and
+L-BFGS-B. CI installs the package with only its declared dependencies, so a module importing
+anything undeclared fails there; adding a dependency is a deliberate edit to `pyproject.toml`.
+That is a fact about today, not a design commitment — nothing in the concepts above depends on
+it, and a torch backend for the batched reductions is a live option.
 
 ## Design docs
 
