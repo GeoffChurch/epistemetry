@@ -26,9 +26,10 @@ Only numpy + stdlib (`dataclasses`, `math.comb`, `__future__`) are imported here
 """
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Hashable, Sequence
 from dataclasses import dataclass, field
 from math import comb
+from typing import TypeVar
 
 import numpy as np
 
@@ -48,7 +49,13 @@ def mean_pairwise_dispersion(emb: np.ndarray) -> float:
     return 1.0 - off_mean
 
 
-def half_life(values: Sequence[float], labels: Sequence, *, threshold: float = 0.5):
+#: `half_life`'s labels, returned as given. An old-style TypeVar: beartype checks a parameter
+#: annotated with one, and skips one annotated with a PEP 695 parameter (see kernelcore.pairwise).
+Label = TypeVar("Label")
+
+
+def half_life(values: Sequence[float], labels: Sequence[Label], *,
+              threshold: float = 0.5) -> Label | None:
     """The label of the first entry whose value falls below `threshold`; None if none does.
 
     Takes two parallel sequences rather than records plus a field NAME. The previous signature was
@@ -96,15 +103,16 @@ class Fidelity:
 
 @dataclass
 class CollisionFidelityEstimator:
-    golden_ids: set
-    _counts: dict = field(default_factory=dict)
+    golden_ids: set[Hashable]
+    _counts: dict[Hashable, int] = field(default_factory=dict)
     _n: int = 0
     _mrr_sum: float = 0.0
     _dist_ratio_sum: float = 0.0
     _dist_ratio_k: int = 0
     _escape: int = 0
 
-    def update(self, sent_id, ranked_ids, ranked_dists, golden_id) -> None:
+    def update(self, sent_id: Hashable, ranked_ids: Sequence[Hashable],
+               ranked_dists: Sequence[float], golden_id: Hashable) -> None:
         nn_id = ranked_ids[0]
         self._n += 1
         self._counts[nn_id] = self._counts.get(nn_id, 0) + 1

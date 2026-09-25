@@ -101,7 +101,7 @@ class EmbedderScorer:
     emb: np.ndarray                     # (C, d), L2-normalized rows
     provenance: str = "golden"          # golden | forward:<translator> | <embedder name>
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         if self.emb.ndim != 2:
             raise ValueError(f"EmbedderScorer.emb must be 2-D (C,d), got {self.emb.shape}")
         n0 = float(np.linalg.norm(self.emb[0]))
@@ -161,7 +161,7 @@ class AnomalyResult:
         `experiments/loo_consensus_probe-results.md`."""
         return self.noise_floor - self.noise_floor_incl
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         *batch, F, C = self.score.shape                          # the load-bearing shapes (trailing)
         if self.discrepancy.shape != (*batch, F, C):
             raise ValueError(f"discrepancy {self.discrepancy.shape} != score {(*batch, F, C)}")

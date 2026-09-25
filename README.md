@@ -185,6 +185,11 @@ anything undeclared fails there; adding a dependency is a deliberate edit to `py
 That is a fact about today, not a design commitment — nothing in the concepts above depends on
 it, and a torch backend for the batched reductions is a live option.
 
+**Typed.** The package ships `py.typed`, so a consumer's type checker reads its annotations, and
+CI runs `mypy --strict` over it first. `pairwise` is generic in the caller's labels:
+`fit(ComparisonData.of(tocs, judges, comparisons))` is a `PairwiseFit[TocId, JudgeKey]` when
+those are the labels' types, and `percentiles` comes back keyed by `TocId`.
+
 ## Design docs
 
 Implementation specs and plans live in `docs/` here (the aggregator-monoid generalization) and in

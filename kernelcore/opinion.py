@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import dataclasses
 from dataclasses import dataclass
+from typing import Any, ClassVar
 
 import numpy as np
 
@@ -59,6 +60,8 @@ class Opinion:
         sum_wx:   (N, C)  Σ weights·values over frames (sufficient stat for the weighted mean).
         sum_wx2:  (N, C)  Σ weights·values² over frames (sufficient stat for the weighted variance).
     """
+
+    EMPTY: ClassVar[Opinion]            #: `merge`'s identity, bound below the class
 
     values: np.ndarray
     weights: np.ndarray
@@ -117,9 +120,9 @@ class Opinion:
             and np.array_equal(self.sum_w, other.sum_w)
             and np.array_equal(self.sum_wx, other.sum_wx)
             and np.array_equal(self.sum_wx2, other.sum_wx2)
-            and (self.multiplicity is None) == (other.multiplicity is None)
-            and (self.multiplicity is None
-                 or np.array_equal(self.multiplicity, other.multiplicity))
+            and (other.multiplicity is None if self.multiplicity is None
+                 else other.multiplicity is not None
+                 and np.array_equal(self.multiplicity, other.multiplicity))
         )
 
     @staticmethod
@@ -155,7 +158,7 @@ class Opinion:
             else np.array(multiplicity, dtype=float),
         )
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict[str, Any]:
         """Lossless wire-boundary serialization (owner convention: a dataclass in memory,
         `dataclasses.asdict()` at the boundary -- never a bespoke hand-rolled dict).
 
@@ -168,7 +171,7 @@ class Opinion:
         return {k: v for k, v in dataclasses.asdict(self).items() if v is not None}
 
     @staticmethod
-    def from_dict(d: dict) -> Opinion:
+    def from_dict(d: dict[str, Any]) -> Opinion:
         """Inverse of `to_dict`: `Opinion.from_dict(o.to_dict())` reproduces `o` exactly.
         `np.array` (not `np.asarray`) converts AND copies unconditionally: it still turns nested
         lists into ndarrays for a dict that came back through a serialization layer (json/npz),
@@ -250,6 +253,8 @@ class MomentAcc:
     """Collapsing accumulator: the moment sufficient statistics only, NO fiber. Retention-free --
     mean/variance/confidence are functions of a finite sufficient statistic (exponential family), so
     this monoid combines in O(1) and never stores per-frame values."""
+
+    EMPTY: ClassVar[MomentAcc]          #: `merge_moment`'s identity, bound below the class
 
     n: int
     sum_w: np.ndarray  # (N,)

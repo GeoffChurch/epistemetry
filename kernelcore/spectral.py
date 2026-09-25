@@ -25,12 +25,12 @@ class DifferenceSpectrum:
     eps: float
     r2: float
     offset_norm: float
-    attractor_offcentroid: float
+    attractor_offcentroid: float | None
     radial_r2: float
     aligned_energy: float
     thickness_pr_ratio: float
     nuclear_ratio: float
-    spectrum_ratio: list = field(default_factory=list)
+    spectrum_ratio: list[float] = field(default_factory=list)
     spectrum_ratio_mean: float = 0.0
     resid_mean: float = 0.0
     resid_p95: float = 0.0
@@ -44,7 +44,7 @@ def _participation_ratio(sv: np.ndarray) -> float:
     return float(s2.sum() ** 2 / denom) if denom > 0 else 0.0
 
 
-def difference_spectrum(hyp, gold) -> DifferenceSpectrum:
+def difference_spectrum(hyp: np.ndarray, gold: np.ndarray) -> DifferenceSpectrum:
     """`hyp`, `gold`: (n, d) row-paired (hyp_i is the translation whose reference is gold_i),
     L2-normalized rows assumed. Fits `hyp ≈ alpha·gold + beta` (scalar alpha, vector beta) and reads
     the difference field's structure. Returns:
@@ -53,7 +53,8 @@ def difference_spectrum(hyp, gold) -> DifferenceSpectrum:
                   the slope, so eps>0 does NOT imply the cloud shrank. For actual shrinkage read the
                   unconfounded nuclear_ratio / thickness_pr_ratio; eps+radial_r2 only say whether the
                   difference field has an inward (toward-attractor) component;
-      attractor_offcentroid — ‖a - gold_mean‖ with a=beta/(1-alpha) (0 = centroid collapse, large = off-center);
+      attractor_offcentroid — ‖a - gold_mean‖ with a=beta/(1-alpha) (0 = centroid collapse, large = off-center;
+                  None when alpha = 1, which has no attractor);
       offset_norm — ‖dbar‖ (the constant offset; would be discarded by centering);
       radial_r2 — squared Frobenius cosine of the centered field D_c vs the centered goldens G_c
                   (1 = pure scalar mean-reversion; <1 = selective/operator collapse or noise);

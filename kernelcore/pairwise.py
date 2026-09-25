@@ -50,7 +50,7 @@ from __future__ import annotations
 import math
 from collections.abc import Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, NamedTuple
+from typing import Any, Generic, NamedTuple, TypeVar
 
 import numpy as np
 import scipy.sparse as sp
@@ -71,6 +71,17 @@ SPREAD_START = 0.1
 QUALITY_SPREAD_START = 1.0
 Z95 = 1.959963984540054
 
+#: An item's label and an instrument's: whatever hashable the caller chose, handed back as given.
+#: Old-style TypeVars, not PEP 695's `class C[T]`: under `from __future__ import annotations`,
+#: beartype 0.22 silently skips checking a parameter annotated with a PEP 695 generic, and
+#: checks one annotated with these (measured 2026-09-25: `fit("nope")` passed under the new
+#: syntax and raised under this one). `ComparisonData` only holds its labels, so it is covariant
+#: in them; `PairwiseFit` also takes them as arguments, so it is invariant.
+Item = TypeVar("Item", bound=Hashable)
+Instrument = TypeVar("Instrument", bound=Hashable)
+Item_co = TypeVar("Item_co", bound=Hashable, covariant=True)
+Instrument_co = TypeVar("Instrument_co", bound=Hashable, covariant=True)
+
 
 class Comparison(NamedTuple):
     """One decided comparison, in indices: `first` was shown first."""
@@ -84,17 +95,17 @@ class Comparison(NamedTuple):
 
 
 @dataclass(frozen=True)
-class ComparisonData:
+class ComparisonData(Generic[Item_co, Instrument_co]):
     """Items and instruments are opaque labels the caller chooses; a comparison refers to them
     by index."""
 
-    items: tuple[Hashable, ...]
-    instruments: tuple[Hashable, ...]
+    items: tuple[Item_co, ...]
+    instruments: tuple[Instrument_co, ...]
     comparisons: tuple[Comparison, ...]            #: sorted
 
     @classmethod
-    def of(cls, items: Sequence[Hashable], instruments: Sequence[Hashable],
-           comparisons: Iterable[Comparison]) -> ComparisonData:
+    def of(cls, items: Sequence[Item_co], instruments: Sequence[Instrument_co],
+           comparisons: Iterable[Comparison]) -> ComparisonData[Item_co, Instrument_co]:
         """The comparisons sorted, so a fit is a function of the set, not the order."""
         return cls(tuple(items), tuple(instruments), tuple(sorted(comparisons)))
 
@@ -149,7 +160,7 @@ class Design:
                 (self.o_w, self.o_z, self.pair_inst), (self.o_z, self.n, self.pair_inst))
 
     @classmethod
-    def of(cls, data: ComparisonData) -> Design:
+    def of(cls, data: ComparisonData[Hashable, Hashable]) -> Design:
         cs = data.comparisons
         n_item, n_inst = len(data.items), len(data.instruments)
         ts = {k: i for i, k in enumerate(sorted({(t, c.instrument) for c in cs
@@ -319,16 +330,28 @@ def _penalized_ml(d: Design, h: _Hyper, th: np.ndarray, quality_spread: float,
 
 
 class Estimate(NamedTuple):
+    """A value and its 95% interval."""
+
     value: float
-    lo: float | None          #: None where no interval is determined
+    lo: float
+    hi: float
+
+
+class Spread(NamedTuple):
+    """A spread and its approximate 95% interval, which is None where the data determine less
+    than one of its effects (`PairwiseFit._spread`): at the floor, or where nothing was
+    compared."""
+
+    value: float
+    lo: float | None
     hi: float | None
 
 
 class Spreads(NamedTuple):
-    quality_offset: Estimate
-    order_sensitivity: Estimate
-    intransitivity: Estimate
-    pair_order: Estimate
+    quality_offset: Spread
+    order_sensitivity: Spread
+    intransitivity: Spread
+    pair_order: Spread
 
 
 #: The random-effect terms, in the order of `PairwiseFit.spreads`' rows and of `Spreads`' fields.
@@ -352,8 +375,8 @@ class _PairTerms(NamedTuple):
 
 
 @dataclass(frozen=True)
-class PairwiseFit:
-    data: ComparisonData
+class PairwiseFit(Generic[Item, Instrument]):
+    data: ComparisonData[Item, Instrument]
     design: Design
     theta: Float[np.ndarray, "n"]
     quality_spread: float
@@ -361,18 +384,18 @@ class PairwiseFit:
     curvature: Curvature
     evaluations: int
 
-    def index(self, instrument: Hashable) -> int:
+    def index(self, instrument: Instrument) -> int:
         return self.data.instruments.index(instrument)
 
     def count(self, i: int) -> int:
         """How many comparisons instrument i made."""
         return sum(1 for c in self.data.comparisons if c.instrument == i)
 
-    def rated(self, i: int) -> tuple[Hashable, ...]:
+    def rated(self, i: int) -> tuple[Item, ...]:
         """Every item instrument i rated: its reference set."""
         return tuple(self.data.items[t] for (t, s) in sorted(self.design.ts) if s == i)
 
-    def _pair_terms(self, i: int, t: int, r: int) -> "_PairTerms":
+    def _pair_terms(self, i: int, t: int, r: int) -> _PairTerms:
         """t against r under i, bonus removed."""
         d, th = self.design, self.theta
         ut, vt = d.o_u + d.ts[(t, i)], d.o_v + d.ts[(t, i)]
@@ -387,14 +410,14 @@ class PairwiseFit:
         return _PairTerms(delta, delta + alpha + th[vt] + o * w + z,
                           -delta + alpha + th[vr] - o * w + z, o, k)
 
-    def win_probability(self, i: int, a: Hashable, b: Hashable) -> float:
+    def win_probability(self, i: int, a: Item, b: Item) -> float:
         """P(a beats b) under instrument i: both presentation orders averaged, the affinity
         bonus removed."""
         t, r = self.data.items.index(a), self.data.items.index(b)
         pt = self._pair_terms(i, t, r)
         return 0.5 * (float(expit(pt.first)) + 1.0 - float(expit(pt.second)))
 
-    def percentiles(self, i: int) -> dict[Hashable, Estimate]:
+    def percentiles(self, i: int) -> dict[Item, Estimate]:
         """Each rated item's mean win probability over the others instrument i rated, with a
         95% interval: the delta method through the curvature, on the logit scale."""
         d = self.design
@@ -431,7 +454,7 @@ class PairwiseFit:
             values[row] = acc / (len(rated) - 1)
             grads[row] /= len(rated) - 1
         var = np.sum(grads.T * self.curvature.solve(grads.T.copy()), axis=0)
-        out = {}
+        out: dict[Item, Estimate] = {}
         for row, t in enumerate(rated):
             pct = float(values[row])
             sd = math.sqrt(max(float(var[row]), 0.0)) / (pct * (1.0 - pct))
@@ -445,20 +468,20 @@ class PairwiseFit:
         v = float(self.theta[index])
         return Estimate(v, v - Z95 * sd, v + Z95 * sd)
 
-    def _spread(self, term: int, i: int) -> Estimate:
+    def _spread(self, term: int, i: int) -> Spread:
         """Approximate 95% interval: a chi-square on the effects the data determine (MacKay's
         well-determined count, n - sum(posterior var / prior var)); none below one."""
         a, _, owner = self.design.blocks()[term]
         mine = a + np.flatnonzero(owner == i)
         value = float(self.spreads[term, i])
         if len(mine) == 0:
-            return Estimate(value, None, None)
+            return Spread(value, None, None)
         well = len(mine) - float(np.sum(self.curvature.inverse_diagonal()[mine])) / value ** 2
         if well < 1.0:
-            return Estimate(value, None, None)
+            return Spread(value, None, None)
         ss = float(np.sum(self.theta[mine] ** 2))
-        return Estimate(value, math.sqrt(ss / chi2.ppf(0.975, well)),
-                        math.sqrt(ss / chi2.ppf(0.025, well)))
+        return Spread(value, math.sqrt(ss / chi2.ppf(0.975, well)),
+                      math.sqrt(ss / chi2.ppf(0.025, well)))
 
     def terms(self, i: int) -> InstrumentTerms:
         d = self.design
@@ -470,7 +493,7 @@ class PairwiseFit:
             Spreads(*(self._spread(g, i) for g in range(len(TERMS)))))
 
 
-def fit(data: ComparisonData) -> PairwiseFit:
+def fit(data: ComparisonData[Item, Instrument]) -> PairwiseFit[Item, Instrument]:
     """The MAP estimate at the spreads that maximize the penalized Laplace marginal likelihood.
     Deterministic: a function of `data`, whose comparisons `ComparisonData.of` sorts."""
     d = Design.of(data)

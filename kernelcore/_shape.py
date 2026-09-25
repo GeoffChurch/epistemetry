@@ -26,8 +26,8 @@ except ImportError:                      # pragma: no cover - the path without t
         def __class_getitem__(cls, _item: object) -> type:
             return np.ndarray
 
-    Float = _UncheckedShape             # type: ignore[assignment, misc]
-    Int = _UncheckedShape               # type: ignore[assignment, misc]
-    Real = _UncheckedShape              # type: ignore[assignment, misc]
+    Float = _UncheckedShape             # type: ignore[assignment]
+    Int = _UncheckedShape               # type: ignore[assignment]
+    Real = _UncheckedShape              # type: ignore[assignment]
 
 __all__ = ["Float", "Int", "Real"]

@@ -3,10 +3,11 @@ simulation, the log score's closed forms, and stability on a convex and a bimoda
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 
 import numpy as np
 import pytest
-from scipy.optimize import minimize
+from scipy.optimize import OptimizeResult, minimize
 from scipy.special import expit, logit
 
 from kernelcore.checks import LOG_SCORE_CLIP, calibration, log_score, stable_across_starts
@@ -65,7 +66,7 @@ def test_one_confident_miss_is_finite() -> None:
     assert log_score(np.array([1.0]), np.array([1.0])) == pytest.approx(math.log1p(-LOG_SCORE_CLIP))
 
 
-def _minimize_from(objective):
+def _minimize_from(objective: Callable[[np.ndarray], float]) -> Callable[[float], OptimizeResult]:
     return lambda x0: minimize(objective, np.array([x0]), method="BFGS")
 
 

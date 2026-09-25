@@ -76,7 +76,7 @@ def true_percentiles(t: Truth, s: int, rated: list[int]) -> dict[int, float]:
     return out
 
 
-def data_of(comparisons: list[Comparison], n_item: int, n_inst: int) -> ComparisonData:
+def data_of(comparisons: list[Comparison], n_item: int, n_inst: int) -> ComparisonData[str, str]:
     """The fit's input with placeholder labels: item i is `f"item{i:03d}"`."""
     return ComparisonData.of(tuple(f"item{i:03d}" for i in range(n_item)),
                              tuple(f"instrument{s}" for s in range(n_inst)), comparisons)

@@ -71,7 +71,7 @@ class ConsensusResult:
     conflict: np.ndarray         # (N, C) reliability-weighted inter-quartile width across frames (⊤ when high)
     n_eff: float = 0.0           # the panel's effective frame count; `confidence` is Σw · n_eff/F
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         N, C = self.score.shape
         if self.conflict.shape != (N, C):
             raise ValueError(f"conflict {self.conflict.shape} != score {(N, C)}")

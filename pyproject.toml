@@ -15,7 +15,7 @@ dependencies = ["numpy", "scipy"]
 # Runtime shape checking for the jaxtyping annotations. OPTIONAL on purpose: consumers never need
 # it, and `tests/conftest.py` enables the import hook when this is present.
 shapecheck = ["jaxtyping>=0.2", "beartype>=0.17"]
-dev = ["pytest"]
+dev = ["pytest", "mypy", "scipy-stubs"]
 
 [build-system]
 requires = ["setuptools>=68"]
@@ -23,6 +23,34 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
 packages = ["kernelcore"]
+
+[tool.setuptools.package-data]
+# The marker that tells a consumer's type checker to read these annotations (PEP 561).
+kernelcore = ["py.typed"]
+
+[tool.mypy]
+# --strict over the package, because py.typed publishes its annotations to every consumer's
+# checker. Run with the shapecheck extra installed: without jaxtyping, `_shape`'s stand-ins
+# leave a one-axis annotation such as `Float[np.ndarray, "n"]` reading as a forward reference
+# to an undefined name.
+#
+# warn_return_any is off: numpy's stubs type many array expressions as Any, so it flags
+# numpy rather than this package, and a consumer reads the declared return type regardless.
+#
+# The tests checked are those written with the pairwise model, the priors and the checks;
+# `test_pairwise_estimands` asserts the labels' types with `assert_type`, which only mypy
+# reads. The older tests predate annotations.
+python_version = "3.12"
+strict = true
+warn_return_any = false
+files = [
+    "kernelcore",
+    "tests/pairwise_sim.py",
+    "tests/test_pairwise_fit.py",
+    "tests/test_pairwise_estimands.py",
+    "tests/test_priors.py",
+    "tests/test_checks.py",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

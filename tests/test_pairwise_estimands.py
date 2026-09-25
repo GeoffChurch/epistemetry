@@ -7,15 +7,17 @@ are the prototype's, measured on this code: a failure means the code is wrong, n
 """
 from __future__ import annotations
 
+from typing import assert_type
+
 import numpy as np
 import pytest
 from scipy.special import expit
 
-from kernelcore.pairwise import Comparison, ComparisonData, PairwiseFit, fit
+from kernelcore.pairwise import Comparison, ComparisonData, Estimate, PairwiseFit, fit
 from tests.pairwise_sim import data_of, simulate, true_percentiles
 
 
-def _fit(cs: list[Comparison], n_item: int, n_inst: int) -> PairwiseFit:
+def _fit(cs: list[Comparison], n_item: int, n_inst: int) -> PairwiseFit[str, str]:
     return fit(data_of(cs, n_item, n_inst))
 
 
@@ -110,7 +112,7 @@ def test_an_instrument_that_never_compared_across_affinity_has_no_bonus() -> Non
     f = _fit(cs, 20, 1)
     terms = f.terms(0)
     assert terms.affinity_bonus is None
-    assert terms.order_advantage.lo is not None and terms.order_advantage.lo < 0.2 < terms.order_advantage.hi
+    assert terms.order_advantage.lo < 0.2 < terms.order_advantage.hi
 
 
 def test_an_instrument_that_rated_two_items_still_gets_percentiles() -> None:
@@ -121,7 +123,7 @@ def test_an_instrument_that_rated_two_items_still_gets_percentiles() -> None:
     est = f.percentiles(1)
     assert len(est) == 2
     for e in est.values():
-        assert 0.0 < e.value < 1.0 and e.lo is not None and e.hi is not None and e.lo < e.value < e.hi
+        assert 0.0 < e.value < 1.0 and e.lo < e.value < e.hi
 
 
 def test_spreads_carry_approximate_intervals_where_determined() -> None:
@@ -132,20 +134,25 @@ def test_spreads_carry_approximate_intervals_where_determined() -> None:
     cs, _ = simulate(rng, n, ((0.2, 0.0, 9),), 4800, sw=1.0, sz=0.5, pairs=pairs)
     f = _fit(cs, n, 1)
     s = f.terms(0).spreads
-    assert s.intransitivity.lo is not None and s.intransitivity.lo < s.intransitivity.value < s.intransitivity.hi
+    lo, hi = s.intransitivity.lo, s.intransitivity.hi
+    assert lo is not None and hi is not None and lo < s.intransitivity.value < hi
     assert s.quality_offset.lo is None and s.quality_offset.value <= 0.01
 
 
 def test_labels_are_opaque_and_looked_up_by_label() -> None:
-    """Items and instruments are whatever hashable labels the caller chose."""
+    """Items and instruments are whatever hashable labels the caller chose, and come back typed
+    as the caller's (the `assert_type`s are checked by mypy, which CI runs over this file)."""
     rng = np.random.default_rng(3)
     cs, _ = simulate(rng, 6, ((0.0, 0.0, 9), (0.0, 0.0, 9)), 300)
     items = tuple(("q", k) for k in range(6))
     instruments = (("grader", "a"), ("grader", "b"))
     f = fit(ComparisonData.of(items, instruments, cs))
+    assert_type(f, PairwiseFit[tuple[str, int], tuple[str, str]])
     i = f.index(("grader", "b"))
     assert i == 1 and f.count(i) == sum(1 for c in cs if c.instrument == 1)
-    assert set(f.rated(i)) == set(f.percentiles(i)) <= set(items)
+    pct = f.percentiles(i)
+    assert_type(pct, dict[tuple[str, int], Estimate])
+    assert set(f.rated(i)) == set(pct) <= set(items)
 
 
 def test_a_percentile_needs_two_rated_items_and_names_the_instrument() -> None:
