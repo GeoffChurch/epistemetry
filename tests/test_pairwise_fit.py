@@ -10,8 +10,9 @@ import numpy as np
 import pytest
 import threadpoolctl
 
-from kernelcore.pairwise import (PLUG_IN, ComparisonData, Curvature, Design, _Hyper, _penalized_ml,
-                                 _start_theta, _unpack, fit, fit_map)
+from kernelcore.pairwise import (PLUG_IN, SPREAD_START, ComparisonData, Curvature, Design, PairwiseFit,
+                                 _Hyper, _penalized_ml, _start_theta, _unpack, fit, fit_map,
+                                 refit_parameters)
 from tests.pairwise_sim import data_of, simulate
 
 
@@ -147,17 +148,32 @@ def test_a_fit_runs_on_one_blas_thread(monkeypatch: pytest.MonkeyPatch) -> None:
     assert seen and set(seen) == {1}
 
 
-def test_a_warm_start_reaches_the_cold_optimum_in_fewer_evaluations() -> None:
-    """The prototype, on consumer's store: 14 outer evaluations against 119, the same optimum."""
-    rng = np.random.default_rng(4)
-    cs, _ = simulate(rng, 20, ((0.3, 0.5, 0), (0.0, 0.0, 1)), 700, sw=0.3, su=0.3)
-    first = fit(data_of(cs[:650], 20, 2), PLUG_IN)
+def _neg_evidence(f: PairwiseFit[str, str]) -> float:
+    """Minus the penalized evidence at `f`'s spreads and parameters."""
+    d = f.design
+    counts = np.array([np.bincount(owner, minlength=d.n_inst) for (_, _, owner) in d.blocks()])
+    return _penalized_ml(d, _Hyper(counts, counts > 0), f.theta, f.quality_spread, f.spreads)[0]
+
+
+def test_a_warm_start_reaches_the_cold_optimum() -> None:
+    """The case that refuted restarting a start's floored spreads only where their instrument's
+    data grew. Instrument 1's first fit sees 8 comparisons, and every spread goes to the floor:
+    with one instrument's data, u cannot be told from q. Instrument 1 then gains ~290
+    comparisons with a real u (su=1) while instrument 0's data do not change, and the cold fit
+    lifts BOTH u spreads, 0.70 and 1.10. A start from the floor stayed at 0.001 for instrument 0
+    (the floor is a local optimum of the penalized evidence), 4.6e-4 of the evidence short; the
+    spreads now start cold, so warm and cold agree to the optimizer's tolerance."""
+    rng = np.random.default_rng(1)
+    cs, _ = simulate(rng, 20, ((0.3, 0.0, 0), (0.0, 0.0, 1)), 600, su=1.0)
+    early = [c for c in cs if c.instrument == 0] + [c for c in cs if c.instrument == 1][:8]
+    first = fit(data_of(early, 20, 2), PLUG_IN)
+    assert np.allclose(first.spreads, first.spreads.min())       # all at the floor
     later = data_of(cs, 20, 2)
     cold, warm = fit(later, PLUG_IN), fit(later, PLUG_IN, start=first)
-    assert warm.evaluations < cold.evaluations
-    assert abs(np.log(warm.quality_spread) - np.log(cold.quality_spread)) < 1e-3
-    pc, pw = cold.percentiles(0), warm.percentiles(0)
-    assert max(abs(pc[t].value - pw[t].value) for t in pc) < 1e-4
+    assert cold.spreads[0].min() > 0.5                           # both u spreads left the floor
+    assert np.max(np.abs(np.log(warm.spreads) - np.log(cold.spreads))) < 1e-6
+    assert abs(np.log(warm.quality_spread) - np.log(cold.quality_spread)) < 1e-6
+    assert abs(_neg_evidence(warm) - _neg_evidence(cold)) < 1e-9 * abs(_neg_evidence(cold))
 
 
 def test_a_warm_start_maps_parameters_by_label_and_flips_a_reoriented_pair() -> None:
@@ -178,3 +194,28 @@ def test_a_warm_start_maps_parameters_by_label_and_flips_a_reoriented_pair() -> 
         assert th[d.o_z + k] == first.theta[first.design.o_z + old]
     for t in range(n):
         assert th[t] == first.theta[n - 1 - t]
+
+
+def test_refit_parameters_holds_the_spreads_and_is_exact_given_them() -> None:
+    """On its own data it reproduces the fit; on more data it is the MAP at the held spreads,
+    and an instrument the held fit never saw starts at SPREAD_START."""
+    rng = np.random.default_rng(4)
+    cs, _ = simulate(rng, 20, ((0.3, 0.5, 0), (0.0, 0.0, 1), (0.1, 0.0, 1)), 700, sw=0.3, su=0.3)
+    f = fit(data_of([c for c in cs[:500] if c.instrument != 2], 20, 2), PLUG_IN)
+    same = refit_parameters(f.data, f)
+    assert np.max(np.abs(same.theta - f.theta)) < 1e-8
+    assert np.array_equal(same.spreads, f.spreads) and same.quality_spread == f.quality_spread
+    assert same.evaluations == 0 and len(same.points) == 1 and same.points[0].weight == 1.0
+
+    later = data_of(cs, 20, 3)
+    more = refit_parameters(later, f)
+    assert np.array_equal(more.spreads[:, :2], f.spreads)
+    assert np.all(more.spreads[:, 2] == SPREAD_START)
+    d = Design.of(later)
+    exact = fit_map(d, d.precision(f.quality_spread, more.spreads), np.zeros(d.n))
+    assert np.max(np.abs(more.theta - exact)) < 1e-8
+    # An instrument `held` lists but that compared nothing has floor spreads there, which are
+    # no estimate: it starts at SPREAD_START too.
+    listed = fit(data_of([c for c in cs[:500] if c.instrument != 2], 20, 3), PLUG_IN)
+    assert listed.count(2) == 0
+    assert np.all(refit_parameters(later, listed).spreads[:, 2] == SPREAD_START)

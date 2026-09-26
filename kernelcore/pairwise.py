@@ -352,24 +352,6 @@ class Curvature:
         return quad + own
 
 
-def _start_spreads(d: Design, h: _Hyper, data: ComparisonData[Item, Instrument],
-                   start: PairwiseFit[Item, Instrument] | None) -> Float[np.ndarray, "x"]:
-    """The outer optimization's start: the log quality spread, then each free log spread. From
-    `start`, an instrument's spreads are its own there, looked up by label; an instrument
-    `start` never saw begins at SPREAD_START, as a cold fit does."""
-    if start is None:
-        return np.concatenate([[math.log(QUALITY_SPREAD_START)],
-                               np.full(int(h.free.sum()), math.log(SPREAD_START))])
-    spreads = np.full((4, d.n_inst), SPREAD_START)
-    old = {s: j for j, s in enumerate(start.data.instruments)}
-    for s, label in enumerate(data.instruments):
-        j = old.get(label)
-        if j is not None:
-            spreads[:, s] = start.spreads[:, j]
-    x = np.concatenate([[start.quality_spread], spreads[h.free]])
-    return np.log(np.clip(x, SPREAD_FLOOR, SPREAD_CAP))
-
-
 def _start_theta(d: Design, data: ComparisonData[Item, Instrument],
                  start: PairwiseFit[Item, Instrument] | None) -> Float[np.ndarray, "n"]:
     """The parameters' start: `start`'s value for every parameter both fits have, looked up by
@@ -742,10 +724,15 @@ def fit(data: ComparisonData[Item, Instrument], grid: Sequence[float] = INTEGRAT
     and at each point of `grid` over the quality spread (`INTEGRATED` or `PLUG_IN`).
     Deterministic: a function of `data`, whose comparisons `ComparisonData.of` sorts.
 
-    `start`, a previous fit of overlapping data, is where the optimization begins: on consumer's
-    store, a warm refit after a 20-call batch took 14 outer evaluations against 119. Its result
-    can differ from a cold fit's in the last digits, so a consumer that stores results by
-    content fits cold."""
+    `start`, a previous fit of overlapping data, seeds the parameters and nothing else: the
+    spreads' outer optimization starts cold, at QUALITY_SPREAD_START and SPREAD_START, whatever
+    `start` holds. A spread at SPREAD_FLOOR is a local optimum of the penalized evidence -- near
+    zero the likelihood gains in proportion to the spread squared while the PC prior costs
+    PC_RATE times the spread -- so a start from a previous fit's floored spreads stays there: on
+    consumer's store a warm chain kept a u spread at 0.001 that a cold fit put at 2.06, 15 nats
+    of evidence worse. A warm start's result therefore equals a cold fit's to the optimizer's
+    tolerance, and a consumer that stores results by content still fits cold, since the last
+    digits can differ. Between cold fits, `refit_parameters` holds the spreads."""
     d = Design.of(data)
     counts = np.array([np.bincount(owner, minlength=d.n_inst) for (_, _, owner) in d.blocks()])
     h = _Hyper(counts, counts > 0)
@@ -759,7 +746,8 @@ def fit(data: ComparisonData[Item, Instrument], grid: Sequence[float] = INTEGRAT
         evaluations += 1
         return _penalized_ml(d, h, theta, quality_spread, spreads)
 
-    x0 = _start_spreads(d, h, data, start)
+    x0 = np.concatenate([[math.log(QUALITY_SPREAD_START)],
+                         np.full(int(h.free.sum()), math.log(SPREAD_START))])
     bounds = [(math.log(SPREAD_FLOOR), math.log(SPREAD_CAP))] * len(x0)
     out = minimize(neg, x0, jac=True, method="L-BFGS-B", bounds=bounds,
                    options={"maxiter": 500, "ftol": 1e-12, "gtol": 1e-6})
@@ -769,3 +757,26 @@ def fit(data: ComparisonData[Item, Instrument], grid: Sequence[float] = INTEGRAT
     curv = Curvature.of(d, d.hessian(th, prec))
     return PairwiseFit(data, d, th, quality_spread, spreads, curv, evaluations,
                        _grid(d, h.free, th, quality_spread, spreads, curv, grid))
+
+
+@one_blas_thread
+def refit_parameters(data: ComparisonData[Item, Instrument],
+                     held: PairwiseFit[Item, Instrument]) -> PairwiseFit[Item, Instrument]:
+    """The MAP estimate and its curvature on `data` at `held`'s quality spread and spreads, for
+    choosing comparisons between cold fits: exact given those spreads, which it does not
+    re-estimate. Each instrument's spreads are its own in `held`, looked up by label; an
+    instrument `held` never saw compare anything begins at SPREAD_START, as a cold fit does. The
+    parameters start from `held`'s (`_start_theta`). One grid point, at `held`'s quality spread;
+    no outer evaluations."""
+    d = Design.of(data)
+    spreads = np.full((4, d.n_inst), SPREAD_START)
+    old = {s: j for j, s in enumerate(held.data.instruments)}
+    for s, label in enumerate(data.instruments):
+        j = old.get(label)          # an open set: a new instrument has no spreads in `held`
+        if j is not None and held.count(j) > 0:
+            spreads[:, s] = held.spreads[:, j]
+    prec = d.precision(held.quality_spread, spreads)
+    th = fit_map(d, prec, _start_theta(d, data, held))
+    curv = Curvature.of(d, d.hessian(th, prec))
+    return PairwiseFit(data, d, th, held.quality_spread, spreads, curv, 0,
+                       (GridPoint(1.0, held.quality_spread, th, curv),))

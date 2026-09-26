@@ -202,8 +202,12 @@ parameters enter at their prior. The targets:
   pairs across the cut.
 
 `level(fit, target)` is what a stopping rule compares, and `predict(fit, candidates)` gives
-each candidate's win probability. Pair it with `fit(data, start=previous)` to refit warm
-after each batch.
+each candidate's win probability. Refit cold with `fit(data)` when the spreads may have moved
+(an instrument's data grew), and in between refit only the parameters with
+`refit_parameters(data, held)`, which holds `held`'s spreads and is exact given them. A warm
+`fit(data, start=previous)` seeds the parameters alone: the spreads always start cold, because
+a spread at the floor is a local optimum of the penalized evidence that a warm start never
+leaves.
 
 ## Design docs
 

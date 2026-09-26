@@ -86,6 +86,7 @@ from kernelcore.pairwise import (
     Spreads,
     fit,
     fit_map,
+    refit_parameters,
 )
 from kernelcore.priors import PC_RATE, beta_shrink, pc_rate, shrink, shrink_chain
 from kernelcore.redundancy import (
@@ -181,6 +182,7 @@ __all__ = [
     "Curvature",
     "fit_map",
     "fit",
+    "refit_parameters",
     "PairwiseFit",
     "Estimate",
     "GridPoint",
