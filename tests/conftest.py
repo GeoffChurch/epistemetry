@@ -14,6 +14,7 @@ from __future__ import annotations
 SHAPE_CHECKED = (
     "kernelcore.redundancy",
     "kernelcore.pairwise",
+    "kernelcore.selection",
     "kernelcore.priors",
     "kernelcore.checks",
 )

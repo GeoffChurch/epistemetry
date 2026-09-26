@@ -31,7 +31,7 @@ from __future__ import annotations
 
 from collections.abc import Hashable, Sequence
 from dataclasses import dataclass
-from typing import Generic, NamedTuple, Protocol, TypeVar
+from typing import Generic, NamedTuple, Protocol, TypeVar, runtime_checkable
 
 import numpy as np
 import scipy.sparse as sp
@@ -47,7 +47,8 @@ Instrument = TypeVar("Instrument", bound=Hashable)
 _TINY = 1e-300
 
 
-class Candidate(NamedTuple, Generic[Item, Instrument]):
+@dataclass(frozen=True)
+class Candidate(Generic[Item, Instrument]):
     """A comparison that could be made: `first` shown first, by `instrument`."""
 
     instrument: Instrument
@@ -163,6 +164,7 @@ class Functionals(NamedTuple):
     means: np.ndarray
 
 
+@runtime_checkable
 class Target(Protocol[Item, Instrument]):
     """What `choose` lowers. `score` maps the functionals' means and variances -- (p,) or
     (p, candidates) -- to one number per column; `level` is the same state in the units a
