@@ -25,9 +25,15 @@ re-exported here: ``load_originals`` (FLORES-corpus IO) and ``telephone_trajecto
 ``kernelcore/coherence.py``'s own module docstring documents as left behind in ``consumer``
 (panel/orchestration territory, Task 1.11/1.12), not numpy-only core numerics.
 
-``pairwise``, ``priors`` and ``checks`` came later (``docs/superpowers/specs/2026-09-25-pairwise-
-priors-checks-design.md``), shared by a consumer and a consumer. Their constants
-(``PC_RATE``, ``Z95``, ``TERMS``, ...) are public symbols too and are re-exported with them.
+``priors`` and ``checks`` came later (``docs/superpowers/specs/2026-09-25-pairwise-priors-checks-
+design.md``), shared by a consumer and a consumer, and are re-exported with their
+constants (``PC_RATE``, ``LOG_SCORE_CLIP``).
+
+``pairwise`` and ``selection`` ARE NOT RE-EXPORTED: they are the modules that need scipy, and a
+consumer imports them by name (``from kernelcore.pairwise import fit``). Re-exporting
+``pairwise`` made every ``import kernelcore.priors`` load scipy's sparse, optimize and stats
+packages, 1.01 s where numpy alone takes 0.10, and a consumer imports ``priors`` and
+``checks`` on every command.
 """
 from __future__ import annotations
 
@@ -63,30 +69,6 @@ from kernelcore.moments import (
     weighted_quantile,
 )
 from kernelcore.opinion import MomentAcc, Opinion, merge, merge_moment
-from kernelcore.pairwise import (
-    BIAS_SD,
-    INTEGRATED,
-    PLUG_IN,
-    QUALITY_SPREAD_MODE,
-    QUALITY_SPREAD_START,
-    SPREAD_CAP,
-    SPREAD_FLOOR,
-    SPREAD_START,
-    TERMS,
-    Z95,
-    Comparison,
-    ComparisonData,
-    Curvature,
-    Design,
-    Estimate,
-    GridPoint,
-    InstrumentTerms,
-    PairwiseFit,
-    Spread,
-    Spreads,
-    fit,
-    fit_map,
-)
 from kernelcore.priors import PC_RATE, beta_shrink, pc_rate, shrink, shrink_chain
 from kernelcore.redundancy import (
     clip_bias,
@@ -174,29 +156,6 @@ __all__ = [
     "Consensus",
     "Confidence",
     "moment_prior",
-    # kernelcore.pairwise
-    "Comparison",
-    "ComparisonData",
-    "Design",
-    "Curvature",
-    "fit_map",
-    "fit",
-    "PairwiseFit",
-    "Estimate",
-    "GridPoint",
-    "Spread",
-    "Spreads",
-    "InstrumentTerms",
-    "TERMS",
-    "BIAS_SD",
-    "SPREAD_FLOOR",
-    "SPREAD_CAP",
-    "SPREAD_START",
-    "QUALITY_SPREAD_START",
-    "QUALITY_SPREAD_MODE",
-    "INTEGRATED",
-    "PLUG_IN",
-    "Z95",
     # kernelcore.priors
     "pc_rate",
     "PC_RATE",
