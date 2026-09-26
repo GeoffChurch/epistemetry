@@ -51,6 +51,7 @@ files = [
     "tests/test_pairwise_estimands.py",
     "tests/test_priors.py",
     "tests/test_checks.py",
+    "tests/test_selection.py",
 ]
 
 [[tool.mypy.overrides]]

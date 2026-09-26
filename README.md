@@ -64,6 +64,7 @@ by `a consumer` and `a consumer`
 | `opinion` | the panel's evidence as a **mergeable object**, not a scalar | `Opinion`, `MomentAcc`, `merge` |
 | `aggregate` / `verdict` | reduce a panel to (score, confidence, conflict) | `Consensus`, `WeightedMean`, `Confidence`, `verdict` |
 | `pairwise` | which item wins, per instrument, net of order and affinity biases? | `fit`, `PairwiseFit`, `ComparisonData`, `Comparison` |
+| `selection` | which comparison would most reduce a target's uncertainty? | `choose`, `score_after`, `level`, `predict` |
 | `priors` | how far should a sparse estimate shrink toward its parent? | `pc_rate`, `shrink`, `shrink_chain`, `beta_shrink` |
 | `checks` | is the model telling the truth? | `calibration`, `log_score`, `stable_across_starts` |
 
@@ -190,6 +191,19 @@ it, and a torch backend for the batched reductions is a live option.
 CI runs `mypy --strict` over it first. `pairwise` is generic in the caller's labels:
 `fit(ComparisonData.of(tocs, judges, comparisons))` is a `PairwiseFit[TocId, JudgeKey]` when
 those are the labels' types, and `percentiles` comes back keyed by `TocId`.
+
+**Choosing comparisons** (`kernelcore.selection`). Given a fit, `choose(fit, target,
+candidates, k)` returns the k candidate comparisons that most reduce a target's posterior
+uncertainty. It is greedy, and it uses the closed-form rank-one update, so no refit is
+needed. Candidates may name items, pairs or instruments the fit has not seen: their
+parameters enter at their prior. The targets:
+- `PercentileVariance(instrument, items)`, whose level is the mean 95% half-width;
+- `TopKMisorder(instrument, items, k)`, whose level is the expected number of misordered
+  pairs across the cut.
+
+`level(fit, target)` is what a stopping rule compares, and `predict(fit, candidates)` gives
+each candidate's win probability. Pair it with `fit(data, start=previous)` to refit warm
+after each batch.
 
 ## Design docs
 
