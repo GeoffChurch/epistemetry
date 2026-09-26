@@ -7,8 +7,10 @@ are the prototype's, measured on this code: a failure means the code is wrong, n
 from __future__ import annotations
 
 import numpy as np
+import pytest
+import threadpoolctl
 
-from kernelcore.pairwise import Curvature, Design, _Hyper, _penalized_ml, _unpack, fit, fit_map
+from kernelcore.pairwise import PLUG_IN, Curvature, Design, _Hyper, _penalized_ml, _unpack, fit, fit_map
 from tests.pairwise_sim import data_of, simulate
 
 
@@ -38,7 +40,7 @@ def test_the_schur_elimination_is_exact() -> None:
     r = rng.normal(size=d.n)
     dense = H.toarray()
     assert np.max(np.abs(np.linalg.solve(dense, r) - c.solve(r))) < 1e-8
-    assert np.max(np.abs(np.diag(np.linalg.inv(dense)) - c.inverse_diagonal())) < 1e-8
+    assert np.max(np.abs(np.diag(np.linalg.inv(dense)) - c.inverse_diagonal)) < 1e-8
     assert abs(np.linalg.slogdet(dense)[1] - c.logdet) < 1e-8
 
 
@@ -105,3 +107,40 @@ def test_a_fit_is_a_function_of_its_comparisons() -> None:
     b = fit(data_of(list(reversed(cs)), 25, 2))
     assert np.array_equal(a.theta, b.theta) and np.array_equal(a.spreads, b.spreads)
     assert a.quality_spread == b.quality_spread
+
+
+def test_leverages_equal_the_dense_quadratic_forms() -> None:
+    """x H^-1 x^T for every row of the design, from the Schur blocks, against a dense inverse."""
+    rng = np.random.default_rng(0)
+    cs, _ = simulate(rng, 10, ((0.3, 0.5, 0), (-0.2, 0.0, 1)), 300, sw=0.5)
+    d = Design.of(data_of(cs, 10, 2))
+    th = rng.normal(0, 0.4, d.n)
+    H = d.hessian(th, d.precision(1.0, np.full((4, 2), 0.5)))
+    c = Curvature.of(d, H)
+    dense = np.linalg.inv(H.toarray())
+    J = d.J.toarray()
+    want = np.einsum("ij,jk,ik->i", J, dense, J)
+    assert np.max(np.abs(c.leverages(d.J) - want)) < 1e-10
+    Hd, nr = H.toarray(), d.o_w
+    schur = Hd[:nr, :nr] - Hd[:nr, nr:] @ np.linalg.inv(Hd[nr:, nr:]) @ Hd[nr:, :nr]
+    assert np.max(np.abs(c.s_inverse - np.linalg.inv(schur))) < 1e-8
+
+
+def test_a_fit_runs_on_one_blas_thread(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Whatever the caller's thread count: the thread count changes a result's last digits
+    (97 against 108 outer evaluations on consumer's store of 2026-09-25). FAULT INJECTION:
+    drop the decorator from `fit` and this sees the caller's 8."""
+    seen: list[int] = []
+    real = Design.objective
+
+    def watched(self: Design, th: np.ndarray, prec: np.ndarray) -> tuple[float, np.ndarray]:
+        seen.extend(i["num_threads"] for i in threadpoolctl.threadpool_info()
+                    if i["user_api"] == "blas")
+        return real(self, th, prec)
+
+    monkeypatch.setattr(Design, "objective", watched)
+    rng = np.random.default_rng(3)
+    cs, _ = simulate(rng, 8, ((0.3, 0.0, 9),), 80)
+    with threadpoolctl.threadpool_limits(limits=8):
+        fit(data_of(cs, 8, 1), PLUG_IN)
+    assert seen and set(seen) == {1}

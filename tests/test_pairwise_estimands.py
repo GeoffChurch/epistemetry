@@ -11,13 +11,14 @@ from typing import assert_type
 
 import numpy as np
 import pytest
-from scipy.special import expit
+from scipy.special import expit, logit
 
 from kernelcore.pairwise import (
     INTEGRATED,
     PLUG_IN,
     SPREAD_CAP,
     SPREAD_FLOOR,
+    Z95,
     Comparison,
     ComparisonData,
     Estimate,
@@ -262,3 +263,28 @@ def test_a_percentile_needs_two_rated_items_and_names_the_instrument() -> None:
     f = fit(data_of(cs, 2, 2))
     with pytest.raises(ValueError, match="instrument1"):
         f.percentiles(1)
+
+
+def test_percentile_intervals_are_the_delta_method_through_the_curvature() -> None:
+    """The vectorized gradients against a numerical one: at a single grid point the interval is
+    expit(logit(value) +- Z95 * sd), and sd is sqrt(g H^-1 g^T) / (v (1 - v)), with g the
+    percentile's gradient in theta."""
+    rng = np.random.default_rng(5)
+    cs, _ = simulate(rng, 7, ((0.4, 0.8, 0), (0.0, 0.0, 1)), 120, sw=0.4, su=0.3, sv=0.3)
+    f = fit(data_of(cs, 7, 2), PLUG_IN)
+    g0 = f.points[0]
+
+    def at(th: np.ndarray) -> dict[str, float]:
+        one = PairwiseFit(f.data, f.design, th, f.quality_spread, f.spreads, f.curvature, 0,
+                          (GridPoint(1.0, g0.quality_spread, th, g0.curvature),))
+        return {t: e.value for t, e in one.percentiles(0).items()}
+
+    dense = np.linalg.inv(f.design.hessian(g0.theta, f.design.precision(
+        g0.quality_spread, f.spreads)).toarray())
+    est = f.percentiles(0)
+    eps = 1e-6
+    for t, e in est.items():
+        g = np.array([(at(g0.theta + eps * u)[t] - at(g0.theta - eps * u)[t]) / (2 * eps)
+                      for u in np.eye(f.design.n)])
+        sd = float(np.sqrt(g @ dense @ g)) / (e.value * (1 - e.value))
+        assert abs((logit(e.hi) - logit(e.value)) / Z95 - sd) < 1e-6

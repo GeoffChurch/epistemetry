@@ -69,18 +69,21 @@ floor and adds no uncertainty.
 **Computation.** Each pair's two effects (w, z) touch only that pair's comparisons, so the
 Hessian's pair block is 2x2 block-diagonal and is eliminated exactly (`Curvature`); what
 remains is a dense system over the qualities, the instrument terms and u, v. On consumer's store
-of 2026-09-25 (4,096 judgments, 22 instruments, 136 items, 758 reduced parameters) the prototype
-measured a fit at about 70 s, most of it in the per-comparison leverages the exact gradient
-needs; the same fit took 550 s that day under a load average of 100 on 48 cores. The reduced
-system grows with items x instruments; a store an order of magnitude larger will want the
-leverages sampled (Hutchinson) rather than exact.
+of 2026-09-25 (4,096 judgments, 22 instruments, 136 items, 758 reduced parameters), at a load of
+~15, a fit took 78 s, and 83% of that was the per-comparison leverages the exact outer gradient
+needs. They now come from the reduced inverse, once per curvature (`Curvature.leverages`), and a
+fit takes 14.5 s. It runs on one BLAS thread (`one_blas_thread`). The reduced system grows with
+items x instruments, so a store an order of magnitude larger will want the leverages sampled
+(Hutchinson) rather than exact.
 """
 from __future__ import annotations
 
+import functools
 import math
-from collections.abc import Hashable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Generic, NamedTuple, TypeVar
+from functools import cached_property
+from typing import Any, Generic, NamedTuple, ParamSpec, TypeVar
 
 import numpy as np
 import scipy.sparse as sp
@@ -88,6 +91,7 @@ from scipy.linalg import cho_factor, cho_solve
 from scipy.optimize import brentq, minimize
 from scipy.special import expit, ndtr
 from scipy.stats import chi2
+from threadpoolctl import threadpool_limits
 
 from kernelcore._shape import Float, Int
 from kernelcore.priors import PC_RATE
@@ -114,6 +118,23 @@ _WIDTH_STEP = 0.05
 #: Each tail of a 95% interval.
 _TAIL = 0.025
 Z95 = 1.959963984540054
+
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+
+def one_blas_thread(f: Callable[_P, _R]) -> Callable[_P, _R]:
+    """Run `f` with BLAS limited to one thread. The fit's matrices are hundreds of rows, so
+    more threads buy nothing on a quiet machine (78 s against 83 s on consumer's store of
+    2026-09-25) and cost 3x on a loaded one; and the thread count changed a result's last
+    digits (97 against 108 outer evaluations), which a consumer that addresses results by
+    their content cannot allow."""
+    @functools.wraps(f)
+    def on_one_thread(*args: _P.args, **kwargs: _P.kwargs) -> _R:
+        with threadpool_limits(limits=1):
+            return f(*args, **kwargs)
+    return on_one_thread
+
 
 #: An item's label and an instrument's: whatever hashable the caller chose, handed back as given.
 #: Old-style TypeVars, not PEP 695's `class C[T]`: under `from __future__ import annotations`,
@@ -168,6 +189,8 @@ class Design:
     pair_inst: Int[np.ndarray, "paired"]
     J: sp.csr_matrix
     y: Float[np.ndarray, "comparisons"]
+    instrument: Int[np.ndarray, "comparisons"]     #: each comparison's instrument
+    affinity: Float[np.ndarray, "comparisons"]     #: each comparison's first_affine - second_affine
 
     @property
     def o_a(self) -> int:
@@ -235,7 +258,9 @@ class Design:
         return cls(n_item, n_inst, ts, pairs,
                    np.array([k[1] for k in ts], dtype=np.int64),
                    np.array([k[2] for k in pairs], dtype=np.int64),
-                   J, np.array([c.first_won for c in cs], dtype=np.float64))
+                   J, np.array([c.first_won for c in cs], dtype=np.float64),
+                   np.array([c.instrument for c in cs], dtype=np.int64),
+                   np.array([c.first_affine - c.second_affine for c in cs], dtype=np.float64))
 
     def precision(self, quality_spread: float,
                   spreads: Float[np.ndarray, "4 S"]) -> Float[np.ndarray, "n"]:
@@ -262,7 +287,8 @@ class Design:
 
 @dataclass(frozen=True)
 class Curvature:
-    """The Hessian with its 2x2-per-pair block eliminated by Schur complement."""
+    """The Hessian with its 2x2-per-pair block eliminated by Schur complement. `s_inverse` is
+    computed once, and the leverages and the inverse diagonal read it."""
 
     n: int
     n_reduced: int
@@ -296,11 +322,34 @@ class Curvature:
         x_pair = self.d_inv @ (r_pair - self.b.T @ x_red)
         return np.asarray(np.vstack([x_red, x_pair]).reshape(rhs.shape))
 
+    @cached_property
+    def s_inverse(self) -> Float[np.ndarray, "r r"]:
+        """The reduced system's inverse, S^-1."""
+        return cho_solve(self.cho, np.eye(self.n_reduced))
+
+    @cached_property
+    def _pair_coupling(self) -> sp.csr_matrix:
+        """D^-1 B^T: how each pair effect's posterior leans on the reduced parameters."""
+        return (self.d_inv @ self.b.T).tocsr()
+
+    @cached_property
     def inverse_diagonal(self) -> Float[np.ndarray, "n"]:
-        s_inv = cho_solve(self.cho, np.eye(self.n_reduced))
-        m = (self.d_inv @ self.b.T).tocsr()
-        pair = self.d_inv.diagonal() + np.asarray(m.multiply(m @ s_inv).sum(axis=1)).ravel()
-        return np.concatenate([np.diag(s_inv), pair])
+        m = self._pair_coupling
+        pair = self.d_inv.diagonal() + np.asarray(m.multiply(m @ self.s_inverse).sum(axis=1)).ravel()
+        return np.concatenate([np.diag(self.s_inverse), pair])
+
+    def leverages(self, rows: sp.csr_matrix) -> Float[np.ndarray, "m"]:
+        """x H^-1 x^T for each row x, exactly, from the Schur blocks. With x = (r, p), split at
+        the pair block, it is m S^-1 m^T + p D^-1 p^T, where m = r - p D^-1 B^T. A row of the
+        design has nine entries, so this is a sparse product against S^-1 rather than a solve
+        per row: 13x on consumer's store, where the leverages were 83% of a fit."""
+        rows = sp.csr_matrix(rows)
+        nr = self.n_reduced
+        red, pair = rows[:, :nr], rows[:, nr:]
+        m = (red - pair @ self._pair_coupling).tocsr()
+        quad = np.asarray(m.multiply(m @ self.s_inverse).sum(axis=1)).ravel()
+        own = np.asarray(pair.multiply(pair @ self.d_inv).sum(axis=1)).ravel()
+        return quad + own
 
 
 def fit_map(d: Design, prec: Float[np.ndarray, "n"],
@@ -321,16 +370,6 @@ def fit_map(d: Design, prec: Float[np.ndarray, "n"],
         if float(np.max(np.abs(g))) < 1e-8:
             break
     return th
-
-
-def _leverages(d: Design, curv: Curvature, chunk: int = 2048) -> np.ndarray:
-    """h_k = J_k H^{-1} J_k^T, a chunk of comparisons at a time."""
-    h = np.empty(d.J.shape[0])
-    for s in range(0, d.J.shape[0], chunk):
-        rows = d.J[s:s + chunk]
-        x = curv.solve(rows.T.toarray())
-        h[s:s + chunk] = np.asarray(rows.multiply(x.T).sum(axis=1)).ravel()
-    return h
 
 
 class _Hyper(NamedTuple):
@@ -363,9 +402,9 @@ def _penalized_ml(d: Design, h: _Hyper, th: np.ndarray, quality_spread: float,
     prec = d.precision(quality_spread, spreads)
     curv = Curvature.of(d, d.hessian(th, prec))
     value = _evidence(d, h.free, th, quality_spread, spreads, prec, curv)
-    diag = curv.inverse_diagonal()
+    diag = curv.inverse_diagonal
     p = expit(d.J @ th)
-    third = p * (1 - p) * (1 - 2 * p) * _leverages(d, curv)
+    third = p * (1 - p) * (1 - 2 * p) * curv.leverages(d.J)
     groups = [np.arange(d.n_item)]
     for g, (a, b, owner) in enumerate(d.blocks()):
         for s in range(d.n_inst):
@@ -520,7 +559,7 @@ class PairwiseFit(Generic[Item, Instrument]):
 
     def count(self, i: int) -> int:
         """How many comparisons instrument i made."""
-        return sum(1 for c in self.data.comparisons if c.instrument == i)
+        return int(np.count_nonzero(self.design.instrument == i))
 
     def rated(self, i: int) -> tuple[Item, ...]:
         """Every item instrument i rated: its reference set."""
@@ -541,6 +580,7 @@ class PairwiseFit(Generic[Item, Instrument]):
         return _PairTerms(delta, delta + alpha + th[vt] + o * w + z,
                           -delta + alpha + th[vr] - o * w + z, o, k)
 
+    @one_blas_thread
     def win_probability(self, i: int, a: Item, b: Item) -> float:
         """P(a beats b) under instrument i: both presentation orders averaged, the affinity
         bonus removed."""
@@ -551,11 +591,12 @@ class PairwiseFit(Generic[Item, Instrument]):
             total += g.weight * 0.5 * (float(expit(pt.first)) + 1.0 - float(expit(pt.second)))
         return total
 
+    @one_blas_thread
     def percentiles(self, i: int) -> dict[Item, Estimate]:
         """Each rated item's mean win probability over the others instrument i rated, with a
         95% interval. At each grid point the delta method through the curvature gives a normal on
         the logit scale; the value is the points' weighted mean, and the interval the mixture's."""
-        rated = [t for (t, s) in sorted(self.design.ts) if s == i]
+        rated = np.array([t for (t, s) in sorted(self.design.ts) if s == i], dtype=np.int64)
         if len(rated) < 2:
             raise ValueError(f"instrument {self.data.instruments[i]!r} rated {len(rated)} item; a "
                              "percentile is a share of the others")
@@ -566,44 +607,42 @@ class PairwiseFit(Generic[Item, Instrument]):
             values = np.array([n.values[row] for n in at])
             lo, hi = _mixture_interval(weights, np.log(values / (1.0 - values)),
                                        np.array([n.logit_sds[row] for n in at]))
-            out[self.data.items[t]] = Estimate(float(weights @ values), float(expit(lo)),
-                                               float(expit(hi)))
+            out[self.data.items[int(t)]] = Estimate(float(weights @ values), float(expit(lo)),
+                                                     float(expit(hi)))
         return out
 
-    def _percentile_normals(self, g: GridPoint, i: int,
-                            rated: list[int]) -> _Normals:
+    def _percentile_normals(self, g: GridPoint, i: int, rated: Int[np.ndarray, "r"]) -> _Normals:
         """At one grid point: each rated item's percentile, and its standard deviation on the
-        logit scale by the delta method."""
-        d = self.design
-        grads = np.zeros((len(rated), d.n))
-        values = np.empty(len(rated))
-        for row, t in enumerate(rated):
-            acc = 0.0
-            grad = grads[row]
-            ut, vt = d.o_u + d.ts[(t, i)], d.o_v + d.ts[(t, i)]
-            for r in rated:
-                if r == t:
-                    continue
-                ur, vr = d.o_u + d.ts[(r, i)], d.o_v + d.ts[(r, i)]
-                pt = self._pair_terms(g.theta, i, t, r)
-                o, k = pt.orientation, pt.pair
-                p1, p2 = float(expit(pt.first)), float(expit(pt.second))
-                acc += 0.5 * (p1 + 1.0 - p2)
-                c1, c2 = 0.5 * p1 * (1 - p1), -0.5 * p2 * (1 - p2)
-                dd = c1 - c2
-                grad[t] += dd
-                grad[r] -= dd
-                grad[ut] += dd
-                grad[ur] -= dd
-                grad[d.o_a + i] += c1 + c2
-                grad[vt] += c1
-                grad[vr] += c2
-                if k is not None:
-                    grad[d.o_w + k] += o * dd
-                    grad[d.o_z + k] += c1 + c2
-            values[row] = acc / (len(rated) - 1)
-            grads[row] /= len(rated) - 1
-        var = np.sum(grads.T * g.curvature.solve(grads.T.copy()), axis=0)
+        logit scale by the delta method. Every ordered pair of rated items at once: a
+        percentile's gradient is a sparse row, and its variance is that row's leverage."""
+        d, th = self.design, g.theta
+        n_r = len(rated)
+        uv = np.array([d.ts[(int(t), i)] for t in rated], dtype=np.int64)
+        row, col = np.nonzero(~np.eye(n_r, dtype=bool))
+        t, r = rated[row], rated[col]
+        lo, hi = np.minimum(t, r), np.maximum(t, r)
+        o = np.where(t == lo, 1.0, -1.0)
+        k = np.array([d.pairs.get((int(a), int(b), i), -1) for a, b in zip(lo, hi, strict=True)],
+                     dtype=np.int64)
+        has = k >= 0
+        ks = np.where(has, k, 0)
+        w = np.where(has, th[d.o_w + ks], 0.0)
+        z = np.where(has, th[d.o_z + ks], 0.0)
+        ut, ur = d.o_u + uv[row], d.o_u + uv[col]
+        vt, vr = d.o_v + uv[row], d.o_v + uv[col]
+        delta = th[t] + th[ut] - th[r] - th[ur]
+        alpha = th[d.o_a + i]
+        p1 = expit(delta + alpha + th[vt] + o * w + z)
+        p2 = expit(-delta + alpha + th[vr] - o * w + z)
+        values = np.bincount(row, weights=0.5 * (p1 + 1.0 - p2), minlength=n_r) / (n_r - 1)
+        c1, c2 = 0.5 * p1 * (1 - p1), -0.5 * p2 * (1 - p2)
+        dd = c1 - c2
+        cols = [t, r, ut, ur, np.full_like(t, d.o_a + i), vt, vr, (d.o_w + ks)[has], (d.o_z + ks)[has]]
+        vals = [dd, -dd, dd, -dd, c1 + c2, c1, c2, (o * dd)[has], (c1 + c2)[has]]
+        rows_ = [row] * 7 + [row[has]] * 2
+        grads = sp.csr_matrix((np.concatenate(vals) / (n_r - 1),
+                               (np.concatenate(rows_), np.concatenate(cols))), shape=(n_r, d.n))
+        var = g.curvature.leverages(grads)
         return _Normals(values, np.sqrt(np.maximum(var, 0.0)) / (values * (1.0 - values)))
 
     def _mixed(self, index: int, diagonals: list[np.ndarray]) -> Estimate:
@@ -623,24 +662,25 @@ class PairwiseFit(Generic[Item, Instrument]):
         value = float(self.spreads[term, i])
         if len(mine) == 0:
             return Spread(value, None, None)
-        well = len(mine) - float(np.sum(self.curvature.inverse_diagonal()[mine])) / value ** 2
+        well = len(mine) - float(np.sum(self.curvature.inverse_diagonal[mine])) / value ** 2
         if well < 1.0:
             return Spread(value, None, None)
         ss = float(np.sum(self.theta[mine] ** 2))
         return Spread(value, math.sqrt(ss / chi2.ppf(0.975, well)),
                       math.sqrt(ss / chi2.ppf(0.025, well)))
 
+    @one_blas_thread
     def terms(self, i: int) -> InstrumentTerms:
         d = self.design
-        across_affinity = any(c.first_affine != c.second_affine for c in self.data.comparisons
-                              if c.instrument == i)
-        diagonals = [g.curvature.inverse_diagonal() for g in self.points]
+        across_affinity = bool(np.any(d.affinity[d.instrument == i] != 0.0))
+        diagonals = [g.curvature.inverse_diagonal for g in self.points]
         return InstrumentTerms(
             self._mixed(d.o_a + i, diagonals),
             self._mixed(d.o_g + i, diagonals) if across_affinity else None,
             Spreads(*(self._spread(g, i) for g in range(len(TERMS)))))
 
 
+@one_blas_thread
 def fit(data: ComparisonData[Item, Instrument],
         grid: Sequence[float] = INTEGRATED) -> PairwiseFit[Item, Instrument]:
     """The MAP estimate at the spreads that maximize the penalized Laplace marginal likelihood,

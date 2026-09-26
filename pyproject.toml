@@ -3,13 +3,14 @@ name = "kernelcore"
 version = "0.0.3"
 description = "Panel measurement layer: many disagreeing instruments over shared items -> (score, confidence, conflict)."
 requires-python = ">=3.12"
-dependencies = ["numpy", "scipy"]
+dependencies = ["numpy", "scipy", "threadpoolctl"]
 
 # No DATA optional-dependency groups: this package is data-AGNOSTIC. Corpus / run-artifact loaders
 # are consumer-specific (they encode each consumer's own data layout) and live in the consumer repo,
 # not here — see README "Boundaries". numpy and scipy are today's runtime dependencies (scipy for
-# kernelcore.pairwise's sparse Cholesky and L-BFGS-B); the groups below are development tooling and
-# are never needed to consume the package.
+# kernelcore.pairwise's sparse Cholesky and L-BFGS-B); threadpoolctl pins BLAS to one thread around
+# the pairwise fit (see `kernelcore.pairwise.one_blas_thread`); the groups below are development
+# tooling and are never needed to consume the package.
 
 [project.optional-dependencies]
 # Runtime shape checking for the jaxtyping annotations. OPTIONAL on purpose: consumers never need
@@ -51,6 +52,11 @@ files = [
     "tests/test_priors.py",
     "tests/test_checks.py",
 ]
+
+[[tool.mypy.overrides]]
+# threadpoolctl is one module with no py.typed; only `one_blas_thread` calls it.
+module = ["threadpoolctl"]
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
