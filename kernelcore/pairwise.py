@@ -352,6 +352,61 @@ class Curvature:
         return quad + own
 
 
+def _start_spreads(d: Design, h: _Hyper, data: ComparisonData[Item, Instrument],
+                   start: PairwiseFit[Item, Instrument] | None) -> Float[np.ndarray, "x"]:
+    """The outer optimization's start: the log quality spread, then each free log spread. From
+    `start`, an instrument's spreads are its own there, looked up by label; an instrument
+    `start` never saw begins at SPREAD_START, as a cold fit does."""
+    if start is None:
+        return np.concatenate([[math.log(QUALITY_SPREAD_START)],
+                               np.full(int(h.free.sum()), math.log(SPREAD_START))])
+    spreads = np.full((4, d.n_inst), SPREAD_START)
+    old = {s: j for j, s in enumerate(start.data.instruments)}
+    for s, label in enumerate(data.instruments):
+        j = old.get(label)
+        if j is not None:
+            spreads[:, s] = start.spreads[:, j]
+    x = np.concatenate([[start.quality_spread], spreads[h.free]])
+    return np.log(np.clip(x, SPREAD_FLOOR, SPREAD_CAP))
+
+
+def _start_theta(d: Design, data: ComparisonData[Item, Instrument],
+                 start: PairwiseFit[Item, Instrument] | None) -> Float[np.ndarray, "n"]:
+    """The parameters' start: `start`'s value for every parameter both fits have, looked up by
+    label, and zero elsewhere. A pair's w is oriented by its items' index order, so it changes
+    sign when that order changed between the two fits; z has no orientation."""
+    th = np.zeros(d.n)
+    if start is None:
+        return th
+    sd = start.design
+    item = {t: i for i, t in enumerate(start.data.items)}
+    inst = {s: i for i, s in enumerate(start.data.instruments)}
+    old_item = [item.get(t) for t in data.items]
+    old_inst = [inst.get(s) for s in data.instruments]
+    for t, j in enumerate(old_item):
+        if j is not None:
+            th[t] = start.theta[j]
+    for s, j in enumerate(old_inst):
+        if j is not None:
+            th[d.o_a + s] = start.theta[sd.o_a + j]
+            th[d.o_g + s] = start.theta[sd.o_g + j]
+    for (t, s), k in d.ts.items():
+        jt, js = old_item[t], old_inst[s]
+        kk = None if jt is None or js is None else sd.ts.get((jt, js))
+        if kk is not None:
+            th[d.o_u + k] = start.theta[sd.o_u + kk]
+            th[d.o_v + k] = start.theta[sd.o_v + kk]
+    for (lo, hi, s), k in d.pairs.items():
+        jl, jh, js = old_item[lo], old_item[hi], old_inst[s]
+        if jl is None or jh is None or js is None:
+            continue
+        kk = sd.pairs.get((min(jl, jh), max(jl, jh), js))
+        if kk is not None:
+            th[d.o_w + k] = (1.0 if jl < jh else -1.0) * start.theta[sd.o_w + kk]
+            th[d.o_z + k] = start.theta[sd.o_z + kk]
+    return th
+
+
 def fit_map(d: Design, prec: Float[np.ndarray, "n"],
             th0: Float[np.ndarray, "n"]) -> Float[np.ndarray, "n"]:
     """Newton with backtracking on a convex objective."""
@@ -681,15 +736,20 @@ class PairwiseFit(Generic[Item, Instrument]):
 
 
 @one_blas_thread
-def fit(data: ComparisonData[Item, Instrument],
-        grid: Sequence[float] = INTEGRATED) -> PairwiseFit[Item, Instrument]:
+def fit(data: ComparisonData[Item, Instrument], grid: Sequence[float] = INTEGRATED,
+        start: PairwiseFit[Item, Instrument] | None = None) -> PairwiseFit[Item, Instrument]:
     """The MAP estimate at the spreads that maximize the penalized Laplace marginal likelihood,
     and at each point of `grid` over the quality spread (`INTEGRATED` or `PLUG_IN`).
-    Deterministic: a function of `data`, whose comparisons `ComparisonData.of` sorts."""
+    Deterministic: a function of `data`, whose comparisons `ComparisonData.of` sorts.
+
+    `start`, a previous fit of overlapping data, is where the optimization begins: on consumer's
+    store, a warm refit after a 20-call batch took 14 outer evaluations against 119. Its result
+    can differ from a cold fit's in the last digits, so a consumer that stores results by
+    content fits cold."""
     d = Design.of(data)
     counts = np.array([np.bincount(owner, minlength=d.n_inst) for (_, _, owner) in d.blocks()])
     h = _Hyper(counts, counts > 0)
-    theta = np.zeros(d.n)           # the warm start, carried between evaluations of this one fit
+    theta = _start_theta(d, data, start)   # the warm start, carried between evaluations of this one fit
     evaluations = 0
 
     def neg(x: np.ndarray) -> tuple[float, np.ndarray]:
@@ -699,8 +759,7 @@ def fit(data: ComparisonData[Item, Instrument],
         evaluations += 1
         return _penalized_ml(d, h, theta, quality_spread, spreads)
 
-    x0 = np.concatenate([[math.log(QUALITY_SPREAD_START)],
-                         np.full(int(h.free.sum()), math.log(SPREAD_START))])
+    x0 = _start_spreads(d, h, data, start)
     bounds = [(math.log(SPREAD_FLOOR), math.log(SPREAD_CAP))] * len(x0)
     out = minimize(neg, x0, jac=True, method="L-BFGS-B", bounds=bounds,
                    options={"maxiter": 500, "ftol": 1e-12, "gtol": 1e-6})

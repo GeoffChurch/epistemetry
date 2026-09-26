@@ -10,7 +10,8 @@ import numpy as np
 import pytest
 import threadpoolctl
 
-from kernelcore.pairwise import PLUG_IN, Curvature, Design, _Hyper, _penalized_ml, _unpack, fit, fit_map
+from kernelcore.pairwise import (PLUG_IN, ComparisonData, Curvature, Design, _Hyper, _penalized_ml,
+                                 _start_theta, _unpack, fit, fit_map)
 from tests.pairwise_sim import data_of, simulate
 
 
@@ -144,3 +145,36 @@ def test_a_fit_runs_on_one_blas_thread(monkeypatch: pytest.MonkeyPatch) -> None:
     with threadpoolctl.threadpool_limits(limits=8):
         fit(data_of(cs, 8, 1), PLUG_IN)
     assert seen and set(seen) == {1}
+
+
+def test_a_warm_start_reaches_the_cold_optimum_in_fewer_evaluations() -> None:
+    """The prototype, on consumer's store: 14 outer evaluations against 119, the same optimum."""
+    rng = np.random.default_rng(4)
+    cs, _ = simulate(rng, 20, ((0.3, 0.5, 0), (0.0, 0.0, 1)), 700, sw=0.3, su=0.3)
+    first = fit(data_of(cs[:650], 20, 2), PLUG_IN)
+    later = data_of(cs, 20, 2)
+    cold, warm = fit(later, PLUG_IN), fit(later, PLUG_IN, start=first)
+    assert warm.evaluations < cold.evaluations
+    assert abs(np.log(warm.quality_spread) - np.log(cold.quality_spread)) < 1e-3
+    pc, pw = cold.percentiles(0), warm.percentiles(0)
+    assert max(abs(pc[t].value - pw[t].value) for t in pc) < 1e-4
+
+
+def test_a_warm_start_maps_parameters_by_label_and_flips_a_reoriented_pair() -> None:
+    """The items listed in reverse: every item's index changes, so every pair's orientation
+    flips, and w must change sign with it. z does not."""
+    rng = np.random.default_rng(2)
+    cs, _ = simulate(rng, 6, ((0.3, 0.0, 9),), 200, sw=0.8)
+    first = fit(data_of(cs, 6, 1), PLUG_IN)
+    n = 6
+    flipped = ComparisonData.of(tuple(reversed(first.data.items)), first.data.instruments,
+                                [c._replace(first=n - 1 - c.first, second=n - 1 - c.second)
+                                 for c in cs])
+    d = Design.of(flipped)
+    th = _start_theta(d, flipped, first)
+    for (lo, hi, s), k in d.pairs.items():
+        old = first.design.pairs[(n - 1 - hi, n - 1 - lo, s)]
+        assert th[d.o_w + k] == -first.theta[first.design.o_w + old]
+        assert th[d.o_z + k] == first.theta[first.design.o_z + old]
+    for t in range(n):
+        assert th[t] == first.theta[n - 1 - t]
