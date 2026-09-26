@@ -46,28 +46,32 @@ models"). Its density vanishes at zero, so a mode-based estimate never lands the
 log(spread) - spread / QUALITY_SPREAD_MODE to the objective, whose pull on the log spread is at
 most one pseudo-observation, so any store that determines the spread overrules it.
 
-Coverage of the 95% percentile intervals on simulated stores, measured by
-`experiments/quality_spread_coverage.py` (200 stores each; the last column on 60):
+**Intervals integrate over the quality spread** (`fit`'s grid; `INTEGRATED` by default). The
+fit is repeated at nine quality spreads spaced by the posterior's width in the log spread, the
+other spreads held, and weighted by that posterior (`_evidence` plus the log scale's
+Jacobian); every estimand but the random-effect spreads mixes them. Plugging in the most
+plausible spread instead (`PLUG_IN`) undercovers where the spread is undetermined, most where a
+strong order advantage confounds quality. Coverage of the 95% percentile intervals on simulated
+stores, measured by `experiments/quality_spread_coverage.py` (200 stores each):
 
-    store                                          no prior   prior   integrated
-    8 items, 12 comparisons                          0.63     0.91      0.97
-    8 items, 30, an order advantage of 2.5           0.54     0.88      0.95
-    8 items, 30, a true spread of 0.3                0.53     0.98      0.99
-    12 items, 60, a true spread of 2                 0.94     0.94      0.95
-    20 items, 200                                    0.94     0.94      0.95
+    store                                          no prior   PLUG_IN   INTEGRATED
+    8 items, 12 comparisons                          0.63      0.91       0.97
+    8 items, 30, an order advantage of 2.5           0.54      0.88       0.96
+    8 items, 30, a true spread of 0.3                0.53      0.98       0.99
+    12 items, 60, a true spread of 2                 0.94      0.94       0.95
+    20 items, 200                                    0.94      0.94       0.95
 
-**Intervals are conditional on the spreads.** "Integrated" also integrates over the quality
-spread, on a grid in its log weighted by the penalized marginal likelihood. It is not done here.
-It matters only where the spread is undetermined, most where a strong order advantage confounds
-quality, and it costs a refit per grid point. The random-effect spreads are plug-ins too, and a
-PC prior's mode is zero, so a term the data do not demand sits at the floor and adds no
-uncertainty.
+Where the data determine the spread the two agree: on consumer's store of 2026-09-25 no interval
+differed by more than 2%, and integrating cost 8% more time and 41 MB. The random-effect spreads
+are still plug-ins, and a PC prior's mode is zero, so a term the data do not demand sits at the
+floor and adds no uncertainty.
 
 **Computation.** Each pair's two effects (w, z) touch only that pair's comparisons, so the
 Hessian's pair block is 2x2 block-diagonal and is eliminated exactly (`Curvature`); what
 remains is a dense system over the qualities, the instrument terms and u, v. On consumer's store
-of 2026-09-25 (4,096 judgments, 22 instruments, 136 items, 758 reduced parameters) a fit takes
-about 70 s, most of it in the per-comparison leverages the exact gradient needs. The reduced
+of 2026-09-25 (4,096 judgments, 22 instruments, 136 items, 758 reduced parameters) the prototype
+measured a fit at about 70 s, most of it in the per-comparison leverages the exact gradient
+needs; the same fit took 550 s that day under a load average of 100 on 48 cores. The reduced
 system grows with items x instruments; a store an order of magnitude larger will want the
 leverages sampled (Hutchinson) rather than exact.
 """
@@ -81,8 +85,8 @@ from typing import Any, Generic, NamedTuple, TypeVar
 import numpy as np
 import scipy.sparse as sp
 from scipy.linalg import cho_factor, cho_solve
-from scipy.optimize import minimize
-from scipy.special import expit
+from scipy.optimize import brentq, minimize
+from scipy.special import expit, ndtr
 from scipy.stats import chi2
 
 from kernelcore._shape import Float, Int
@@ -95,8 +99,20 @@ SPREAD_FLOOR = 1e-3
 SPREAD_CAP = 10.0
 SPREAD_START = 0.1
 QUALITY_SPREAD_START = 1.0
-#: The quality spread's prior is Gamma(2, rate 1 / QUALITY_SPREAD_MODE): its mode, on the logit scale.
+#: The quality spread's prior is Gamma(2, rate 1 / QUALITY_SPREAD_MODE): this is its mode, on the
+#: logit scale.
 QUALITY_SPREAD_MODE = 1.0
+#: Grids over the log quality spread, in its posterior standard deviations from the most plausible
+#: spread; `fit` takes one. INTEGRATED, the default, mixes the fits at nine points weighted by
+#: the posterior, so an interval carries the spread's own uncertainty. PLUG_IN reads the fit at
+#: the most plausible spread alone: on consumer's store of 2026-09-25 it was 8% faster and 41 MB
+#: lighter, and no interval there differed by more than 2%.
+INTEGRATED: tuple[float, ...] = tuple(0.75 * k for k in range(-4, 5))
+PLUG_IN: tuple[float, ...] = (0.0,)
+#: The step, in the log spread, of the finite difference that finds the posterior's width there.
+_WIDTH_STEP = 0.05
+#: Each tail of a 95% interval.
+_TAIL = 0.025
 Z95 = 1.959963984540054
 
 #: An item's label and an instrument's: whatever hashable the caller chose, handed back as given.
@@ -328,18 +344,25 @@ def _unpack(d: Design, h: _Hyper, x: np.ndarray) -> tuple[float, np.ndarray]:
     return float(np.exp(x[0])), spreads
 
 
-def _penalized_ml(d: Design, h: _Hyper, th: np.ndarray, quality_spread: float,
-                  spreads: np.ndarray) -> tuple[float, np.ndarray]:
-    """Minus (the Laplace log marginal likelihood plus the log priors on the spreads), and its
-    exact gradient in [log quality_spread, the free log spreads]. The gradient includes the term
-    from the weights' dependence on the optimum: -1/2 sum_k w'_k h_k (J dtheta/dlog sigma)_k."""
-    prec = d.precision(quality_spread, spreads)
+def _evidence(d: Design, free: np.ndarray, th: np.ndarray, quality_spread: float,
+              spreads: np.ndarray, prec: np.ndarray, curv: Curvature) -> float:
+    """The Laplace log marginal likelihood at the optimum `th`, plus the log priors on the
+    spreads, up to a constant."""
     f, _ = d.objective(th, prec)
-    curv = Curvature.of(d, d.hessian(th, prec))
     ml = (-f + 0.5 * float(np.sum(np.log(prec[: d.n_item])))
           + 0.5 * float(np.sum(np.log(prec[d.o_u:]))) - 0.5 * curv.logdet)
-    penalty = (PC_RATE * float(np.sum(spreads[h.free]))
-               - math.log(quality_spread) + quality_spread / QUALITY_SPREAD_MODE)
+    return (ml - PC_RATE * float(np.sum(spreads[free]))
+            + math.log(quality_spread) - quality_spread / QUALITY_SPREAD_MODE)
+
+
+def _penalized_ml(d: Design, h: _Hyper, th: np.ndarray, quality_spread: float,
+                  spreads: np.ndarray) -> tuple[float, np.ndarray]:
+    """Minus `_evidence`, and its exact gradient in [log quality_spread, the free log spreads].
+    The gradient includes the term from the weights' dependence on the optimum:
+    -1/2 sum_k w'_k h_k (J dtheta/dlog sigma)_k."""
+    prec = d.precision(quality_spread, spreads)
+    curv = Curvature.of(d, d.hessian(th, prec))
+    value = _evidence(d, h.free, th, quality_spread, spreads, prec, curv)
     diag = curv.inverse_diagonal()
     p = expit(d.J @ th)
     third = p * (1 - p) * (1 - 2 * p) * _leverages(d, curv)
@@ -356,7 +379,72 @@ def _penalized_ml(d: Design, h: _Hyper, th: np.ndarray, quality_spread: float,
                      - len(idx) + extra[j] for j, idx in enumerate(groups)])
     grad[0] += 1.0 - quality_spread / QUALITY_SPREAD_MODE
     grad[1:] -= PC_RATE * spreads[h.free]
-    return -(ml - penalty), -grad
+    return -value, -grad
+
+
+class GridPoint(NamedTuple):
+    """The fit at one quality spread of the grid, and the posterior weight of that spread."""
+
+    weight: float
+    quality_spread: float
+    theta: Float[np.ndarray, "n"]
+    curvature: Curvature
+
+
+class _AtSpread(NamedTuple):
+    """The fit at one quality spread, and the log posterior of that spread in its log."""
+
+    log_posterior: float
+    theta: np.ndarray
+    curvature: Curvature
+
+
+def _grid(d: Design, free: np.ndarray, th: np.ndarray, quality_spread: float,
+          spreads: np.ndarray, curv: Curvature, points: Sequence[float]) -> tuple[GridPoint, ...]:
+    """The fit at each point of `points`, in posterior standard deviations of the log quality
+    spread from the most plausible one, weighted by that posterior: `_evidence` plus the log
+    scale's Jacobian. The width is the posterior's curvature there, by finite difference; a
+    point outside the spread's bounds is dropped. The other spreads are held."""
+    x0 = math.log(quality_spread)
+    center = _AtSpread(_evidence(d, free, th, quality_spread, spreads,
+                                 d.precision(quality_spread, spreads), curv) + x0, th, curv)
+
+    def at(x: float) -> _AtSpread:
+        s = math.exp(x)
+        prec = d.precision(s, spreads)
+        t = fit_map(d, prec, th)
+        c = Curvature.of(d, d.hessian(t, prec))
+        return _AtSpread(_evidence(d, free, t, s, spreads, prec, c) + x, t, c)
+
+    width = 0.0
+    if any(z != 0.0 for z in points):
+        second = (at(x0 + _WIDTH_STEP).log_posterior - 2.0 * center.log_posterior
+                  + at(x0 - _WIDTH_STEP).log_posterior) / _WIDTH_STEP ** 2
+        if not second < 0.0:
+            raise ValueError(f"the posterior of the log quality spread is not concave at its "
+                             f"optimum ({second:.3g}), so it has no width to spread a grid over")
+        width = 1.0 / math.sqrt(-second)
+    lo, hi = math.log(SPREAD_FLOOR), math.log(SPREAD_CAP)
+    xs = [x0 + z * width for z in points if lo <= x0 + z * width <= hi]
+    fits = [center if x == x0 else at(x) for x in xs]
+    log_weight = np.array([f.log_posterior for f in fits])
+    weight = np.exp(log_weight - log_weight.max())
+    weight /= weight.sum()
+    return tuple(GridPoint(float(w), math.exp(x), f.theta, f.curvature)
+                 for w, x, f in zip(weight, xs, fits, strict=True))
+
+
+def _mixture_interval(weights: np.ndarray, means: np.ndarray,
+                      sds: np.ndarray) -> tuple[float, float]:
+    """The central 95% interval of a mixture of normals: its 2.5% and 97.5% quantiles, solved to
+    1e-12. Of one normal, it is the mean plus and minus Z95 standard deviations."""
+    a, b = float(np.min(means - 10.0 * sds)), float(np.max(means + 10.0 * sds))
+
+    def excess(y: float, level: float) -> float:
+        return float(weights @ ndtr((y - means) / sds)) - level
+
+    return (float(brentq(excess, a, b, args=(_TAIL,), xtol=1e-12)),
+            float(brentq(excess, a, b, args=(1.0 - _TAIL,), xtol=1e-12)))
 
 
 class Estimate(NamedTuple):
@@ -394,6 +482,14 @@ class InstrumentTerms(NamedTuple):
     spreads: Spreads
 
 
+class _Normals(NamedTuple):
+    """At one grid point, each rated item's percentile and its standard deviation on the logit
+    scale."""
+
+    values: np.ndarray
+    logit_sds: np.ndarray
+
+
 class _PairTerms(NamedTuple):
     """One item against another under one instrument, the affinity bonus removed."""
 
@@ -406,13 +502,18 @@ class _PairTerms(NamedTuple):
 
 @dataclass(frozen=True)
 class PairwiseFit(Generic[Item, Instrument]):
+    """The fit at the most plausible spreads (`theta`, `quality_spread`, `curvature`), and at
+    each point of the grid over the quality spread (`points`), which every estimand but the
+    random-effect spreads mixes."""
+
     data: ComparisonData[Item, Instrument]
     design: Design
     theta: Float[np.ndarray, "n"]
     quality_spread: float
     spreads: Float[np.ndarray, "4 S"]          #: (len(TERMS), instruments)
     curvature: Curvature
-    evaluations: int
+    evaluations: int                           #: of the marginal likelihood, by L-BFGS-B
+    points: tuple[GridPoint, ...]
 
     def index(self, instrument: Instrument) -> int:
         return self.data.instruments.index(instrument)
@@ -425,9 +526,9 @@ class PairwiseFit(Generic[Item, Instrument]):
         """Every item instrument i rated: its reference set."""
         return tuple(self.data.items[t] for (t, s) in sorted(self.design.ts) if s == i)
 
-    def _pair_terms(self, i: int, t: int, r: int) -> _PairTerms:
-        """t against r under i, bonus removed."""
-        d, th = self.design, self.theta
+    def _pair_terms(self, th: np.ndarray, i: int, t: int, r: int) -> _PairTerms:
+        """t against r under i at the parameters `th`, bonus removed."""
+        d = self.design
         ut, vt = d.o_u + d.ts[(t, i)], d.o_v + d.ts[(t, i)]
         ur, vr = d.o_u + d.ts[(r, i)], d.o_v + d.ts[(r, i)]
         lo, hi = min(t, r), max(t, r)
@@ -444,63 +545,79 @@ class PairwiseFit(Generic[Item, Instrument]):
         """P(a beats b) under instrument i: both presentation orders averaged, the affinity
         bonus removed."""
         t, r = self.data.items.index(a), self.data.items.index(b)
-        pt = self._pair_terms(i, t, r)
-        return 0.5 * (float(expit(pt.first)) + 1.0 - float(expit(pt.second)))
+        total = 0.0
+        for g in self.points:
+            pt = self._pair_terms(g.theta, i, t, r)
+            total += g.weight * 0.5 * (float(expit(pt.first)) + 1.0 - float(expit(pt.second)))
+        return total
 
     def percentiles(self, i: int) -> dict[Item, Estimate]:
         """Each rated item's mean win probability over the others instrument i rated, with a
-        95% interval: the delta method through the curvature, on the logit scale."""
-        d = self.design
-        rated = [t for (t, s) in sorted(d.ts) if s == i]
+        95% interval. At each grid point the delta method through the curvature gives a normal on
+        the logit scale; the value is the points' weighted mean, and the interval the mixture's."""
+        rated = [t for (t, s) in sorted(self.design.ts) if s == i]
         if len(rated) < 2:
             raise ValueError(f"instrument {self.data.instruments[i]!r} rated {len(rated)} item; a "
                              "percentile is a share of the others")
+        weights = np.array([g.weight for g in self.points])
+        at = [self._percentile_normals(g, i, rated) for g in self.points]
+        out: dict[Item, Estimate] = {}
+        for row, t in enumerate(rated):
+            values = np.array([n.values[row] for n in at])
+            lo, hi = _mixture_interval(weights, np.log(values / (1.0 - values)),
+                                       np.array([n.logit_sds[row] for n in at]))
+            out[self.data.items[t]] = Estimate(float(weights @ values), float(expit(lo)),
+                                               float(expit(hi)))
+        return out
+
+    def _percentile_normals(self, g: GridPoint, i: int,
+                            rated: list[int]) -> _Normals:
+        """At one grid point: each rated item's percentile, and its standard deviation on the
+        logit scale by the delta method."""
+        d = self.design
         grads = np.zeros((len(rated), d.n))
         values = np.empty(len(rated))
         for row, t in enumerate(rated):
             acc = 0.0
-            g = grads[row]
+            grad = grads[row]
             ut, vt = d.o_u + d.ts[(t, i)], d.o_v + d.ts[(t, i)]
             for r in rated:
                 if r == t:
                     continue
                 ur, vr = d.o_u + d.ts[(r, i)], d.o_v + d.ts[(r, i)]
-                pt = self._pair_terms(i, t, r)
+                pt = self._pair_terms(g.theta, i, t, r)
                 o, k = pt.orientation, pt.pair
                 p1, p2 = float(expit(pt.first)), float(expit(pt.second))
                 acc += 0.5 * (p1 + 1.0 - p2)
                 c1, c2 = 0.5 * p1 * (1 - p1), -0.5 * p2 * (1 - p2)
                 dd = c1 - c2
-                g[t] += dd
-                g[r] -= dd
-                g[ut] += dd
-                g[ur] -= dd
-                g[d.o_a + i] += c1 + c2
-                g[vt] += c1
-                g[vr] += c2
+                grad[t] += dd
+                grad[r] -= dd
+                grad[ut] += dd
+                grad[ur] -= dd
+                grad[d.o_a + i] += c1 + c2
+                grad[vt] += c1
+                grad[vr] += c2
                 if k is not None:
-                    g[d.o_w + k] += o * dd
-                    g[d.o_z + k] += c1 + c2
+                    grad[d.o_w + k] += o * dd
+                    grad[d.o_z + k] += c1 + c2
             values[row] = acc / (len(rated) - 1)
             grads[row] /= len(rated) - 1
-        var = np.sum(grads.T * self.curvature.solve(grads.T.copy()), axis=0)
-        out: dict[Item, Estimate] = {}
-        for row, t in enumerate(rated):
-            pct = float(values[row])
-            sd = math.sqrt(max(float(var[row]), 0.0)) / (pct * (1.0 - pct))
-            logit = math.log(pct / (1.0 - pct))
-            out[self.data.items[t]] = Estimate(pct, float(expit(logit - Z95 * sd)),
-                                               float(expit(logit + Z95 * sd)))
-        return out
+        var = np.sum(grads.T * g.curvature.solve(grads.T.copy()), axis=0)
+        return _Normals(values, np.sqrt(np.maximum(var, 0.0)) / (values * (1.0 - values)))
 
-    def _normal(self, index: int) -> Estimate:
-        sd = math.sqrt(float(self.curvature.inverse_diagonal()[index]))
-        v = float(self.theta[index])
-        return Estimate(v, v - Z95 * sd, v + Z95 * sd)
+    def _mixed(self, index: int, diagonals: list[np.ndarray]) -> Estimate:
+        """One parameter: its weighted mean over the grid, and the mixture's interval of the
+        points' normals (`diagonals`: each point's posterior variances)."""
+        weights = np.array([g.weight for g in self.points])
+        means = np.array([float(g.theta[index]) for g in self.points])
+        lo, hi = _mixture_interval(weights, means, np.sqrt([dg[index] for dg in diagonals]))
+        return Estimate(float(weights @ means), lo, hi)
 
     def _spread(self, term: int, i: int) -> Spread:
         """Approximate 95% interval: a chi-square on the effects the data determine (MacKay's
-        well-determined count, n - sum(posterior var / prior var)); none below one."""
+        well-determined count, n - sum(posterior var / prior var)); none below one. At the most
+        plausible quality spread, not mixed."""
         a, _, owner = self.design.blocks()[term]
         mine = a + np.flatnonzero(owner == i)
         value = float(self.spreads[term, i])
@@ -517,14 +634,17 @@ class PairwiseFit(Generic[Item, Instrument]):
         d = self.design
         across_affinity = any(c.first_affine != c.second_affine for c in self.data.comparisons
                               if c.instrument == i)
+        diagonals = [g.curvature.inverse_diagonal() for g in self.points]
         return InstrumentTerms(
-            self._normal(d.o_a + i),
-            self._normal(d.o_g + i) if across_affinity else None,
+            self._mixed(d.o_a + i, diagonals),
+            self._mixed(d.o_g + i, diagonals) if across_affinity else None,
             Spreads(*(self._spread(g, i) for g in range(len(TERMS)))))
 
 
-def fit(data: ComparisonData[Item, Instrument]) -> PairwiseFit[Item, Instrument]:
-    """The MAP estimate at the spreads that maximize the penalized Laplace marginal likelihood.
+def fit(data: ComparisonData[Item, Instrument],
+        grid: Sequence[float] = INTEGRATED) -> PairwiseFit[Item, Instrument]:
+    """The MAP estimate at the spreads that maximize the penalized Laplace marginal likelihood,
+    and at each point of `grid` over the quality spread (`INTEGRATED` or `PLUG_IN`).
     Deterministic: a function of `data`, whose comparisons `ComparisonData.of` sorts."""
     d = Design.of(data)
     counts = np.array([np.bincount(owner, minlength=d.n_inst) for (_, _, owner) in d.blocks()])
@@ -547,5 +667,6 @@ def fit(data: ComparisonData[Item, Instrument]) -> PairwiseFit[Item, Instrument]
     quality_spread, spreads = _unpack(d, h, out.x)
     prec = d.precision(quality_spread, spreads)
     th = fit_map(d, prec, theta)
-    return PairwiseFit(data, d, th, quality_spread, spreads, Curvature.of(d, d.hessian(th, prec)),
-                       evaluations)
+    curv = Curvature.of(d, d.hessian(th, prec))
+    return PairwiseFit(data, d, th, quality_spread, spreads, curv, evaluations,
+                       _grid(d, h.free, th, quality_spread, spreads, curv, grid))

@@ -13,7 +13,18 @@ import numpy as np
 import pytest
 from scipy.special import expit
 
-from kernelcore.pairwise import Comparison, ComparisonData, Estimate, PairwiseFit, fit
+from kernelcore.pairwise import (
+    INTEGRATED,
+    PLUG_IN,
+    SPREAD_CAP,
+    SPREAD_FLOOR,
+    Comparison,
+    ComparisonData,
+    Estimate,
+    GridPoint,
+    PairwiseFit,
+    fit,
+)
 from tests.pairwise_sim import data_of, simulate, true_percentiles
 
 
@@ -33,7 +44,8 @@ def test_under_plain_bradley_terry_it_is_the_plain_percentile() -> None:
     f = _fit(cs, 12, 1)
     th = f.theta.copy()
     th[f.design.o_a:] = 0.0                      # every term but quality zeroed
-    zeroed = PairwiseFit(f.data, f.design, th, f.quality_spread, f.spreads, f.curvature, 0)
+    zeroed = PairwiseFit(f.data, f.design, th, f.quality_spread, f.spreads, f.curvature, 0,
+                         (GridPoint(1.0, f.quality_spread, th, f.curvature),))
     rated = zeroed.rated(0)
     q = {t: float(th[f.data.items.index(t)]) for t in rated}
     got = {t: e.value for t, e in zeroed.percentiles(0).items()}
@@ -115,17 +127,76 @@ def test_one_judgment_leaves_its_pair_undetermined() -> None:
         assert e.lo < 0.2 and e.hi > 0.8
 
 
+def test_a_one_point_grid_is_the_plug_in() -> None:
+    """`PLUG_IN` reads the fit at the most plausible quality spread alone, as every fit did at
+    kernelcore b09f040: these are that commit's numbers."""
+    f = fit(data_of([Comparison(0, 0, 1, 1.0, 0.0, 0.0)], 2, 1), PLUG_IN)
+    assert np.allclose([tuple(e) for e in f.percentiles(0).values()],
+                       [(0.587151905, 0.126467631, 0.933203119),
+                        (0.412848095, 0.066796881, 0.873532369)], atol=1e-8)
+    assert np.allclose(tuple(f.terms(0).order_advantage),
+                       (0.865583256, -2.324454585, 4.055621096), atol=1e-8)
+    assert abs(f.win_probability(0, "item000", "item001") - 0.587151905) < 1e-8
+    rng = np.random.default_rng(3)
+    cs, _ = simulate(rng, 12, ((0.3, 0.5, 0), (0.0, 0.0, 1)), 200)
+    f = fit(data_of(cs, 12, 2), PLUG_IN)
+    pct = f.percentiles(0)
+    assert np.allclose(tuple(pct["item000"]), (0.808605328, 0.589665637, 0.92548816), atol=1e-8)
+    assert np.allclose(tuple(pct["item005"]), (0.688965884, 0.52072874, 0.818707597), atol=1e-8)
+    terms = f.terms(0)
+    assert terms.affinity_bonus is not None
+    assert np.allclose(tuple(terms.order_advantage), (0.404860679, -0.099190947, 0.908912305),
+                       atol=1e-8)
+    assert np.allclose(tuple(terms.affinity_bonus), (0.295210315, -1.469956768, 2.060377398),
+                       atol=1e-8)
+    assert abs(f.win_probability(0, "item000", "item005") - 0.680555199) < 1e-8
+
+
+def test_integrating_over_the_spread_widens_what_it_leaves_undetermined() -> None:
+    """One judgment: the spread is barely determined, so the grid spans it widely and the
+    intervals widen. Measured: the first item 0.587 in (0.126, 0.933) plugged in, 0.705 in
+    (0.035, 0.999) integrated, whose posterior puts the spread nearer 2 than the prior's mode 1
+    (the log scale's Jacobian). No point lies outside the spread's bounds (here the highest was
+    dropped), and the weights are a distribution."""
+    data = data_of([Comparison(0, 0, 1, 1.0, 0.0, 0.0)], 2, 1)
+    plug, integrated = fit(data, PLUG_IN), fit(data, INTEGRATED)
+    for item, e in integrated.percentiles(0).items():
+        p = plug.percentiles(0)[item]
+        assert e.hi - e.lo > p.hi - p.lo + 0.02
+    a, b = integrated.terms(0).order_advantage, plug.terms(0).order_advantage
+    assert a.hi - a.lo > b.hi - b.lo
+    spreads = [g.quality_spread for g in integrated.points]
+    assert all(SPREAD_FLOOR <= s <= SPREAD_CAP for s in spreads) and len(set(spreads)) == len(spreads)
+    assert abs(sum(g.weight for g in integrated.points) - 1.0) < 1e-12
+
+
+def test_where_the_data_determine_the_spread_the_presets_agree() -> None:
+    """Integration changes an interval only by the spread's own uncertainty, which enough data
+    remove. Measured: values within 0.0005, widths within 0.8%."""
+    rng = np.random.default_rng(4)
+    cs, _ = simulate(rng, 20, ((0.4, 0.0, 9),), 1500)
+    data = data_of(cs, 20, 1)
+    plug, integrated = fit(data, PLUG_IN).percentiles(0), fit(data, INTEGRATED).percentiles(0)
+    for item, e in integrated.items():
+        p = plug[item]
+        assert abs(e.value - p.value) < 0.002
+        assert 1.0 <= (e.hi - e.lo) / (p.hi - p.lo) < 1.02
+
+
 @pytest.mark.parametrize(("n_item", "order", "n", "spread", "floor"), [
-    (8, 1.0, 12, 1.0, 0.8),         # sparse
+    (8, 1.0, 12, 1.0, 0.9),         # sparse
+    (8, 2.5, 30, 1.0, 0.9),         # an order advantage strong enough to confound quality
     (8, 0.5, 30, 0.3, 0.9),         # a small true spread, which the prior's mode overstates
 ])
 def test_sparse_percentiles_cover_the_simulated_truth(n_item: int, order: float, n: int,
                                                       spread: float, floor: float) -> None:
     """Coverage of the 95% intervals over simulated stores too sparse to determine the quality
-    spread: 0.86 and 0.96 on these 40 stores each. With no prior on the spread (kernelcore
-    7290493) they covered 0.48 and 0.63: its estimate fell toward zero and took every interval
-    with it. Coverage is clustered by store, so 40 stores measure it to about 0.05; the larger
-    measurement is `experiments/quality_spread_coverage.py`."""
+    spread, integrated over it: 0.97, 0.96 and 0.98 on these 40 stores each. Plugging in the
+    most plausible spread (`PLUG_IN`) covered 0.86, 0.88 and 0.96; with no prior on the spread
+    (kernelcore 7290493), the sparse and small-spread stores covered 0.48 and 0.63, its estimate
+    having fallen toward zero and taken every interval with it. Coverage is clustered by store,
+    so 40 stores measure it to about 0.05; the larger measurement is
+    `experiments/quality_spread_coverage.py`."""
     rng = np.random.default_rng(11)
     covered = []
     for _ in range(40):

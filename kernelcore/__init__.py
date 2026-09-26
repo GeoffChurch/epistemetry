@@ -65,6 +65,8 @@ from kernelcore.moments import (
 from kernelcore.opinion import MomentAcc, Opinion, merge, merge_moment
 from kernelcore.pairwise import (
     BIAS_SD,
+    INTEGRATED,
+    PLUG_IN,
     QUALITY_SPREAD_MODE,
     QUALITY_SPREAD_START,
     SPREAD_CAP,
@@ -77,6 +79,7 @@ from kernelcore.pairwise import (
     Curvature,
     Design,
     Estimate,
+    GridPoint,
     InstrumentTerms,
     PairwiseFit,
     Spread,
@@ -180,6 +183,7 @@ __all__ = [
     "fit",
     "PairwiseFit",
     "Estimate",
+    "GridPoint",
     "Spread",
     "Spreads",
     "InstrumentTerms",
@@ -190,6 +194,8 @@ __all__ = [
     "SPREAD_START",
     "QUALITY_SPREAD_START",
     "QUALITY_SPREAD_MODE",
+    "INTEGRATED",
+    "PLUG_IN",
     "Z95",
     # kernelcore.priors
     "pc_rate",

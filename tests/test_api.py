@@ -73,7 +73,7 @@ DEPENDENT_IMPORTS = {
 CONSTANTS = {
     # kernelcore.pairwise
     "TERMS", "BIAS_SD", "SPREAD_FLOOR", "SPREAD_CAP", "SPREAD_START", "QUALITY_SPREAD_START",
-    "QUALITY_SPREAD_MODE", "Z95",
+    "QUALITY_SPREAD_MODE", "INTEGRATED", "PLUG_IN", "Z95",
     # kernelcore.priors
     "PC_RATE",
     # kernelcore.checks
