@@ -15,7 +15,8 @@ from kernelcore.pairwise import (
 )
 from kernelcore.posterior import Posterior, Sampling, sample
 from kernelcore.selection import (
-    Candidate, PercentileVariance, Space, TopKMisorder, choose, level, predict, score_after,
+    Candidate, PercentileVariance, Reading, Space, TopKMisorder, Unrated, choose, covers, level,
+    level_reading, predict, score_after, target_diagnostics,
 )
 from tests.pairwise_sim import data_of, simulate
 
@@ -226,3 +227,59 @@ def test_a_level_is_infinite_while_an_item_is_unrated() -> None:
     assert TopKMisorder("instrument0", items, 2).posterior_level(sparse) == math.inf
     assert PercentileVariance("nobody", data.items).posterior_level(post) == math.inf
     assert TopKMisorder("nobody", data.items, 2).posterior_level(post) == math.inf
+
+
+def _uniform(n: int) -> np.ndarray:
+    return np.full((1, n), 1.0 / n)
+
+
+def test_a_percentile_loss_is_the_mean_weighted_variance() -> None:
+    data, post = _rich_posterior()
+    t = PercentileVariance("instrument0", data.items)
+    x = t.loss_draws(post)
+    assert x.shape == (post.n_draws, len(data.items))
+    assert abs(float(t.losses(x, _uniform(post.n_draws))[0]) - float(np.mean(x.var(axis=0)))) < 1e-12
+    w = np.random.default_rng(0).random(post.n_draws)
+    w /= w.sum()
+    mean = w @ x
+    expect = float(np.mean(w @ (x - mean) ** 2))
+    assert abs(float(t.losses(x, w[None])[0]) - expect) < 1e-12
+
+
+def test_a_top_k_loss_is_the_expected_misorders_under_the_weights() -> None:
+    data, post = _rich_posterior()
+    t = TopKMisorder("instrument0", data.items, 3)
+    q = t.loss_draws(post)
+    assert abs(float(t.losses(q, _uniform(post.n_draws))[0]) - t.posterior_level(post)) < 1e-12
+    w = np.random.default_rng(1).random(post.n_draws)
+    w /= w.sum()
+    order = np.argsort(-(w @ q), kind="stable")
+    expect = sum(float(w @ (q[:, j] > q[:, i])) for i in order[:3] for j in order[3:])
+    assert abs(float(t.losses(q, w[None])[0]) - expect) < 1e-12
+
+
+def test_a_level_reading_is_the_posterior_level_with_a_batch_means_error() -> None:
+    data, post = _rich_posterior()
+    for t in (PercentileVariance("instrument0", data.items),
+              TopKMisorder("instrument0", data.items, 3)):
+        r = level_reading(post, t)
+        assert isinstance(r, Reading)
+        assert abs(r.value - t.posterior_level(post)) < 1e-12
+        assert 0.0 < r.se < math.inf
+
+
+def test_an_unrated_item_is_named_and_its_level_is_infinite() -> None:
+    cs = [Comparison(0, a, b, 1.0, 0.0, 0.0) for a, b in ((0, 1), (1, 2), (2, 3), (0, 3))]
+    post = sample(data_of(cs, 6, 1), Sampling(chains=2, warmup=200, draws=200))
+    t = PercentileVariance("instrument0", tuple(f"item{i:03d}" for i in range(6)))
+    assert not covers(post, t)
+    with pytest.raises(Unrated, match="item004"):
+        t.loss_draws(post)
+    assert level_reading(post, t) == Reading(math.inf, 0.0)
+
+
+def test_target_diagnostics_read_only_the_target_draws() -> None:
+    data, post = _rich_posterior()
+    d = target_diagnostics(post, PercentileVariance("instrument0", data.items))
+    assert d.r_hat_worst.startswith("target") and d.ess_worst.startswith("target")
+    assert d.divergences == post.divergences

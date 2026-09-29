@@ -39,6 +39,7 @@ import scipy.sparse as sp
 from scipy.special import expit, ndtr
 
 from kernelcore.candidate import Candidate as Candidate
+from kernelcore.diagnostics import Diagnostics, diagnose
 from kernelcore.pairwise import BIAS_SD, SPREAD_START, Z95, PairwiseFit, one_blas_thread
 from kernelcore.posterior import Posterior
 
@@ -156,11 +157,36 @@ class Functionals(NamedTuple):
     means: np.ndarray
 
 
+class Unrated(ValueError):
+    """A target's item the instrument has not rated: the target has no draws to read."""
+
+
+class Reading(NamedTuple):
+    """A posterior quantity and its Monte Carlo standard error."""
+
+    value: float
+    se: float
+
+
+def _blocks(n: int, blocks: int) -> list[slice]:
+    """`blocks` consecutive slices of `range(n)`, the last taking the remainder."""
+    if n < 2 * blocks:
+        raise ValueError(f"{n} draws cannot make {blocks} blocks of two or more")
+    size = n // blocks
+    return [slice(b * size, n if b == blocks - 1 else (b + 1) * size) for b in range(blocks)]
+
+
 @runtime_checkable
 class Target(Protocol[Item, Instrument]):
     """What `choose` lowers. `score` maps the functionals' means and variances -- (p,) or
     (p, candidates) -- to one number per column; `level` is the same state in the units a
     stopping rule declares."""
+
+    @property
+    def instrument(self) -> Instrument: ...
+
+    @property
+    def items(self) -> tuple[Item, ...]: ...
 
     def functionals(self, f: PairwiseFit[Item, Instrument],
                     space: Space[Item, Instrument]) -> Functionals: ...
@@ -170,6 +196,19 @@ class Target(Protocol[Item, Instrument]):
     def level(self, means: np.ndarray, variances: np.ndarray) -> float: ...
 
     def posterior_level(self, post: Posterior[Item, Instrument]) -> float: ...
+
+    def loss_draws(self, post: Posterior[Item, Instrument]) -> np.ndarray:
+        """What the target's loss reads, per draw: (n_draws, m). Raises `Unrated`."""
+        ...
+
+    def losses(self, draws: np.ndarray, weights: np.ndarray) -> np.ndarray:
+        """The target's expected loss under each row of `weights` (K, n_draws), each summing
+        to 1: (K,)."""
+        ...
+
+    def level_of(self, draws: np.ndarray) -> float:
+        """The target's level, in its stopping units, from `loss_draws`' output."""
+        ...
 
 
 def _rated_by(post: Posterior[Item, Instrument], instrument: Instrument,
@@ -181,6 +220,16 @@ def _rated_by(post: Posterior[Item, Instrument], instrument: Instrument,
     i = post.index(instrument)
     held = set(post.rated(i))
     return i if all(t in held for t in items) else None
+
+
+def _index_rating(post: Posterior[Item, Instrument], instrument: Instrument,
+                  items: Sequence[Item]) -> int:
+    i = _rated_by(post, instrument, items)
+    if i is None:
+        missing = ([t for t in items if instrument not in post.data.instruments
+                    or t not in set(post.rated(post.index(instrument)))])
+        raise Unrated(f"instrument {instrument!r} has not rated {', '.join(map(repr, missing))}")
+    return i
 
 
 def _distinct(items: tuple[Hashable, ...], least: int, what: str) -> None:
@@ -244,15 +293,26 @@ class PercentileVariance(Generic[Item, Instrument]):
     def level(self, means: np.ndarray, variances: np.ndarray) -> float:
         return float(np.mean(Z95 * np.sqrt(np.maximum(variances, 0.0))))
 
+    def loss_draws(self, post: Posterior[Item, Instrument]) -> np.ndarray:
+        return post.percentile_draws(_index_rating(post, self.instrument, self.items),
+                                     self.items)[1]
+
+    def losses(self, draws: np.ndarray, weights: np.ndarray) -> np.ndarray:
+        """The mean over items of each weighting's posterior variance of the percentile."""
+        mean = weights @ draws
+        return np.asarray(np.mean(np.maximum(weights @ (draws * draws) - mean * mean, 0.0),
+                                  axis=1))
+
+    def level_of(self, draws: np.ndarray) -> float:
+        lo, hi = np.percentile(draws, [2.5, 97.5], axis=0)
+        return float(np.mean((hi - lo) / 2.0))
+
     def posterior_level(self, post: Posterior[Item, Instrument]) -> float:
         """The mean half-width of the 95% credible intervals of the percentiles among `items`,
         read from the draws. `inf` while any item is unrated."""
-        i = _rated_by(post, self.instrument, self.items)
-        if i is None:
+        if not covers(post, self):
             return math.inf
-        _, d = post.percentile_draws(i, self.items)
-        lo, hi = np.percentile(d, [2.5, 97.5], axis=0)
-        return float(np.mean((hi - lo) / 2.0))
+        return self.level_of(self.loss_draws(post))
 
 
 @dataclass(frozen=True)
@@ -288,19 +348,57 @@ class TopKMisorder(Generic[Item, Instrument]):
     def level(self, means: np.ndarray, variances: np.ndarray) -> float:
         return float(self.score(means, variances))
 
+    def loss_draws(self, post: Posterior[Item, Instrument]) -> np.ndarray:
+        return post.quality_draws(_index_rating(post, self.instrument, self.items), self.items)
+
+    def losses(self, draws: np.ndarray, weights: np.ndarray) -> np.ndarray:
+        """Each weighting's expected number of pairs across its top-k cut in the wrong order:
+        the top k by the weighted mean quality (ties to `items`' order), and over each (i in it,
+        j outside) the weighted share of draws in which j's quality exceeds i's."""
+        a, b = np.triu_indices(draws.shape[1], 1)
+        a_over_b = weights @ (draws[:, a] > draws[:, b]).astype(np.float64)
+        b_over_a = weights @ (draws[:, b] > draws[:, a]).astype(np.float64)
+        order = np.argsort(-(weights @ draws), axis=1, kind="stable")
+        top = np.zeros((weights.shape[0], draws.shape[1]), dtype=bool)
+        np.put_along_axis(top, order[:, : self.k], True, axis=1)
+        ta, tb = top[:, a], top[:, b]
+        return np.asarray(np.sum(np.where(ta & ~tb, b_over_a, 0.0)
+                                 + np.where(tb & ~ta, a_over_b, 0.0), axis=1))
+
+    def level_of(self, draws: np.ndarray) -> float:
+        return float(self.losses(draws, np.full((1, draws.shape[0]), 1.0 / draws.shape[0]))[0])
+
     def posterior_level(self, post: Posterior[Item, Instrument]) -> float:
-        """The expected number of pairs across the cut in the wrong order, from the draws: the
-        top k by posterior mean quality (q + u), and over each (i in it, j outside) the share of
-        draws in which j's quality exceeds i's. Ties in the ranking go to `items`' own order.
-        `inf` while any item is unrated."""
-        i = _rated_by(post, self.instrument, self.items)
-        if i is None:
+        """The expected number of pairs across the cut in the wrong order, from the draws (see
+        `losses`). `inf` while any item is unrated."""
+        if not covers(post, self):
             return math.inf
-        q = post.quality_draws(i, self.items)                       # (draws, items)
-        order = np.argsort(-q.mean(axis=0), kind="stable")
-        top, rest = order[: self.k], order[self.k:]
-        wrong = q[:, rest][:, None, :] > q[:, top][:, :, None]      # (draws, k, n - k)
-        return float(np.sum(np.mean(wrong, axis=0)))
+        return self.level_of(self.loss_draws(post))
+
+
+def covers(post: Posterior[Item, Instrument], target: Target[Item, Instrument]) -> bool:
+    """Whether the target's instrument has rated every one of its items in `post`."""
+    return _rated_by(post, target.instrument, target.items) is not None
+
+
+def level_reading(post: Posterior[Item, Instrument], target: Target[Item, Instrument],
+                  blocks: int = 10) -> Reading:
+    """The target's posterior level and its Monte Carlo standard error, by batch means over
+    `blocks` consecutive blocks of draws. `Reading(inf, 0.0)` while any item is unrated."""
+    if not covers(post, target):
+        return Reading(math.inf, 0.0)
+    x = target.loss_draws(post)
+    each = np.array([target.level_of(x[b]) for b in _blocks(x.shape[0], blocks)])
+    return Reading(target.level_of(x), float(each.std(ddof=1) / math.sqrt(len(each))))
+
+
+def target_diagnostics(post: Posterior[Item, Instrument],
+                       target: Target[Item, Instrument]) -> Diagnostics:
+    """R-hat and effective sample size over the draws the target reads, and the divergences:
+    what a posterior used for one decision is checked for (spec §5, amended 2026-09-29)."""
+    x = target.loss_draws(post)
+    return diagnose({"target": x.reshape(post.sampling.chains, -1, x.shape[1])},
+                    post.divergences)
 
 
 def _row(space: Space[Item, Instrument], c: Candidate[Item, Instrument]) -> dict[int, float]:

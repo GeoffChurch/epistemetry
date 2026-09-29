@@ -313,44 +313,63 @@ class Posterior(Generic[Item, Instrument]):
         return tuple(out)
 
     # --- prediction ---------------------------------------------------------------------------
-    def predict(self, candidates: Sequence[Candidate[Item, Instrument]]) -> np.ndarray:
-        """P(the first item wins) for each candidate, averaged over the draws. An effect the
-        data never touched -- an item, an item under this instrument, a pair -- is drawn from its
-        prior given the draw's spreads: the posterior predictive. The instrument must be in the
-        data."""
+    def win_draws(self, candidates: Sequence[Candidate[Item, Instrument]],
+                  rng: np.random.Generator) -> np.ndarray:
+        """P(the first item wins) for each candidate under each draw: (n_draws, candidates). An
+        effect the data never touched -- an item, an item under an instrument, a pair -- is
+        drawn from its prior given the draw's spreads, ONCE per effect: two candidates naming the
+        same unseen effect share its draw, so the verdicts of a batch are jointly the posterior
+        predictive's. Every candidate's instrument must be in the data."""
         d, D = self.design, self.n_draws
-        rng = np.random.default_rng(int(self.digest[8:16], 16))
-        out = np.empty(len(candidates))
+        unseen: dict[tuple[object, ...], np.ndarray] = {}
+        shown_first: dict[tuple[object, ...], tuple[Item, Item]] = {}
+
+        def fresh(key: tuple[object, ...]) -> np.ndarray:
+            if key not in unseen:
+                unseen[key] = rng.standard_normal(D)
+            return unseen[key]
+
+        out = np.empty((D, len(candidates)))
         for n, c in enumerate(candidates):
             if c.instrument not in self._inst_index:
                 raise ValueError(f"instrument {c.instrument!r} is not in the data")
             s = self._inst_index[c.instrument]
+            sig = self._sig[:, :, s]
             ti, tj = self._item_index.get(c.first), self._item_index.get(c.second)
 
-            def item(t: int | None) -> np.ndarray:
-                q = self._q[:, t] if t is not None else self._sq * rng.standard_normal(D)
+            def quality(t: int | None, label: Item) -> np.ndarray:
+                q = self._q[:, t] if t is not None else self._sq * fresh(("q", label))
                 k = d.ts.get((t, s)) if t is not None else None
-                z = self._z[:, d.o_u + k] if k is not None else rng.standard_normal(D)
-                return q + self._sig[:, 0, s] * z
+                u = self._z[:, d.o_u + k] if k is not None else fresh(("u", label, s))
+                return q + sig[:, 0] * u
 
             kf = d.ts.get((ti, s)) if ti is not None else None
-            v = self._sig[:, 1, s] * (self._z[:, d.o_v + kf] if kf is not None
-                                      else rng.standard_normal(D))
+            v = sig[:, 1] * (self._z[:, d.o_v + kf] if kf is not None
+                             else fresh(("v", c.first, s)))
             kp: int | None = None
             o = 1.0
             if ti is not None and tj is not None:
                 kp = d.pairs.get((min(ti, tj), max(ti, tj), s))
                 o = 1.0 if ti < tj else -1.0
             if kp is not None:
-                pair = (o * self._sig[:, 2, s] * self._z[:, d.o_w + kp]
-                        + self._sig[:, 3, s] * self._z[:, d.o_z + kp])
+                pair = (o * sig[:, 2] * self._z[:, d.o_w + kp]
+                        + sig[:, 3] * self._z[:, d.o_z + kp])
             else:
-                pair = (self._sig[:, 2, s] * rng.standard_normal(D)
-                        + self._sig[:, 3, s] * rng.standard_normal(D))
-            eta = (item(ti) - item(tj) + BIAS_SD * self._z[:, d.o_a + s] + v + pair
+                key: tuple[object, ...] = ("pair", frozenset((c.first, c.second)), s)
+                o = 1.0 if shown_first.setdefault(key, (c.first, c.second)) == (
+                    c.first, c.second) else -1.0
+                pair = o * sig[:, 2] * fresh((*key, "w")) + sig[:, 3] * fresh((*key, "z"))
+            eta = (quality(ti, c.first) - quality(tj, c.second) + BIAS_SD * self._z[:, d.o_a + s]
+                   + v + pair
                    + BIAS_SD * self._z[:, d.o_g + s] * (c.first_affine - c.second_affine))
-            out[n] = float(expit(eta).mean())
+            out[:, n] = expit(eta)
         return out
+
+    def predict(self, candidates: Sequence[Candidate[Item, Instrument]]) -> np.ndarray:
+        """P(the first item wins) for each candidate, averaged over the draws: the posterior
+        predictive (`win_draws`, seeded from the digest). The instrument must be in the data."""
+        rng = np.random.default_rng(int(self.digest[8:16], 16))
+        return np.asarray(self.win_draws(candidates, rng).mean(axis=0))
 
     # --- did the chains mix? --------------------------------------------------------------------
     def diagnostics(self) -> Diagnostics:

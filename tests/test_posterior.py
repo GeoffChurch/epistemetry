@@ -110,3 +110,26 @@ def test_a_percentile_needs_two_items_and_they_must_be_rated(rich) -> None:  # t
         post.percentile_draws(0, ("item000",))
     with pytest.raises(ValueError, match="not rated"):
         post.percentile_draws(0, ("item000", "item999"))
+
+
+def test_unseen_effects_are_drawn_once_per_effect(rich) -> None:  # type: ignore[no-untyped-def]
+    """Two candidates naming the same unseen item share its draw, so a batch's verdicts are
+    jointly the posterior predictive's: the same candidate twice gives the same column.
+    FAULT INJECTION: drawing unseen effects per candidate, as `predict` did before -> the two
+    columns differ."""
+    _, post = rich
+    c = Candidate(instrument="instrument0", first="item998", second="item000", first_affine=0.0,
+                  second_affine=0.0)
+    w = post.win_draws([c, c], np.random.default_rng(0))
+    assert w.shape == (post.n_draws, 2)
+    assert np.array_equal(w[:, 0], w[:, 1])
+
+
+def test_predict_is_the_mean_of_the_win_draws(rich) -> None:  # type: ignore[no-untyped-def]
+    _, post = rich
+    cs = [Candidate(instrument="instrument0", first="item000", second="item001",
+                    first_affine=0.0, second_affine=0.0),
+          Candidate(instrument="instrument1", first="item002", second="item998",
+                    first_affine=1.0, second_affine=0.0)]
+    rng = np.random.default_rng(int(post.digest[8:16], 16))
+    assert np.allclose(post.predict(cs), post.win_draws(cs, rng).mean(axis=0))
