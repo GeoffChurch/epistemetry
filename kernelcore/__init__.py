@@ -30,7 +30,9 @@ priors-checks-design.md``), shared by a consumer and a consumer. Their constants
 (``PC_RATE``, ``Z95``, ``TERMS``, ...) are public symbols too and are re-exported with them.
 ``nuts`` is a numpy no-U-turn sampler over any log density with a gradient; it is how a consumer
 draws from the pairwise model's posterior. ``diagnostics`` says whether the chains mixed, and
-``Gate`` is what a fit must pass to be stored.
+``Gate`` is what a fit must pass to be stored. ``posterior.sample`` draws the pairwise model's
+posterior with them and returns a ``Posterior``, which answers ``PairwiseFit``'s questions from
+the draws; ``Candidate`` is a comparison that could be made, shared by it and ``selection``.
 """
 from __future__ import annotations
 
@@ -44,6 +46,7 @@ from kernelcore.aggregate import (
     moment_prior,
 )
 from kernelcore.anchor import anchored_confirm, forward_accuracy
+from kernelcore.candidate import Candidate
 from kernelcore.checks import (
     LOG_SCORE_CLIP,
     CalibrationBin,
@@ -99,6 +102,7 @@ from kernelcore.pairwise import (
     fit_map,
     refit_parameters,
 )
+from kernelcore.posterior import SAMPLER_VERSION, Posterior, Sampling, input_digest, sample
 from kernelcore.priors import PC_RATE, beta_shrink, pc_rate, shrink, shrink_chain
 from kernelcore.redundancy import (
     clip_bias,
@@ -238,4 +242,12 @@ __all__ = [
     "SpreadPrior",
     "PenalizedComplexity",
     "PENALIZED_COMPLEXITY",
+    # kernelcore.posterior
+    "Sampling",
+    "SAMPLER_VERSION",
+    "input_digest",
+    "sample",
+    "Posterior",
+    # kernelcore.candidate
+    "Candidate",
 ]

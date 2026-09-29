@@ -37,6 +37,7 @@ import numpy as np
 import scipy.sparse as sp
 from scipy.special import expit, ndtr
 
+from kernelcore.candidate import Candidate as Candidate
 from kernelcore.pairwise import BIAS_SD, SPREAD_START, Z95, PairwiseFit, one_blas_thread
 
 Item = TypeVar("Item", bound=Hashable)
@@ -45,17 +46,6 @@ Instrument = TypeVar("Instrument", bound=Hashable)
 #: The least variance a misorder probability divides by: a difference the fit is certain of has
 #: none, and Phi(-delta / 0) is 0 or 1/2, not a division error.
 _TINY = 1e-300
-
-
-@dataclass(frozen=True)
-class Candidate(Generic[Item, Instrument]):
-    """A comparison that could be made: `first` shown first, by `instrument`."""
-
-    instrument: Instrument
-    first: Item
-    second: Item
-    first_affine: float
-    second_affine: float
 
 
 class Space(Generic[Item, Instrument]):

@@ -78,6 +78,8 @@ CONSTANTS = {
     "PC_RATE",
     # kernelcore.checks
     "LOG_SCORE_CLIP",
+    # kernelcore.posterior
+    "SAMPLER_VERSION",
 }
 
 # The public INSTANCES: a Strategy built once, for a consumer to hand down (`SpreadPrior`s).

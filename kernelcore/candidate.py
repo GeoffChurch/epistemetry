@@ -1,0 +1,20 @@
+"""A comparison that could be made. Its own module so that both `kernelcore.selection` (which
+scores candidates by how much they would shrink a target's variance) and `kernelcore.posterior`
+(which predicts their outcomes) can name it without importing each other."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Generic
+
+from kernelcore.pairwise import Instrument, Item
+
+
+@dataclass(frozen=True)
+class Candidate(Generic[Item, Instrument]):
+    """A comparison that could be made: `first` shown first, by `instrument`."""
+
+    instrument: Instrument
+    first: Item
+    second: Item
+    first_affine: float
+    second_affine: float
