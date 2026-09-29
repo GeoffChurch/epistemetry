@@ -3,7 +3,8 @@ rank normalization), and a gate over them.
 
 Every chain is split in two, so that a chain that drifts shows as two chains that disagree. The
 effective sample size follows Stan: the chains' pooled autocorrelation, summed by Geyer's initial
-positive and monotone sequence. A quantity that does not vary has R-hat 1 and the full sample.
+positive and monotone sequence. A quantity that does not vary has R-hat 1 and the full sample; a
+quantity with a non-finite draw has R-hat infinity and no effective sample, so the gate names it.
 
 A fit that fails the gate is not stored (spec 2026-09-22 §5): a rating from chains that did not
 mix has an interval that means nothing.
@@ -18,17 +19,31 @@ from typing import NamedTuple
 import numpy as np
 
 
-def _split(x: np.ndarray) -> np.ndarray:
-    """(chains, draws, *shape) -> (2 chains, draws // 2, P), the trailing axes flattened."""
+class _Split(NamedTuple):
+    z: np.ndarray            # (2 chains, draws // 2, P); non-finite components zeroed
+    finite: np.ndarray       # (P,) every draw of the component is finite
+    constant: np.ndarray     # (P,) finite, and every draw is the same number
+
+
+def _split(x: np.ndarray) -> _Split:
+    """(chains, draws, *shape) -> halves of every chain, the trailing axes flattened.
+
+    Whether a component varies is decided on the draws themselves (their range), not on a
+    variance computed from a mean that need not be exact: 1/3 repeated is constant, and
+    a NaN is neither constant nor mixing."""
+    if x.shape[1] < 4:
+        raise ValueError(f"diagnostics need at least 4 draws per chain, got {x.shape[1]}")
     z = x.reshape(x.shape[0], x.shape[1], -1)
     n = z.shape[1] // 2
-    if n < 2:
-        raise ValueError(f"diagnostics need at least 4 draws per chain, got {x.shape[1]}")
-    return np.concatenate([z[:, :n], z[:, n:2 * n]], axis=0)
+    finite = np.isfinite(z).all(axis=(0, 1))
+    z = np.where(finite, z, 0.0)
+    constant = finite & (np.ptp(z, axis=(0, 1)) == 0.0)
+    return _Split(np.concatenate([z[:, :n], z[:, n:2 * n]], axis=0), finite, constant)
 
 
 def split_r_hat(x: np.ndarray) -> np.ndarray:
-    z = _split(x)
+    """1 for a constant quantity, infinity for a non-finite one."""
+    z, finite, constant = _split(x)
     n = z.shape[1]
     within = z.var(axis=1, ddof=1).mean(axis=0)
     between = n * z.mean(axis=1).var(axis=0, ddof=1)
@@ -36,11 +51,13 @@ def split_r_hat(x: np.ndarray) -> np.ndarray:
     with np.errstate(divide="ignore", invalid="ignore"):
         r = np.sqrt(var_plus / within)
     r = np.where(within > 0, r, np.where(between > 0, np.inf, 1.0))
+    r = np.where(constant, 1.0, np.where(finite, r, np.inf))
     return np.asarray(r).reshape(x.shape[2:])
 
 
 def effective_sample_size(x: np.ndarray) -> np.ndarray:
-    z = _split(x)
+    """The full sample for a constant quantity, 0 for a non-finite one."""
+    z, finite, constant = _split(x)
     m, n, p = z.shape
     zc = z - z.mean(axis=1, keepdims=True)
     f = np.fft.rfft(zc, n=2 * n, axis=1)
@@ -51,7 +68,10 @@ def effective_sample_size(x: np.ndarray) -> np.ndarray:
     mean_acov = acov.mean(axis=0)
     out = np.empty(p)
     for j in range(p):
-        if not var_plus[j] > 0.0:
+        if not finite[j]:
+            out[j] = 0.0
+            continue
+        if constant[j] or not var_plus[j] > 0.0:
             out[j] = m * n
             continue
         rho = 1.0 - (mean_var[j] - mean_acov[:, j]) / var_plus[j]
@@ -85,7 +105,7 @@ def diagnose(quantities: Mapping[str, np.ndarray], divergences: int) -> Diagnost
     for label, x in quantities.items():
         r = np.atleast_1d(split_r_hat(x)).ravel()
         e = np.atleast_1d(effective_sample_size(x)).ravel()
-        i, j = int(np.nanargmax(r)), int(np.nanargmin(e))
+        i, j = int(np.argmax(r)), int(np.argmin(e))
         if float(r[i]) > r_max:
             r_max, r_name = float(r[i]), _name(label, x.shape[2:], i)
         if float(e[j]) < e_min:

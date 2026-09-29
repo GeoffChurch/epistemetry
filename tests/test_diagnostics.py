@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from kernelcore.diagnostics import (
     Diagnostics, Gate, diagnose, effective_sample_size, split_r_hat,
@@ -60,3 +61,44 @@ def test_diagnose_names_the_worst_quantity_and_the_gate_reads_it() -> None:
     assert any("divergent" in p for p in problems)
     assert Gate(r_hat_max=10.0, ess_min=1.0, max_divergences=2).violations(d) == []
     assert isinstance(d, Diagnostics)
+
+
+def test_a_non_finite_quantity_fails_the_gate_by_name() -> None:
+    rng = np.random.default_rng(6)
+    good = rng.standard_normal((4, 500, 3))
+    bad = rng.standard_normal((4, 500, 2))
+    bad[1, 200, 1] = np.nan
+    d = diagnose({"good": good, "bad": bad}, divergences=0)
+    assert d.r_hat_worst == "bad[1]" and d.ess_worst == "bad[1]"
+    assert np.isinf(d.r_hat_max) and d.ess_min == 0.0
+    problems = Gate().violations(d)
+    assert any("bad[1]" in p and "R-hat" in p for p in problems)
+    assert any("bad[1]" in p and "effective" in p for p in problems)
+    inf = rng.standard_normal((2, 100))
+    inf[0, 3] = np.inf
+    assert np.isinf(float(split_r_hat(inf))) and float(effective_sample_size(inf)) == 0.0
+
+
+def test_a_constant_that_is_not_exactly_representable_is_constant() -> None:
+    for c in (1 / 3, 0.001, 123.456):
+        x = np.full((4, 500), c)
+        assert float(split_r_hat(x)) == 1.0 and float(effective_sample_size(x)) == 4 * 500
+    d = diagnose({"pinned": np.full((4, 500, 2), 1 / 3)}, divergences=0)
+    assert Gate().violations(d) == []
+
+
+def test_chains_shorter_than_four_draws_raise() -> None:
+    for draws in (0, 1, 2, 3):
+        x = np.zeros((2, draws))
+        with pytest.raises(ValueError, match="at least 4 draws"):
+            split_r_hat(x)
+        with pytest.raises(ValueError, match="at least 4 draws"):
+            effective_sample_size(x)
+
+
+def test_two_chains_of_eight_draws_are_handled() -> None:
+    x = np.random.default_rng(7).standard_normal((2, 8, 3))
+    r, e = split_r_hat(x), effective_sample_size(x)
+    assert r.shape == e.shape == (3,)
+    assert np.isfinite(r).all() and np.isfinite(e).all() and (e > 0).all()
+    assert diagnose({"q": x}, divergences=0).divergences == 0
