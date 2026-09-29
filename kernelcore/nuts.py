@@ -42,12 +42,28 @@ class ChainResult(NamedTuple):
     grad_evals: int
 
 
+class _Point(NamedTuple):
+    """A position with its log density and gradient, which a transition carries together so
+    the gradient is never recomputed."""
+    q: np.ndarray
+    logp: float
+    grad: np.ndarray
+
+
+class _Transition(NamedTuple):
+    point: _Point                #: the state selected
+    accept: float                #: the mean acceptance statistic over the trajectory
+    depth: int                   #: the tree depth reached
+    leapfrogs: int               #: the leapfrog steps taken
+    divergent: bool
+
+
 @dataclass(slots=True)
 class _Tree:
     q: np.ndarray                #: the far edge, in the direction built
     p: np.ndarray
     g: np.ndarray
-    sample: tuple[np.ndarray, float, np.ndarray]     #: (position, log density, gradient)
+    sample: _Point
     log_w: float
     rho: np.ndarray              #: the sum of the momenta along the trajectory
     p_first: np.ndarray
@@ -82,7 +98,7 @@ class _Sampler:
         p = p + (0.5 * e) * g
         h = -lp + self._kinetic(p)
         dh = h - h0 if math.isfinite(h) else math.inf
-        return _Tree(q=q, p=p, g=g, sample=(q, lp, g),
+        return _Tree(q=q, p=p, g=g, sample=_Point(q=q, logp=lp, grad=g),
                      log_w=-dh if math.isfinite(dh) else -math.inf,
                      rho=p, p_first=p, p_last=p, turning=False,
                      diverging=dh > MAX_ENERGY_ERROR, n=1,
@@ -110,13 +126,13 @@ class _Sampler:
             turning=right.turning or self._turned(rho, left.p_first, right.p_last),
             diverging=right.diverging, n=left.n + right.n, acc=left.acc + right.acc)
 
-    def transition(self, q0: np.ndarray, lp0: float, g0: np.ndarray
-                   ) -> tuple[tuple[np.ndarray, float, np.ndarray], float, int, int, bool]:
+    def transition(self, at: _Point) -> _Transition:
+        q0, g0 = at.q, at.grad
         p0 = self.rng.standard_normal(len(q0)) / np.sqrt(self.inv_mass)
-        h0 = -lp0 + self._kinetic(p0)
+        h0 = -at.logp + self._kinetic(p0)
         fq, fp, fg = q0, p0, g0
         bq, bp, bg = q0, p0, g0
-        sel = (q0, lp0, g0)
+        sel = at
         log_w, rho = 0.0, p0
         n, acc, depth, div = 0, 0.0, 0, False
         while depth < self.max_depth:
@@ -141,15 +157,17 @@ class _Sampler:
             depth += 1
             if self._turned(rho, fp, bp):
                 break
-        return sel, acc / max(n, 1), depth, n, div
+        return _Transition(point=sel, accept=acc / max(n, 1), depth=depth, leapfrogs=n,
+                           divergent=div)
 
-    def find_step(self, q: np.ndarray, lp: float, g: np.ndarray) -> float:
+    def find_step(self, at: _Point) -> float:
         """Stan's heuristic: double or halve the step until one leapfrog step's acceptance
         crosses 0.8."""
         eps = 1.0
         self.eps = eps
+        q, g = at.q, at.grad
         p = self.rng.standard_normal(len(q)) / np.sqrt(self.inv_mass)
-        h0 = -lp + self._kinetic(p)
+        h0 = -at.logp + self._kinetic(p)
         direction = 1 if self._leaf(q, p, g, 1, h0).acc > 0.8 else -1
         for _ in range(60):
             eps *= 2.0 ** direction
@@ -177,38 +195,40 @@ def run_chain(logp_grad: LogpGrad, start: np.ndarray, *, warmup: int, draws: int
     lp, g = s._grad(q)
     if not (math.isfinite(lp) and bool(np.all(np.isfinite(g)))):
         raise ValueError("the starting point has a non-finite log density or gradient")
+    at = _Point(q=q, logp=lp, grad=g)
     init_buf, term_buf, base = 75, 50, 25
     if init_buf + base + term_buf > warmup:              # Stan's rule for a short warmup
         init_buf, term_buf = int(0.15 * warmup), int(0.1 * warmup)
         base = warmup - init_buf - term_buf
     win_size, win_end = base, init_buf + base - 1
     mean, m2, cnt = np.zeros(len(q)), np.zeros(len(q)), 0
-    mu = math.log(10.0 * s.find_step(q, lp, g))
+    mu = math.log(10.0 * s.find_step(at))
     h_bar, log_eps_bar, m = 0.0, 0.0, 0
     kept = np.empty((draws, len(q)))
     depths: list[int] = []
     leaps: list[int] = []
     divergences = 0
     for it in range(warmup + draws):
-        (q, lp, g), acc, depth, n, div = s.transition(q, lp, g)
+        t = s.transition(at)
+        at = t.point
         if it >= warmup:
-            kept[it - warmup] = q
-            depths.append(depth)
-            leaps.append(n)
-            divergences += int(div)
+            kept[it - warmup] = at.q
+            depths.append(t.depth)
+            leaps.append(t.leapfrogs)
+            divergences += int(t.divergent)
             continue
         m += 1
         w = 1.0 / (m + _T0)
-        h_bar = (1.0 - w) * h_bar + w * (target_accept - acc)
+        h_bar = (1.0 - w) * h_bar + w * (target_accept - t.accept)
         log_eps = mu - math.sqrt(m) / _GAMMA * h_bar
         eta = m ** -_KAPPA
         log_eps_bar = eta * log_eps + (1.0 - eta) * log_eps_bar
         s.eps = math.exp(log_eps)
         if init_buf <= it < warmup - term_buf:
             cnt += 1
-            delta = q - mean
+            delta = at.q - mean
             mean += delta / cnt
-            m2 += delta * (q - mean)
+            m2 += delta * (at.q - mean)
         if it == win_end and it < warmup - term_buf and cnt > 1:
             var = m2 / (cnt - 1)
             s.inv_mass = (cnt / (cnt + 5.0)) * var + 1e-3 * (5.0 / (cnt + 5.0))
@@ -217,9 +237,10 @@ def run_chain(logp_grad: LogpGrad, start: np.ndarray, *, warmup: int, draws: int
             win_end = it + win_size
             if (warmup - term_buf - 1) < win_end + 2 * win_size:
                 win_end = warmup - term_buf - 1
-            mu = math.log(10.0 * s.find_step(q, lp, g))
+            mu = math.log(10.0 * s.find_step(at))
             h_bar, log_eps_bar, m = 0.0, 0.0, 0
         if it == warmup - 1:
             s.eps = math.exp(log_eps_bar)
-    return ChainResult(kept, s.eps, s.inv_mass, divergences, float(np.mean(depths)),
-                       float(np.mean(leaps)), s.grad_evals)
+    return ChainResult(draws=kept, step_size=s.eps, inv_mass=s.inv_mass,
+                       divergences=divergences, mean_depth=float(np.mean(depths)),
+                       mean_leapfrogs=float(np.mean(leaps)), grad_evals=s.grad_evals)
