@@ -130,7 +130,7 @@ from kernelcore.residual import (
     weighted_pearson_rows,
 )
 from kernelcore.spectral import DifferenceSpectrum, difference_spectrum
-from kernelcore.spread_priors import PENALIZED_COMPLEXITY, PenalizedComplexity, SpreadPrior
+from kernelcore.spread_priors import PENALIZED_COMPLEXITY, PenalizedComplexity, Pooled, SpreadPrior
 from kernelcore.verdict import ConsensusResult, consensus_anomaly, verdict
 
 __all__ = [
@@ -241,6 +241,7 @@ __all__ = [
     # kernelcore.spread_priors
     "SpreadPrior",
     "PenalizedComplexity",
+    "Pooled",
     "PENALIZED_COMPLEXITY",
     # kernelcore.posterior
     "Sampling",

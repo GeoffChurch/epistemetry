@@ -4,9 +4,14 @@ from __future__ import annotations
 import math
 
 import numpy as np
+from scipy import stats
 
+from kernelcore.posterior import Sampling, sample
 from kernelcore.priors import PC_RATE
-from kernelcore.spread_priors import PENALIZED_COMPLEXITY, PenalizedComplexity
+from kernelcore.spread_priors import PENALIZED_COMPLEXITY, PenalizedComplexity, Pooled
+from tests.pairwise_sim import data_of, simulate
+
+S = 3
 
 
 def test_its_draws_have_the_tail_it_is_named_for() -> None:
@@ -36,3 +41,67 @@ def test_the_density_and_its_gradient_are_the_exponential_on_the_log_scale() -> 
 
 def test_it_records_itself() -> None:
     assert PenalizedComplexity(2.0).record() == {"prior": "penalized_complexity", "rate": 2.0}
+
+
+def _u(rng: np.random.Generator) -> np.ndarray:
+    return np.concatenate([rng.normal(-1.0, 0.5, 4), rng.normal(-0.5, 0.3, 4),
+                           rng.normal(0.0, 0.7, 4 * S)])
+
+
+def test_the_pooled_gradient_is_exact() -> None:
+    rng = np.random.default_rng(0)
+    u, g_ls = _u(rng), rng.normal(0.0, 1.0, (4, S))
+
+    def total(x: np.ndarray) -> float:
+        return Pooled().logp_grad(x, S, np.zeros((4, S)))[0] + float(
+            np.sum(g_ls * np.log(Pooled().spreads(x, S))))
+
+    _, g = Pooled().logp_grad(u, S, g_ls)
+    eps = 1e-6
+    num = np.array([(total(u + eps * e) - total(u - eps * e)) / (2 * eps) for e in np.eye(u.size)])
+    assert np.max(np.abs(num - g)) < 1e-6
+
+
+def test_the_pooled_density_equals_an_independent_evaluation() -> None:
+    p, rng = Pooled(), np.random.default_rng(1)
+
+    def direct(u: np.ndarray) -> float:
+        m, ls, eps = u[:4], u[4:8], u[8:]
+        return float(stats.norm.logpdf(m, p.mean, p.mean_sd).sum()
+                     + stats.halfnorm.logpdf(np.exp(ls), scale=p.scale).sum() + ls.sum()
+                     + stats.norm.logpdf(eps).sum())
+
+    def density(u: np.ndarray) -> float:
+        return p.logp_grad(u, S, np.zeros((4, S)))[0]
+
+    a, b = _u(rng), _u(rng)
+    assert abs((density(b) - density(a)) - (direct(b) - direct(a))) < 1e-9
+
+
+def test_pooled_draws_share_a_population_and_have_its_centre() -> None:
+    d = Pooled().sample(np.random.default_rng(2), S, 20000)
+    assert d.shape == (20000, 4, S) and bool(np.all(d > 0))
+    log = np.log(d[:, 0, :])
+    assert abs(float(log.mean()) - math.log(0.25)) < 0.1
+    assert float(np.corrcoef(log[:, 0], log[:, 1])[0, 1]) > 0.1        # a shared m
+    indep = np.log(PENALIZED_COMPLEXITY.sample(np.random.default_rng(2), S, 20000)[:, 0, :])
+    assert abs(float(np.corrcoef(indep[:, 0], indep[:, 1])[0, 1])) < 0.05
+
+
+def test_pooling_pulls_a_data_poor_instruments_offset_spread_toward_the_population() -> None:
+    """Five instruments see 8 items about 250 times each with a true offset spread of 1.2; a sixth
+    judged 12 times. Its own data say little about its offsets; the penalized-complexity prior
+    says they are small; the pooled prior says they are like its peers'."""
+    cs, _ = simulate(np.random.default_rng(3), 8, tuple((0.0, 0.0, 9) for _ in range(6)),
+                     1500, su=1.2)
+    poor = [c for c in cs if c.instrument == 5][:12]
+    data = data_of([c for c in cs if c.instrument != 5] + poor, 8, 6)
+    s = Sampling(chains=2, warmup=400, draws=400)
+    pc = sample(data, s).terms(5).spreads.quality_offset.value
+    pooled = sample(data, s, Pooled()).terms(5).spreads.quality_offset.value
+    assert pooled > 1.3 * pc, (pooled, pc)
+
+
+def test_pooled_records_itself() -> None:
+    assert Pooled().record() == {"prior": "pooled", "mean": math.log(0.25), "mean_sd": 1.5,
+                                 "scale": 1.0}

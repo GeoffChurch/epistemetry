@@ -76,3 +76,50 @@ class PenalizedComplexity:
 
 
 PENALIZED_COMPLEXITY = PenalizedComplexity()
+
+
+@dataclass(frozen=True)
+class Pooled:
+    """Each term's log spread has a population: `log sigma_ks = m_k + s_k * eps_ks`, with
+    `m_k ~ N(mean, mean_sd^2)` (the default centres at 0.25), `s_k` half-normal with `scale`, and
+    `eps_ks ~ N(0, 1)`. Instruments then borrow strength: one with little data has a spread
+    like its peers', not like the penalized-complexity prior's zero. The four terms are pooled
+    separately. The defaults are weakly informative, and how much the answer depends on them is
+    measured by `consumer`'s `research/measure_spread_prior.py`."""
+
+    mean: float = math.log(0.25)
+    mean_sd: float = 1.5
+    scale: float = 1.0
+
+    def n_params(self, n_inst: int) -> int:
+        return 8 + 4 * n_inst
+
+    def start(self, n_inst: int, rng: np.random.Generator) -> np.ndarray:
+        return np.concatenate([math.log(0.23) + 0.1 * rng.standard_normal(4),
+                               math.log(0.5) + 0.1 * rng.standard_normal(4),
+                               0.1 * rng.standard_normal(4 * n_inst)])
+
+    def spreads(self, u: np.ndarray, n_inst: int) -> np.ndarray:
+        m, ls, eps = u[..., :4], u[..., 4:8], u[..., 8:].reshape(*u.shape[:-1], 4, n_inst)
+        return np.asarray(np.exp(m[..., :, None] + np.exp(ls)[..., :, None] * eps))
+
+    def logp_grad(self, u: np.ndarray, n_inst: int,
+                  g_ls: np.ndarray) -> tuple[float, np.ndarray]:
+        m, ls, eps = u[:4], u[4:8], u[8:].reshape(4, n_inst)
+        s = np.exp(ls)
+        lp = float(-0.5 * np.sum(((m - self.mean) / self.mean_sd) ** 2)
+                   - 0.5 * np.sum((s / self.scale) ** 2) + np.sum(ls) - 0.5 * np.sum(eps ** 2))
+        g = np.empty_like(u)
+        g[:4] = -(m - self.mean) / self.mean_sd ** 2 + g_ls.sum(axis=1)
+        g[4:8] = -(s / self.scale) ** 2 + 1.0 + s * np.sum(g_ls * eps, axis=1)
+        g[8:] = (-eps + g_ls * s[:, None]).ravel()
+        return lp, g
+
+    def sample(self, rng: np.random.Generator, n_inst: int, n: int) -> np.ndarray:
+        m = rng.normal(self.mean, self.mean_sd, (n, 4, 1))
+        s = np.abs(rng.normal(0.0, self.scale, (n, 4, 1)))
+        return np.asarray(np.exp(m + s * rng.standard_normal((n, 4, n_inst))))
+
+    def record(self) -> dict[str, object]:
+        return {"prior": "pooled", "mean": self.mean, "mean_sd": self.mean_sd,
+                "scale": self.scale}
