@@ -5,14 +5,27 @@ group`, consumer's "its judge's own model family wrote this item" in the abstrac
 """
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import NamedTuple
 
 import numpy as np
 from scipy.special import expit
 
-from kernelcore.pairwise import Comparison, ComparisonData, Design
+from kernelcore.pairwise import (
+    BIAS_SD,
+    QUALITY_SPREAD_MODE,
+    Comparison,
+    ComparisonData,
+    Design,
+)
 from kernelcore.posterior import Model
-from kernelcore.spread_priors import PENALIZED_COMPLEXITY
+from kernelcore.spread_priors import PENALIZED_COMPLEXITY, SpreadPrior
+
+Spreadish = float | Sequence[float] | np.ndarray
+
+
+def _per_instrument(x: Spreadish, n_inst: int) -> np.ndarray:
+    return np.broadcast_to(np.asarray(x, dtype=np.float64), (n_inst,))
 
 
 class Truth(NamedTuple):
@@ -27,14 +40,16 @@ class Truth(NamedTuple):
 
 def simulate(rng: np.random.Generator, n_item: int,
              instruments: tuple[tuple[float, float, int], ...], n: int, *,
-             sq: float = 1.0, sw: float = 0.0, sz: float = 0.0, su: float = 0.0, sv: float = 0.0,
+             sq: float = 1.0, sw: Spreadish = 0.0, sz: Spreadish = 0.0, su: Spreadish = 0.0,
+             sv: Spreadish = 0.0,
              pairs: list[tuple[int, int]] | None = None,
              group: np.ndarray | None = None) -> tuple[list[Comparison], Truth]:
     q = rng.normal(0, sq, n_item)
     grp = group if group is not None else rng.integers(0, 2, n_item)
     S = len(instruments)
-    u = rng.normal(0, su, (n_item, S)) if su else np.zeros((n_item, S))
-    v = rng.normal(0, sv, (n_item, S)) if sv else np.zeros((n_item, S))
+    su_s, sv_s, sw_s, sz_s = (_per_instrument(x, S) for x in (su, sv, sw, sz))
+    u = rng.normal(0, su_s, (n_item, S)) if su_s.any() else np.zeros((n_item, S))
+    v = rng.normal(0, sv_s, (n_item, S)) if sv_s.any() else np.zeros((n_item, S))
     W: dict[tuple[int, int, int], float] = {}
     Z: dict[tuple[int, int, int], float] = {}
     out: list[Comparison] = []
@@ -49,14 +64,28 @@ def simulate(rng: np.random.Generator, n_item: int,
         alpha, gamma, jg = instruments[s]
         lo, hi = min(a, b), max(a, b)
         if (lo, hi, s) not in W:
-            W[(lo, hi, s)] = float(rng.normal(0, sw)) if sw else 0.0
-            Z[(lo, hi, s)] = float(rng.normal(0, sz)) if sz else 0.0
+            W[(lo, hi, s)] = float(rng.normal(0, sw_s[s])) if sw_s[s] else 0.0
+            Z[(lo, hi, s)] = float(rng.normal(0, sz_s[s])) if sz_s[s] else 0.0
         o = 1.0 if a == lo else -1.0
         sa, sb = float(grp[a] == jg), float(grp[b] == jg)
         eta = (q[a] + u[a, s] - q[b] - u[b, s] + alpha + v[a, s] + o * W[(lo, hi, s)]
                + Z[(lo, hi, s)] + gamma * (sa - sb))
         out.append(Comparison(s, a, b, float(rng.random() < expit(eta)), sa, sb))
     return out, Truth(q, u, v, W, Z, grp, instruments)
+
+
+def simulate_from_prior(rng: np.random.Generator, n_item: int, n_inst: int, n: int, *,
+                        prior: SpreadPrior = PENALIZED_COMPLEXITY
+                        ) -> tuple[list[Comparison], Truth]:
+    """One store drawn from the model's own prior: the quality spread from Gamma(2) with its
+    mode at QUALITY_SPREAD_MODE, each instrument's order advantage and affinity bonus from
+    N(0, BIAS_SD^2), its four spreads from `prior`. Instrument s is in group `s % 2`, so about
+    half of every instrument's comparisons cross its affinity."""
+    sq = float(rng.gamma(2.0, QUALITY_SPREAD_MODE))
+    sig = prior.sample(rng, n_inst, 1)[0]                                  # (4, S)
+    instruments = tuple((float(rng.normal(0, BIAS_SD)), float(rng.normal(0, BIAS_SD)), s % 2)
+                        for s in range(n_inst))
+    return simulate(rng, n_item, instruments, n, sq=sq, su=sig[0], sv=sig[1], sw=sig[2], sz=sig[3])
 
 
 def true_percentiles(t: Truth, s: int, rated: list[int]) -> dict[int, float]:

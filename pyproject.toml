@@ -57,6 +57,7 @@ files = [
     "tests/test_spread_priors.py",
     "tests/test_posterior_model.py",
     "tests/test_posterior.py",
+    "tests/test_posterior_calibration.py",
 ]
 
 [[tool.mypy.overrides]]
@@ -66,3 +67,5 @@ ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = ["slow: statistical calibration, minutes each; run with -m slow"]
+addopts = "-m 'not slow'"
