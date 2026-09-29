@@ -29,6 +29,7 @@ first.
 """
 from __future__ import annotations
 
+import math
 from collections.abc import Hashable, Sequence
 from dataclasses import dataclass
 from typing import Generic, NamedTuple, Protocol, TypeVar, runtime_checkable
@@ -39,6 +40,7 @@ from scipy.special import expit, ndtr
 
 from kernelcore.candidate import Candidate as Candidate
 from kernelcore.pairwise import BIAS_SD, SPREAD_START, Z95, PairwiseFit, one_blas_thread
+from kernelcore.posterior import Posterior
 
 Item = TypeVar("Item", bound=Hashable)
 Instrument = TypeVar("Instrument", bound=Hashable)
@@ -167,6 +169,19 @@ class Target(Protocol[Item, Instrument]):
 
     def level(self, means: np.ndarray, variances: np.ndarray) -> float: ...
 
+    def posterior_level(self, post: Posterior[Item, Instrument]) -> float: ...
+
+
+def _rated_by(post: Posterior[Item, Instrument], instrument: Instrument,
+              items: Sequence[Item]) -> int | None:
+    """The instrument's index in `post` when it rated every one of `items`, else None: a level
+    is only defined over items the instrument has a rating for."""
+    if instrument not in post.data.instruments:
+        return None
+    i = post.index(instrument)
+    held = set(post.rated(i))
+    return i if all(t in held for t in items) else None
+
 
 def _distinct(items: tuple[Hashable, ...], least: int, what: str) -> None:
     if len(set(items)) != len(items) or len(items) < least:
@@ -229,6 +244,16 @@ class PercentileVariance(Generic[Item, Instrument]):
     def level(self, means: np.ndarray, variances: np.ndarray) -> float:
         return float(np.mean(Z95 * np.sqrt(np.maximum(variances, 0.0))))
 
+    def posterior_level(self, post: Posterior[Item, Instrument]) -> float:
+        """The mean half-width of the 95% credible intervals of the percentiles among `items`,
+        read from the draws. `inf` while any item is unrated."""
+        i = _rated_by(post, self.instrument, self.items)
+        if i is None:
+            return math.inf
+        _, d = post.percentile_draws(i, self.items)
+        lo, hi = np.percentile(d, [2.5, 97.5], axis=0)
+        return float(np.mean((hi - lo) / 2.0))
+
 
 @dataclass(frozen=True)
 class TopKMisorder(Generic[Item, Instrument]):
@@ -262,6 +287,20 @@ class TopKMisorder(Generic[Item, Instrument]):
 
     def level(self, means: np.ndarray, variances: np.ndarray) -> float:
         return float(self.score(means, variances))
+
+    def posterior_level(self, post: Posterior[Item, Instrument]) -> float:
+        """The expected number of pairs across the cut in the wrong order, from the draws: the
+        top k by posterior mean quality (q + u), and over each (i in it, j outside) the share of
+        draws in which j's quality exceeds i's. Ties in the ranking go to `items`' own order.
+        `inf` while any item is unrated."""
+        i = _rated_by(post, self.instrument, self.items)
+        if i is None:
+            return math.inf
+        q = post.quality_draws(i, self.items)                       # (draws, items)
+        order = np.argsort(-q.mean(axis=0), kind="stable")
+        top, rest = order[: self.k], order[self.k:]
+        wrong = q[:, rest][:, None, :] > q[:, top][:, :, None]      # (draws, k, n - k)
+        return float(np.sum(np.mean(wrong, axis=0)))
 
 
 def _row(space: Space[Item, Instrument], c: Candidate[Item, Instrument]) -> dict[int, float]:

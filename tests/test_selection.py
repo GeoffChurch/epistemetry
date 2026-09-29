@@ -4,6 +4,7 @@ computation of the same Laplace posterior with the candidate's Fisher informatio
 from __future__ import annotations
 
 import itertools
+import math
 
 import numpy as np
 import pytest
@@ -12,6 +13,7 @@ from scipy.special import expit, ndtr
 from kernelcore.pairwise import (
     PLUG_IN, Z95, Comparison, ComparisonData, Design, GridPoint, PairwiseFit, fit,
 )
+from kernelcore.posterior import Posterior, Sampling, sample
 from kernelcore.selection import (
     Candidate, PercentileVariance, Space, TopKMisorder, choose, level, predict, score_after,
 )
@@ -178,3 +180,49 @@ def test_choose_refuses_a_batch_of_nothing_and_returns_nothing_from_no_candidate
     with pytest.raises(ValueError, match="k"):
         choose(f, target, _candidates(f), 0)
     assert choose(f, target, [], 3) == ()
+
+
+def _rich_posterior() -> tuple[ComparisonData[str, str], Posterior[str, str]]:
+    cs, _ = simulate(np.random.default_rng(11), 8, ((0.3, 0.0, 9),), 400, sq=0.4)
+    data = data_of(cs, 8, 1)
+    return data, sample(data, Sampling(chains=2, warmup=300, draws=300))
+
+
+def test_the_percentile_level_is_the_mean_half_width_of_the_draws() -> None:
+    data, post = _rich_posterior()
+    items = data.items
+    _, d = post.percentile_draws(0, items)
+    lo, hi = np.percentile(d, [2.5, 97.5], axis=0)
+    got = PercentileVariance("instrument0", items).posterior_level(post)
+    assert abs(got - float(np.mean((hi - lo) / 2))) < 1e-12
+
+
+def test_the_percentile_level_agrees_with_the_curvature_where_the_data_are_plentiful() -> None:
+    data, post = _rich_posterior()
+    target = PercentileVariance("instrument0", data.items)
+    mode = level(fit(data, PLUG_IN), target)
+    assert 0.6 < target.posterior_level(post) / mode < 1.6
+
+
+def test_the_top_k_level_is_the_expected_misordered_pairs_of_the_draws() -> None:
+    data, post = _rich_posterior()
+    items, k = data.items, 3
+    q = post.quality_draws(0, items)
+    order = np.argsort(-q.mean(axis=0), kind="stable")
+    expect = sum(float(np.mean(q[:, j] > q[:, i])) for i in order[:k] for j in order[k:])
+    assert abs(TopKMisorder("instrument0", items, k).posterior_level(post) - expect) < 1e-12
+    mode = level(fit(data, PLUG_IN), TopKMisorder("instrument0", items, k))
+    assert 0.5 < expect / mode < 2.0
+
+
+def test_a_level_is_infinite_while_an_item_is_unrated() -> None:
+    """An item the instrument never compared is not one whose rating is uncertain but one that
+    has none, so no level is met. So is an instrument the fit has not seen."""
+    data, post = _rich_posterior()
+    cs = [Comparison(0, a, b, 1.0, 0.0, 0.0) for a, b in ((0, 1), (1, 2), (2, 3), (0, 3))]
+    sparse = sample(data_of(cs, 6, 1), Sampling(chains=2, warmup=200, draws=200))
+    items = tuple(f"item{i:03d}" for i in range(6))            # items 4 and 5 are unrated
+    assert PercentileVariance("instrument0", items).posterior_level(sparse) == math.inf
+    assert TopKMisorder("instrument0", items, 2).posterior_level(sparse) == math.inf
+    assert PercentileVariance("nobody", data.items).posterior_level(post) == math.inf
+    assert TopKMisorder("nobody", data.items, 2).posterior_level(post) == math.inf
