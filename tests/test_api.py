@@ -71,15 +71,10 @@ DEPENDENT_IMPORTS = {
 # constant a consumer is meant to read (the PC prior's rate, the interval's z, the term names) is
 # reachable from the top level like every other public symbol.
 CONSTANTS = {
-    # kernelcore.pairwise
-    "TERMS", "BIAS_SD", "SPREAD_FLOOR", "SPREAD_CAP", "SPREAD_START", "QUALITY_SPREAD_START",
-    "QUALITY_SPREAD_MODE", "INTEGRATED", "PLUG_IN", "Z95",
     # kernelcore.priors
     "PC_RATE",
     # kernelcore.checks
     "LOG_SCORE_CLIP",
-    # kernelcore.posterior
-    "SAMPLER_VERSION",
 }
 
 # The public INSTANCES: a Strategy built once, for a consumer to hand down (`SpreadPrior`s).

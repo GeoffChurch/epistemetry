@@ -25,14 +25,20 @@ re-exported here: ``load_originals`` (FLORES-corpus IO) and ``telephone_trajecto
 ``kernelcore/coherence.py``'s own module docstring documents as left behind in ``consumer``
 (panel/orchestration territory, Task 1.11/1.12), not numpy-only core numerics.
 
-``pairwise``, ``priors`` and ``checks`` came later (``docs/superpowers/specs/2026-09-25-pairwise-
-priors-checks-design.md``), shared by a consumer and a consumer. Their constants
-(``PC_RATE``, ``Z95``, ``TERMS``, ...) are public symbols too and are re-exported with them.
-``nuts`` is a numpy no-U-turn sampler over any log density with a gradient; it is how a consumer
-draws from the pairwise model's posterior. ``diagnostics`` says whether the chains mixed, and
-``Gate`` is what a fit must pass to be stored. ``posterior.sample`` draws the pairwise model's
-posterior with them and returns a ``Posterior``, which answers ``PairwiseFit``'s questions from
-the draws; ``Candidate`` is a comparison that could be made, shared by it and ``selection``.
+``priors`` and ``checks`` came later (``docs/superpowers/specs/2026-09-25-pairwise-priors-checks-
+design.md``), shared by a consumer and a consumer, and are re-exported with their
+constants (``PC_RATE``, ``LOG_SCORE_CLIP``).
+
+``pairwise`` and ``selection`` ARE NOT RE-EXPORTED: they are the modules that need scipy, and a
+consumer imports them by name (``from kernelcore.pairwise import fit``). Re-exporting
+``pairwise`` made every ``import kernelcore.priors`` load scipy's sparse, optimize and stats
+packages, 1.01 s where numpy alone takes 0.10, and a consumer imports ``priors`` and
+``checks`` on every command.
+
+The posterior modules follow the same rule: the numpy-only ``nuts`` (a no-U-turn sampler),
+``diagnostics`` (``Gate`` is what a fit must pass to be stored) and ``spread_priors`` are
+re-exported, while ``posterior`` (``from kernelcore.posterior import Sampling, sample``) and
+``candidate`` (``from kernelcore.candidate import Candidate``) build on ``pairwise`` and are imported by name.
 """
 from __future__ import annotations
 
@@ -46,7 +52,6 @@ from kernelcore.aggregate import (
     moment_prior,
 )
 from kernelcore.anchor import anchored_confirm, forward_accuracy
-from kernelcore.candidate import Candidate
 from kernelcore.checks import (
     LOG_SCORE_CLIP,
     CalibrationBin,
@@ -77,32 +82,6 @@ from kernelcore.moments import (
 )
 from kernelcore.nuts import ChainResult, LogpGrad, run_chain
 from kernelcore.opinion import MomentAcc, Opinion, merge, merge_moment
-from kernelcore.pairwise import (
-    BIAS_SD,
-    INTEGRATED,
-    PLUG_IN,
-    QUALITY_SPREAD_MODE,
-    QUALITY_SPREAD_START,
-    SPREAD_CAP,
-    SPREAD_FLOOR,
-    SPREAD_START,
-    TERMS,
-    Z95,
-    Comparison,
-    ComparisonData,
-    Curvature,
-    Design,
-    Estimate,
-    GridPoint,
-    InstrumentTerms,
-    PairwiseFit,
-    Spread,
-    Spreads,
-    fit,
-    fit_map,
-    refit_parameters,
-)
-from kernelcore.posterior import SAMPLER_VERSION, Posterior, Sampling, input_digest, sample
 from kernelcore.priors import PC_RATE, beta_shrink, pc_rate, shrink, shrink_chain
 from kernelcore.redundancy import (
     clip_bias,
@@ -191,30 +170,6 @@ __all__ = [
     "Consensus",
     "Confidence",
     "moment_prior",
-    # kernelcore.pairwise
-    "Comparison",
-    "ComparisonData",
-    "Design",
-    "Curvature",
-    "fit_map",
-    "fit",
-    "refit_parameters",
-    "PairwiseFit",
-    "Estimate",
-    "GridPoint",
-    "Spread",
-    "Spreads",
-    "InstrumentTerms",
-    "TERMS",
-    "BIAS_SD",
-    "SPREAD_FLOOR",
-    "SPREAD_CAP",
-    "SPREAD_START",
-    "QUALITY_SPREAD_START",
-    "QUALITY_SPREAD_MODE",
-    "INTEGRATED",
-    "PLUG_IN",
-    "Z95",
     # kernelcore.priors
     "pc_rate",
     "PC_RATE",
@@ -243,12 +198,4 @@ __all__ = [
     "PenalizedComplexity",
     "Pooled",
     "PENALIZED_COMPLEXITY",
-    # kernelcore.posterior
-    "Sampling",
-    "SAMPLER_VERSION",
-    "input_digest",
-    "sample",
-    "Posterior",
-    # kernelcore.candidate
-    "Candidate",
 ]

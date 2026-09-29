@@ -182,7 +182,8 @@ draws), **divergences** (the sampler did not fall off a cliff in the geometry), 
 near 0.95 means the data did not move it). `Gate` holds the first three to thresholds.
 
 ```python
-from kernelcore import Gate, Sampling, sample
+from kernelcore.diagnostics import Gate
+from kernelcore.posterior import Sampling, sample
 
 post = sample(data, Sampling(chains=4, warmup=1000, draws=1000))
 assert not Gate().violations(post.diagnostics())      # else: longer chains, not a wider interval
@@ -223,6 +224,11 @@ the package with only its declared dependencies, so a module importing
 anything undeclared fails there; adding a dependency is a deliberate edit to `pyproject.toml`.
 That is a fact about today, not a design commitment — nothing in the concepts above depends on
 it, and a torch backend for the batched reductions is a live option.
+
+Only `pairwise`, `selection` and the modules built on them (`posterior`, `candidate`) need scipy, and
+the package does not re-export them: import them by name (`from kernelcore.pairwise import fit`,
+`from kernelcore.posterior import sample`), and importing `kernelcore`, `priors` or `checks` loads
+numpy alone. `nuts`, `diagnostics` and `spread_priors` are numpy-only and are re-exported.
 
 **Typed.** The package ships `py.typed`, so a consumer's type checker reads its annotations, and
 CI runs `mypy --strict` over it first. `pairwise` is generic in the caller's labels:
