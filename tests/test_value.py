@@ -2,6 +2,7 @@
 refitting the posterior for each verdict, and on the cases a stop rule depends on."""
 from __future__ import annotations
 
+import itertools
 import math
 
 import numpy as np
@@ -40,20 +41,23 @@ def _loss_and_se(target: Target[str, str], post: Posterior[str, str]) -> tuple[f
             float(np.std(each, ddof=1) / math.sqrt(len(each))))
 
 
-@pytest.mark.parametrize("which", ["percentile", "top3"])
-def test_the_reweighted_value_agrees_with_refitting_for_each_verdict(which: str) -> None:
+def _target(which: str, items: tuple[str, ...]) -> Target[str, str]:
+    return (PercentileVariance("instrument0", items) if which == "percentile"
+            else TopKMisorder("instrument0", items, 3))
+
+
+def _refit_agreement(which: str, sampling: Sampling, allowance: float) -> None:
     """The exact value of one comparison: refit the posterior with each of its verdicts and
-    average the losses by the verdicts' predictive probabilities. The reweighted estimate must
-    agree within their combined standard error (no spike stands behind the margin: if this
-    fails, print both values and report them)."""
+    average the losses by the verdicts' predictive probabilities. Horizon 1 enumerates both
+    verdicts, so the reweighted value carries no pattern error; it must agree with the refit
+    within 3 combined standard errors plus `allowance` of the refit value."""
     cs, data = _store()
-    target: Target[str, str] = (PercentileVariance("instrument0", data.items) if which == "percentile"
-                                else TopKMisorder("instrument0", data.items, 3))
-    post = sample(data, S)
+    target = _target(which, data.items)
+    post = sample(data, sampling)
     pair = (0, 5)
     cand = Candidate(instrument="instrument0", first=f"item{pair[0]:03d}",
                      second=f"item{pair[1]:03d}", first_affine=0.0, second_affine=0.0)
-    look = value_of_calls(post, target, [cand], horizons=(1,), patterns=400, shortlist=1)
+    look = value_of_calls(post, target, [cand], horizons=(1,), shortlist=1)
     (h,) = look.horizons
     win = float(post.predict([cand])[0])
     now, se_now = _loss_and_se(target, post)
@@ -61,12 +65,101 @@ def test_the_reweighted_value_agrees_with_refitting_for_each_verdict(which: str)
     for won in (1.0, 0.0):
         extended = ComparisonData.of(data.items, data.instruments,
                                      [*cs, Comparison(0, pair[0], pair[1], won, 0.0, 0.0)])
-        after.append(_loss_and_se(target, sample(extended, S)))
+        after.append(_loss_and_se(target, sample(extended, sampling)))
     exact = now - (win * after[0][0] + (1 - win) * after[1][0])
     se_exact = math.sqrt(se_now ** 2 + (win * after[0][1]) ** 2 + ((1 - win) * after[1][1]) ** 2)
-    print(f"{which}: reweighted {h.value_per_call:.6f} +- {h.se:.6f}; "
+    print(f"{which} (D={post.n_draws}): reweighted {h.value_per_call:.6f} +- {h.se:.6f}; "
           f"refit {exact:.6f} +- {se_exact:.6f}")
-    assert abs(h.value_per_call - exact) <= 3 * math.hypot(h.se, se_exact) + 0.15 * abs(exact)
+    assert abs(h.value_per_call - exact) <= 3 * math.hypot(h.se, se_exact) + allowance * abs(exact)
+
+
+@pytest.mark.parametrize("which", ["percentile", "top3"])
+def test_the_reweighted_value_agrees_with_refitting_for_each_verdict(which: str) -> None:
+    """At test size the refits' own error is large next to the value (percentile: about 85%
+    of it), so this catches only gross disagreement; the slow variant below is the oracle. The
+    15% allowance is the slow variant's structural term with room for the small sample."""
+    _refit_agreement(which, S, 0.15)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("which", ["percentile", "top3"])
+def test_the_reweighted_value_agrees_with_large_refits(which: str) -> None:
+    """The oracle at a size where it can see a bias: 8 chains of 4,000 draws per posterior.
+    The 10% allowance is structural, not Monte Carlo: `PercentileVariance` reads a pair's own
+    effects (w, z) once the pair is compared, so the refit posteriors -- where (0, 5) has been
+    compared -- measure a percentile the reweighted draws cannot, whose effects the store never
+    touched. Measured at 16 x 4,000 draws: excluding the new pair's effects moves the refit
+    value from 0.000449 to 0.000421, about 6%. TopKMisorder reads no pair effects; it gets the
+    same allowance for one test body, and measured 0.068065 vs 0.067771 there."""
+    _refit_agreement(which, Sampling(chains=8, warmup=500, draws=4000), 0.10)
+
+
+def _seen(cs: list[Comparison], items: tuple[str, ...]) -> list[Candidate[str, str]]:
+    """Both orders of every pair the store compares: every effect they touch is in the data, so
+    their win probabilities per draw take nothing from a random stream and a test can recompute
+    them exactly. (Besides (0, 5), the store never compares (1, 4), by chance.)"""
+    pairs = {frozenset((c.first, c.second)) for c in cs}
+    return [Candidate(instrument="instrument0", first=items[a], second=items[b],
+                      first_affine=0.0, second_affine=0.0)
+            for a in range(len(items)) for b in range(len(items))
+            if a != b and frozenset((a, b)) in pairs]
+
+
+def _p(post: Posterior[str, str], picks: list[Candidate[str, str]]) -> np.ndarray:
+    return np.clip(post.win_draws(picks, np.random.default_rng(0)), 1e-12, 1.0 - 1e-12)
+
+
+@pytest.mark.parametrize("which", ["percentile", "top3"])
+def test_a_short_horizon_is_the_enumeration_of_its_verdict_patterns(which: str) -> None:
+    """Horizon 4 is exact: every one of its picks' 16 verdict patterns, each weighted by its
+    posterior predictive probability (the mean over draws of its likelihood)."""
+    cs, data = _store()
+    target = _target(which, data.items)
+    post = sample(data, S)
+    look = value_of_calls(post, target, _seen(cs, data.items))
+    h4 = look.horizons[0]
+    assert (h4.requested, h4.calls) == (4, 4) and math.isfinite(h4.se)
+    p = _p(post, list(look.picks[:4]))
+    ys = np.array(list(itertools.product([False, True], repeat=4)))
+    lik = np.prod(np.where(ys[:, None, :], p[None], 1.0 - p[None]), axis=2)       # (16, D)
+    x = target.loss_draws(post)
+    after = float(lik.mean(axis=1) @ target.losses(x, lik / lik.sum(axis=1, keepdims=True)))
+    exact = (look.loss_now - after) / 4
+    print(f"{which}: horizon 4 {h4.value_per_call:.9f}, enumerated {exact:.9f}")
+    assert math.isclose(h4.value_per_call, exact, rel_tol=1e-9)
+
+
+def test_the_picks_are_not_valued_on_the_patterns_that_chose_them() -> None:
+    """The winner's curse: greedy picks scored on the patterns that selected them look better
+    than they are (top-3, horizon 8: +58% before the fix, 2.9 reported standard errors). The
+    reported value must agree with the same picks re-valued on 4,000 fresh patterns, averaged
+    over four seeds. Both read the same draws, so the difference is pattern error alone and
+    the reported standard errors (which include the draws' own) are a conservative bound."""
+    cs, data = _store()
+    target = _target("top3", data.items)
+    post = sample(data, S)
+    x = target.loss_draws(post)
+    D = x.shape[0]
+    diffs, variances = [], []
+    for seed in range(4):
+        look = value_of_calls(post, target, _seen(cs, data.items), seed=seed)
+        h8 = look.horizons[1]
+        p = _p(post, list(look.picks[:8]))
+        rng = np.random.default_rng(100 + seed)
+        truth = rng.integers(0, D, 4000)
+        verdicts = rng.random((4000, 8)) < p[truth]
+        logw = np.zeros((4000, D))
+        for j in range(8):
+            logw += np.where(verdicts[:, j:j + 1], np.log(p[:, j])[None], np.log1p(-p[:, j])[None])
+        w = np.exp(logw - logw.max(axis=1, keepdims=True))
+        losses = target.losses(x, w / w.sum(axis=1, keepdims=True))
+        fresh = (look.loss_now - float(losses.mean())) / 8
+        fresh_se = float(losses.std(ddof=1)) / math.sqrt(4000) / 8
+        print(f"seed {seed}: reported {h8.value_per_call:.6f} +- {h8.se:.6f}; "
+              f"fresh {fresh:.6f} +- {fresh_se:.6f}")
+        diffs.append(h8.value_per_call - fresh)
+        variances.append(h8.se ** 2 + fresh_se ** 2)
+    assert abs(np.mean(diffs)) <= 3 * math.sqrt(sum(variances)) / len(diffs), diffs
 
 
 def test_a_pair_judged_many_times_is_worth_less_than_one_never_judged() -> None:
@@ -136,3 +229,18 @@ def test_collapsed_weights_give_an_infinite_standard_error() -> None:
     peaked = np.full((1, 100), -50.0)
     peaked[0, :5] = 0.0
     assert float(_effective_share(peaked)[0]) < COLLAPSE
+
+
+def test_a_horizon_whose_weights_collapse_reports_an_infinite_error() -> None:
+    """The guard's wiring: on a thin posterior (twelve comparisons) sixteen informative calls
+    leave the draws' mean effective share under `COLLAPSE`, so horizon 16 must not report a
+    finite error, while horizon 4 still does."""
+    cs, _ = simulate(np.random.default_rng(21), 6, ((0.3, 0.0, 9),), 12, sq=0.8)
+    data = data_of(cs, 6, 1)
+    post = sample(data, S)
+    target = PercentileVariance("instrument0", data.items)
+    cands = [Candidate(instrument="instrument0", first=a, second=b, first_affine=0.0,
+                       second_affine=0.0) for a in data.items for b in data.items if a != b]
+    h4, _, h16 = value_of_calls(post, target, cands).horizons
+    assert h16.calls == 16 and h16.se == math.inf, h16
+    assert math.isfinite(h4.se), h4

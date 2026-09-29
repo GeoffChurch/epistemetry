@@ -29,6 +29,7 @@ first.
 """
 from __future__ import annotations
 
+import itertools
 import math
 from collections.abc import Hashable, Sequence
 from dataclasses import dataclass
@@ -438,11 +439,33 @@ def _effective_share(logw: np.ndarray) -> np.ndarray:
     return np.asarray(1.0 / (np.sum(w * w, axis=-1) * w.shape[-1]))
 
 
+#: A horizon of at most this many calls is valued on EVERY verdict pattern of its picks (2^4 =
+#: 16), each weighted by its predictive probability, rather than on a sample of them (spec §3).
+ENUMERATE = 4
+
+
+def _uniform_loss(target: Target[Item, Instrument], x: np.ndarray) -> float:
+    return float(target.losses(x, np.full((1, x.shape[0]), 1.0 / x.shape[0]))[0])
+
+
+def _loss_after(target: Target[Item, Instrument], x: np.ndarray, logw: np.ndarray,
+                exact: bool) -> tuple[float, np.ndarray, np.ndarray]:
+    """The expected loss after a batch's verdicts, from each verdict pattern's log likelihood
+    under each draw, `logw` (Q, D); also each pattern's loss and its probability. `exact`: the
+    patterns are ALL of them, each weighted by its predictive probability (the mean over the
+    draws of its likelihood). Otherwise they were sampled from the predictive and count
+    equally."""
+    losses = target.losses(x, _normalised(logw))
+    prob = (np.exp(logw).mean(axis=1) if exact
+            else np.full(logw.shape[0], 1.0 / logw.shape[0]))
+    return float(prob @ losses), losses, prob
+
+
 @one_blas_thread
 def value_of_calls(post: Posterior[Item, Instrument], target: Target[Item, Instrument],
                    candidates: Sequence[Candidate[Item, Instrument]],
                    horizons: Sequence[int] = (4, 8, 16), *, patterns: int = 32,
-                   shortlist: int = 64, blocks: int = 10,
+                   evaluate_patterns: int = 512, shortlist: int = 64, blocks: int = 10,
                    seed: int | None = None) -> Lookahead[Item, Instrument]:
     """What judging more of `candidates` is expected to be worth, per call, for each horizon,
     and the calls in the order the posterior would judge them (spec §3, amended 2026-09-29).
@@ -451,16 +474,27 @@ def value_of_calls(post: Posterior[Item, Instrument], target: Target[Item, Instr
     hypothetical verdict is the draws reweighted by the probability each gave it; an effect the
     data never touched is drawn from its prior (`Posterior.win_draws`). Exact up to Monte Carlo
     error, which the standard error reports. Raises `Unrated` while any of the target's items is
-    unrated. Seeded from the posterior's digest unless `seed` is given."""
+    unrated. Seeded from the posterior's digest unless `seed` is given.
+
+    The picks are CHOSEN greedily on `patterns` verdict patterns and VALUED on patterns they
+    never saw: a horizon of at most `ENUMERATE` calls on every pattern of its picks, exactly,
+    a longer one on `evaluate_patterns` fresh ones from a separate stream. Valuing the picks on
+    the patterns that chose them is the winner's curse: measured on a top-3 target, it
+    overstated horizons 4-16 by 39-58%, two to three reported standard errors. Valuing costs
+    about two loss evaluations per fresh pattern and sampled horizon (the whole, then its
+    blocks) against the choice's ~`patterns` x `shortlist` per pick: measured with 30
+    candidates, the default 512 fresh patterns spend 15-50% of the choice's loss time, and cut
+    the patterns' share of a horizon-8 standard error to about that of the draws'."""
     if not horizons or min(horizons) < 1:
         raise ValueError(f"horizons must be positive, got {tuple(horizons)}")
     x = target.loss_draws(post)
     D = x.shape[0]
     cuts = _blocks(D, blocks)
-    loss_now = float(target.losses(x, np.full((1, D), 1.0 / D))[0])
+    loss_now = _uniform_loss(target, x)
     if not candidates:
         return Lookahead((), loss_now, tuple(Horizon(h, 0, 0.0, math.inf) for h in horizons))
-    rng = np.random.default_rng(int(post.digest[16:32], 16) if seed is None else seed)
+    root = np.random.SeedSequence(int(post.digest[16:32], 16) if seed is None else seed)
+    rng, value_rng = (np.random.default_rng(s) for s in root.spawn(2))
     p = np.clip(post.win_draws(candidates, rng), 1e-12, 1.0 - 1e-12)          # (D, C)
     c = p.shape[1]
     # each call alone, exactly: its two verdicts
@@ -477,7 +511,6 @@ def value_of_calls(post: Posterior[Item, Instrument], target: Target[Item, Instr
     # greedy: each next call the one whose verdicts leave the least expected loss
     logw = np.zeros((patterns, D))
     chosen: list[int] = []
-    after: list[np.ndarray] = []                                              # logw after each pick
     for _ in range(min(max(horizons), ps.shape[1])):
         rest = [j for j in range(ps.shape[1]) if j not in chosen]
         trial = logw[:, :, None] + loglik[:, :, rest]                         # (M, D, R)
@@ -486,20 +519,37 @@ def value_of_calls(post: Posterior[Item, Instrument], target: Target[Item, Instr
         best = int(np.argmin(expected))
         chosen.append(rest[best])
         logw = trial[:, :, best]
-        after.append(logw)
+    # value the picks on patterns that did not choose them
+    pk = ps[:, chosen]                                                        # (D, K)
+    lp, lq = np.log(pk), np.log1p(-pk)
+    calls = {h: min(h, len(chosen)) for h in horizons}
+    wanted = {k for k in calls.values() if k > ENUMERATE}
+    sampled: dict[int, np.ndarray] = {}                                       # k -> (Q, D)
+    if wanted:
+        truth = value_rng.integers(0, D, size=evaluate_patterns)
+        fresh = value_rng.random((evaluate_patterns, max(wanted))) < pk[truth, :max(wanted)]
+        acc = np.zeros((evaluate_patterns, D))
+        for j in range(max(wanted)):
+            acc = acc + np.where(fresh[:, j:j + 1], lp[None, :, j], lq[None, :, j])
+            if j + 1 in wanted:
+                sampled[j + 1] = acc
+    block_now = [_uniform_loss(target, x[b]) for b in cuts]
     out: list[Horizon] = []
     for h in horizons:
-        k = min(h, len(chosen))
-        lw = after[k - 1]
-        per_pattern = target.losses(x, _normalised(lw))                       # (M,)
-        value = (loss_now - float(per_pattern.mean())) / k
-        by_block = [(float(target.losses(x[b], np.full((1, b.stop - b.start),
-                                                        1.0 / (b.stop - b.start)))[0])
-                     - float(target.losses(x[b], _normalised(lw[:, b])).mean())) / k
-                    for b in cuts]
-        se = math.sqrt(float(np.var(by_block, ddof=1)) / len(cuts)
-                       + float(np.var(per_pattern, ddof=1)) / patterns / k ** 2)
-        if float(_effective_share(lw).mean()) < COLLAPSE:
+        k = calls[h]
+        exact = k <= ENUMERATE
+        if exact:
+            ys = np.array(list(itertools.product((0.0, 1.0), repeat=k)))       # (2^k, k)
+            lw = ys @ lp[:, :k].T + (1.0 - ys) @ lq[:, :k].T                   # (2^k, D)
+        else:
+            lw = sampled[k]
+        after, losses, prob = _loss_after(target, x, lw, exact)
+        value = (loss_now - after) / k
+        by_block = [(now_b - _loss_after(target, x[b], lw[:, b], exact)[0]) / k
+                    for now_b, b in zip(block_now, cuts, strict=True)]
+        pattern_var = 0.0 if exact else float(np.var(losses, ddof=1)) / len(losses) / k ** 2
+        se = math.sqrt(float(np.var(by_block, ddof=1)) / len(cuts) + pattern_var)
+        if float(prob @ _effective_share(lw)) < COLLAPSE:
             se = math.inf
         out.append(Horizon(h, k, value, se))
     return Lookahead(tuple(candidates[int(short[j])] for j in chosen), loss_now, tuple(out))
