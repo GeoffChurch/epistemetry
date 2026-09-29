@@ -126,6 +126,7 @@ from kernelcore.residual import (
     weighted_pearson_rows,
 )
 from kernelcore.spectral import DifferenceSpectrum, difference_spectrum
+from kernelcore.spread_priors import PENALIZED_COMPLEXITY, PenalizedComplexity, SpreadPrior
 from kernelcore.verdict import ConsensusResult, consensus_anomaly, verdict
 
 __all__ = [
@@ -233,4 +234,8 @@ __all__ = [
     "Diagnostics",
     "diagnose",
     "Gate",
+    # kernelcore.spread_priors
+    "SpreadPrior",
+    "PenalizedComplexity",
+    "PENALIZED_COMPLEXITY",
 ]

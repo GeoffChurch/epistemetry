@@ -1,0 +1,78 @@
+"""The prior over a model's random-effect spreads, as a Strategy.
+
+`kernelcore.pairwise` has four random-effect spreads per instrument (`TERMS`). Where the data are
+thin, what is assumed of them decides the answer, so it is an object chosen once, upstream, and
+handed to the sampler; the sampler never asks which it has (a consumer's
+docs/specs/2026-09-22-benchmark-design.md §5, §10).
+
+A prior OWNS the parameters that carry the spreads -- the `u` block of the sampler's position --
+so a prior with hyperparameters (`Pooled`) adds them there and nowhere else. It reports the log
+prior density of `u` with the Jacobian of `u -> spreads` included, and pulls the likelihood's
+gradient back through that map.
+
+`PenalizedComplexity` is the default: independent exponential priors on the spreads, at the rate
+that makes P(spread > 1) = 0.05 (Simpson et al., 2017). Its mode is zero, so a term is off unless
+the data demand it. Whether the offsets' scale should be learned across instruments instead is
+`Pooled`, and is measured before it is used.
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from typing import Protocol
+
+import numpy as np
+
+from kernelcore.priors import PC_RATE
+
+
+class SpreadPrior(Protocol):
+    def n_params(self, n_inst: int) -> int: ...
+
+    def start(self, n_inst: int, rng: np.random.Generator) -> np.ndarray: ...
+
+    def spreads(self, u: np.ndarray, n_inst: int) -> np.ndarray:
+        """`u` of shape (..., n_params) -> the spreads, (..., 4, n_inst)."""
+        ...
+
+    def logp_grad(self, u: np.ndarray, n_inst: int,
+                  g_ls: np.ndarray) -> tuple[float, np.ndarray]:
+        """The log prior density of `u` (Jacobians included), and its gradient plus `g_ls`
+        (the gradient of the rest of the log posterior with respect to the log spreads,
+        (4, n_inst)) pulled back to `u`."""
+        ...
+
+    def sample(self, rng: np.random.Generator, n_inst: int, n: int) -> np.ndarray:
+        """`n` draws of the spreads from the prior: (n, 4, n_inst)."""
+        ...
+
+    def record(self) -> dict[str, object]: ...
+
+
+@dataclass(frozen=True)
+class PenalizedComplexity:
+    rate: float = PC_RATE
+
+    def n_params(self, n_inst: int) -> int:
+        return 4 * n_inst
+
+    def start(self, n_inst: int, rng: np.random.Generator) -> np.ndarray:
+        return math.log(0.23) + 0.1 * rng.standard_normal(4 * n_inst)
+
+    def spreads(self, u: np.ndarray, n_inst: int) -> np.ndarray:
+        return np.asarray(np.exp(u)).reshape(*u.shape[:-1], 4, n_inst)
+
+    def logp_grad(self, u: np.ndarray, n_inst: int,
+                  g_ls: np.ndarray) -> tuple[float, np.ndarray]:
+        sig = np.exp(u)
+        return (float(np.sum(math.log(self.rate) - self.rate * sig + u)),
+                g_ls.ravel() + 1.0 - self.rate * sig)
+
+    def sample(self, rng: np.random.Generator, n_inst: int, n: int) -> np.ndarray:
+        return rng.exponential(1.0 / self.rate, size=(n, 4, n_inst))
+
+    def record(self) -> dict[str, object]:
+        return {"prior": "penalized_complexity", "rate": self.rate}
+
+
+PENALIZED_COMPLEXITY = PenalizedComplexity()

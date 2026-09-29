@@ -10,7 +10,9 @@ from typing import NamedTuple
 import numpy as np
 from scipy.special import expit
 
-from kernelcore.pairwise import Comparison, ComparisonData
+from kernelcore.pairwise import Comparison, ComparisonData, Design
+from kernelcore.posterior import Model
+from kernelcore.spread_priors import PENALIZED_COMPLEXITY
 
 
 class Truth(NamedTuple):
@@ -80,3 +82,15 @@ def data_of(comparisons: list[Comparison], n_item: int, n_inst: int) -> Comparis
     """The fit's input with placeholder labels: item i is `f"item{i:03d}"`."""
     return ComparisonData.of(tuple(f"item{i:03d}" for i in range(n_item)),
                              tuple(f"instrument{s}" for s in range(n_inst)), comparisons)
+
+
+def reference_problem() -> tuple[Design, Model, np.ndarray]:
+    """The fixed problem the autodiff reference (`experiments/autodiff_reference.py`) was
+    computed on: 5 items, 2 instruments, 40 comparisons, and a fixed point of the sampler's
+    position."""
+    cs, _ = simulate(np.random.default_rng(0), 5, ((0.3, 0.5, 0), (0.0, 0.0, 1)), 40,
+                     sw=0.3, su=0.3)
+    design = Design.of(data_of(cs, 5, 2))
+    model = Model(design, PENALIZED_COMPLEXITY)
+    rng = np.random.default_rng(1)
+    return design, model, model.start(rng) + 0.3 * rng.standard_normal(model.dim)

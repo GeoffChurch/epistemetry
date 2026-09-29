@@ -80,6 +80,12 @@ CONSTANTS = {
     "LOG_SCORE_CLIP",
 }
 
+# The public INSTANCES: a Strategy built once, for a consumer to hand down (`SpreadPrior`s).
+INSTANCES = {
+    # kernelcore.spread_priors
+    "PENALIZED_COMPLEXITY",
+}
+
 
 def test_api_surface_complete():
     assert kernelcore.__all__, "kernelcore.__all__ must not be empty"
@@ -87,6 +93,11 @@ def test_api_surface_complete():
         # `name` comes from iterating a declared list (an open set here), so dynamic access is
         # right -- and it has no default, so a listed-but-unbound name raises.
         obj = getattr(kernelcore, name)
+        if name in INSTANCES:
+            assert not isinstance(obj, type) and not callable(obj), (
+                f"kernelcore.{name} is declared an instance but is {obj!r}"
+            )
+            continue
         if name in CONSTANTS:
             assert isinstance(obj, (int, float, tuple)), (
                 f"kernelcore.{name} is declared a constant but is {obj!r}"
@@ -98,7 +109,8 @@ def test_api_surface_complete():
 
 
 def test_every_declared_constant_is_exported():
-    assert CONSTANTS <= set(kernelcore.__all__), CONSTANTS - set(kernelcore.__all__)
+    declared = CONSTANTS | INSTANCES
+    assert declared <= set(kernelcore.__all__), declared - set(kernelcore.__all__)
 
 
 def test_all_matches_reexports():

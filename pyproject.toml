@@ -54,6 +54,8 @@ files = [
     "tests/test_selection.py",
     "tests/test_nuts.py",
     "tests/test_diagnostics.py",
+    "tests/test_spread_priors.py",
+    "tests/test_posterior_model.py",
 ]
 
 [[tool.mypy.overrides]]
