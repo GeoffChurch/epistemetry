@@ -58,6 +58,7 @@ files = [
     "tests/test_posterior_model.py",
     "tests/test_posterior.py",
     "tests/test_posterior_calibration.py",
+    "tests/test_value.py",
 ]
 
 [[tool.mypy.overrides]]

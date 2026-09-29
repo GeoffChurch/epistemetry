@@ -401,6 +401,110 @@ def target_diagnostics(post: Posterior[Item, Instrument],
                     post.divergences)
 
 
+#: A value's weights have collapsed when their mean effective size is under this share of the
+#: draws (spec §3): its standard error is then infinite, so no stop is read from it.
+COLLAPSE = 0.1
+
+
+class Horizon(NamedTuple):
+    """One look-ahead horizon's value per call."""
+
+    requested: int            #: how many calls the horizon looks ahead
+    calls: int                #: how many it picked: fewer when the candidates ran out
+    value_per_call: float     #: the expected reduction of the target's loss, per call
+    se: float                 #: its Monte Carlo standard error; inf when the weights collapsed
+
+
+@dataclass(frozen=True)
+class Lookahead(Generic[Item, Instrument]):
+    """The calls a posterior would judge next, in greedy order, and what each horizon of them
+    is worth. A frozen dataclass rather than a generic NamedTuple: beartype (the shapecheck
+    hook) rejects a generic NamedTuple as a return annotation."""
+
+    picks: tuple[Candidate[Item, Instrument], ...]
+    loss_now: float
+    horizons: tuple[Horizon, ...]
+
+
+def _normalised(logw: np.ndarray) -> np.ndarray:
+    """Weights from log weights along the last axis, each row summing to 1."""
+    w = np.exp(logw - logw.max(axis=-1, keepdims=True))
+    return np.asarray(w / w.sum(axis=-1, keepdims=True))
+
+
+def _effective_share(logw: np.ndarray) -> np.ndarray:
+    """Kish's effective sample size of each row of weights, as a share of the row's length."""
+    w = _normalised(logw)
+    return np.asarray(1.0 / (np.sum(w * w, axis=-1) * w.shape[-1]))
+
+
+@one_blas_thread
+def value_of_calls(post: Posterior[Item, Instrument], target: Target[Item, Instrument],
+                   candidates: Sequence[Candidate[Item, Instrument]],
+                   horizons: Sequence[int] = (4, 8, 16), *, patterns: int = 32,
+                   shortlist: int = 64, blocks: int = 10,
+                   seed: int | None = None) -> Lookahead[Item, Instrument]:
+    """What judging more of `candidates` is expected to be worth, per call, for each horizon,
+    and the calls in the order the posterior would judge them (spec §3, amended 2026-09-29).
+
+    One new verdict multiplies the posterior by its likelihood, so the posterior after a
+    hypothetical verdict is the draws reweighted by the probability each gave it; an effect the
+    data never touched is drawn from its prior (`Posterior.win_draws`). Exact up to Monte Carlo
+    error, which the standard error reports. Raises `Unrated` while any of the target's items is
+    unrated. Seeded from the posterior's digest unless `seed` is given."""
+    if not horizons or min(horizons) < 1:
+        raise ValueError(f"horizons must be positive, got {tuple(horizons)}")
+    x = target.loss_draws(post)
+    D = x.shape[0]
+    cuts = _blocks(D, blocks)
+    loss_now = float(target.losses(x, np.full((1, D), 1.0 / D))[0])
+    if not candidates:
+        return Lookahead((), loss_now, tuple(Horizon(h, 0, 0.0, math.inf) for h in horizons))
+    rng = np.random.default_rng(int(post.digest[16:32], 16) if seed is None else seed)
+    p = np.clip(post.win_draws(candidates, rng), 1e-12, 1.0 - 1e-12)          # (D, C)
+    c = p.shape[1]
+    # each call alone, exactly: its two verdicts
+    alone = np.concatenate([p.T, 1.0 - p.T])                                  # (2C, D)
+    alone_loss = target.losses(x, alone / alone.sum(axis=1, keepdims=True))
+    win = p.mean(axis=0)
+    short = np.argsort(win * alone_loss[:c] + (1.0 - win) * alone_loss[c:],
+                       kind="stable")[: min(shortlist, c)]
+    ps = p[:, short]                                                          # (D, S)
+    # verdict patterns from the posterior predictive: a draw, then every call's verdict under it
+    truth = rng.integers(0, D, size=patterns)
+    verdicts = rng.random((patterns, ps.shape[1])) < ps[truth]                # (M, S)
+    loglik = np.where(verdicts[:, None, :], np.log(ps)[None], np.log1p(-ps)[None])  # (M, D, S)
+    # greedy: each next call the one whose verdicts leave the least expected loss
+    logw = np.zeros((patterns, D))
+    chosen: list[int] = []
+    after: list[np.ndarray] = []                                              # logw after each pick
+    for _ in range(min(max(horizons), ps.shape[1])):
+        rest = [j for j in range(ps.shape[1]) if j not in chosen]
+        trial = logw[:, :, None] + loglik[:, :, rest]                         # (M, D, R)
+        w = _normalised(np.moveaxis(trial, 1, 2)).reshape(-1, D)              # (M*R, D)
+        expected = target.losses(x, w).reshape(patterns, len(rest)).mean(axis=0)
+        best = int(np.argmin(expected))
+        chosen.append(rest[best])
+        logw = trial[:, :, best]
+        after.append(logw)
+    out: list[Horizon] = []
+    for h in horizons:
+        k = min(h, len(chosen))
+        lw = after[k - 1]
+        per_pattern = target.losses(x, _normalised(lw))                       # (M,)
+        value = (loss_now - float(per_pattern.mean())) / k
+        by_block = [(float(target.losses(x[b], np.full((1, b.stop - b.start),
+                                                        1.0 / (b.stop - b.start)))[0])
+                     - float(target.losses(x[b], _normalised(lw[:, b])).mean())) / k
+                    for b in cuts]
+        se = math.sqrt(float(np.var(by_block, ddof=1)) / len(cuts)
+                       + float(np.var(per_pattern, ddof=1)) / patterns / k ** 2)
+        if float(_effective_share(lw).mean()) < COLLAPSE:
+            se = math.inf
+        out.append(Horizon(h, k, value, se))
+    return Lookahead(tuple(candidates[int(short[j])] for j in chosen), loss_now, tuple(out))
+
+
 def _row(space: Space[Item, Instrument], c: Candidate[Item, Instrument]) -> dict[int, float]:
     """`Design.of`'s row for the candidate, over `space`'s columns."""
     row: dict[int, float] = {}
