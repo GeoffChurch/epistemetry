@@ -28,6 +28,8 @@ re-exported here: ``load_originals`` (FLORES-corpus IO) and ``telephone_trajecto
 ``pairwise``, ``priors`` and ``checks`` came later (``docs/superpowers/specs/2026-09-25-pairwise-
 priors-checks-design.md``), shared by a consumer and a consumer. Their constants
 (``PC_RATE``, ``Z95``, ``TERMS``, ...) are public symbols too and are re-exported with them.
+``nuts`` is a numpy no-U-turn sampler over any log density with a gradient; it is how a consumer
+draws from the pairwise model's posterior.
 """
 from __future__ import annotations
 
@@ -62,6 +64,7 @@ from kernelcore.moments import (
     weighted_median,
     weighted_quantile,
 )
+from kernelcore.nuts import ChainResult, LogpGrad, run_chain
 from kernelcore.opinion import MomentAcc, Opinion, merge, merge_moment
 from kernelcore.pairwise import (
     BIAS_SD,
@@ -212,4 +215,8 @@ __all__ = [
     "LOG_SCORE_CLIP",
     "stable_across_starts",
     "Stability",
+    # kernelcore.nuts
+    "run_chain",
+    "ChainResult",
+    "LogpGrad",
 ]
