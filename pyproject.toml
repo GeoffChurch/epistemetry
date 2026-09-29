@@ -53,6 +53,7 @@ files = [
     "tests/test_checks.py",
     "tests/test_selection.py",
     "tests/test_nuts.py",
+    "tests/test_diagnostics.py",
 ]
 
 [[tool.mypy.overrides]]

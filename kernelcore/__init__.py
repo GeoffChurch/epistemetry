@@ -29,7 +29,8 @@ re-exported here: ``load_originals`` (FLORES-corpus IO) and ``telephone_trajecto
 priors-checks-design.md``), shared by a consumer and a consumer. Their constants
 (``PC_RATE``, ``Z95``, ``TERMS``, ...) are public symbols too and are re-exported with them.
 ``nuts`` is a numpy no-U-turn sampler over any log density with a gradient; it is how a consumer
-draws from the pairwise model's posterior.
+draws from the pairwise model's posterior. ``diagnostics`` says whether the chains mixed, and
+``Gate`` is what a fit must pass to be stored.
 """
 from __future__ import annotations
 
@@ -57,6 +58,13 @@ from kernelcore.coherence import (
     half_life,
     hop0_pca_project,
     mean_pairwise_dispersion,
+)
+from kernelcore.diagnostics import (
+    Diagnostics,
+    Gate,
+    diagnose,
+    effective_sample_size,
+    split_r_hat,
 )
 from kernelcore.moments import (
     frame_reliability,
@@ -219,4 +227,10 @@ __all__ = [
     "run_chain",
     "ChainResult",
     "LogpGrad",
+    # kernelcore.diagnostics
+    "split_r_hat",
+    "effective_sample_size",
+    "Diagnostics",
+    "diagnose",
+    "Gate",
 ]
