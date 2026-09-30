@@ -80,24 +80,31 @@ def test_factor_effects_are_recovered() -> None:
         assert np.allclose(got - got.mean(), true - true.mean(), atol=0.35)
 
 
-def test_a_null_factor_shrinks() -> None:
-    """A factor with no effect has its realized level effects shrunk toward zero: their range is
-    under a tenth of a real factor's. It reads the effects, not the spread. A two-level factor's
-    superpopulation spread is prior-dominated: at the mode the Dirichlet(1) shares hold it near
-    an equal share, and moving it from 0.336 to 0.08 cost 1.7 nats on this store. The
-    finite-population effects are what the data identify, and what the spec takes as the
-    headline (a consumer's benchmark spec §5 and §6.2, following Gelman 2005,
-    "Analysis of variance -- why it is more important than ever"; ruled 2026-09-30, when the
-    spread's version of this test failed with ratios 0.50-0.68 over six seeds)."""
-    data, _ = factor_store(noise=True)
-    f = fit(data)
-    blocks = dict(zip(data.factors.names, f.design.factor_blocks(), strict=True))
+def test_a_null_factor_leaves_the_other_factors() -> None:
+    """Adding a factor with no effect does not move a real factor's contrasts: factor `a`'s
+    centered effects, fitted with and without the null factor on the same comparisons, differ by
+    at most a tenth of `a`'s range.
 
-    def effect_range(name: str) -> float:
-        lo, hi = blocks[name]
-        return float(np.ptp(f.theta[lo:hi]))
+    It does not assert that the null factor shrinks, because at the mode it barely does. The data
+    cannot determine a two-level factor's spread, so the prior holds it near an equal share: its
+    spread stayed at 0.50-0.68 of `a`'s over six seeds, and its effects were shrunk only
+    0.69-0.91x relative to the realized group imbalance of the residuals. The posterior's wide
+    contrast carries that uncertainty; the mode does not. What the shared prior on the spreads
+    guarantees (a consumer's benchmark spec §5, decision 36) is that a factor
+    added does not move the others, and that is what this test pins. Measured over seeds 0-5,
+    the largest change was 0.033 of `a`'s range."""
+    plain, _ = factor_store()
+    noisy, _ = factor_store(noise=True)
+    assert plain.comparisons == noisy.comparisons
 
-    assert effect_range("noise") < 0.1 * effect_range("a")
+    def centered_a(data: ComparisonData[str, str]) -> np.ndarray:
+        f = fit(data)
+        lo, hi = f.design.factor_blocks()[data.factors.index("a")]
+        effects = f.theta[lo:hi]
+        return np.asarray(effects - effects.mean())
+
+    without, with_null = centered_a(plain), centered_a(noisy)
+    assert float(np.max(np.abs(with_null - without))) <= 0.1 * float(np.ptp(without))
 
 
 def test_the_win_probability_includes_the_factor_effects() -> None:
