@@ -72,7 +72,7 @@ from kernelcore.diagnostics import (
     Gate,
     diagnose,
     effective_sample_size,
-    split_r_hat,
+    r_hat,
 )
 from kernelcore.moments import (
     frame_reliability,
@@ -188,7 +188,7 @@ __all__ = [
     "ChainResult",
     "LogpGrad",
     # kernelcore.diagnostics
-    "split_r_hat",
+    "r_hat",
     "effective_sample_size",
     "Diagnostics",
     "diagnose",

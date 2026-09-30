@@ -1,5 +1,7 @@
-"""Did the chains mix? Split R-hat and effective sample size (Vehtari et al., 2021, without the
-rank normalization), and a gate over them.
+"""Did the chains mix? The rank-normalized and folded split R-hat and the bulk and tail effective
+sample sizes of Vehtari, Gelman, Simpson, Carpenter and Bürkner (*Bayesian Analysis* 2021,
+arXiv:1903.08008), and a gate over them. numpy only: the package re-exports this module, and
+importing it must not load scipy.
 
 Every chain is split in two, so that a chain that drifts shows as two chains that disagree. The
 effective sample size follows Stan: the chains' pooled autocorrelation, summed by Geyer's initial
@@ -31,8 +33,6 @@ def _split(x: np.ndarray) -> _Split:
     Whether a component varies is decided on the draws themselves (their range), not on a
     variance computed from a mean that need not be exact: 1/3 repeated is constant, and
     a NaN is neither constant nor mixing."""
-    if x.shape[1] < 4:
-        raise ValueError(f"diagnostics need at least 4 draws per chain, got {x.shape[1]}")
     z = x.reshape(x.shape[0], x.shape[1], -1)
     n = z.shape[1] // 2
     finite = np.isfinite(z).all(axis=(0, 1))
@@ -41,7 +41,7 @@ def _split(x: np.ndarray) -> _Split:
     return _Split(np.concatenate([z[:, :n], z[:, n:2 * n]], axis=0), finite, constant)
 
 
-def split_r_hat(x: np.ndarray) -> np.ndarray:
+def _split_r_hat(x: np.ndarray) -> np.ndarray:
     """1 for a constant quantity, infinity for a non-finite one."""
     z, finite, constant = _split(x)
     n = z.shape[1]
@@ -55,7 +55,7 @@ def split_r_hat(x: np.ndarray) -> np.ndarray:
     return np.asarray(r).reshape(x.shape[2:])
 
 
-def effective_sample_size(x: np.ndarray) -> np.ndarray:
+def _ess(x: np.ndarray) -> np.ndarray:
     """The full sample for a constant quantity, 0 for a non-finite one."""
     z, finite, constant = _split(x)
     m, n, p = z.shape
@@ -84,6 +84,99 @@ def effective_sample_size(x: np.ndarray) -> np.ndarray:
     return out.reshape(x.shape[2:])
 
 
+#: Acklam's rational approximation to the normal quantile (relative error below 1.2e-9): numpy
+#: has no inverse of the normal CDF, and this module must not import scipy.
+_A = (-3.969683028665376e+01, 2.209460984245205e+02, -2.759285104469687e+02,
+      1.383577518672690e+02, -3.066479806614716e+01, 2.506628277459239e+00)
+_B = (-5.447609879822406e+01, 1.615858368580409e+02, -1.556989798598866e+02,
+      6.680131188771972e+01, -1.328068155288572e+01)
+_C = (-7.784894002430293e-03, -3.223964580411365e-01, -2.400758277161838e+00,
+      -2.549732539343734e+00, 4.374664141464968e+00, 2.938163982698783e+00)
+_D = (7.784695709041462e-03, 3.224671290700398e-01, 2.445134137142996e+00,
+      3.754408661907416e+00)
+_P_LOW = 0.02425
+
+
+def _polyval(coef: tuple[float, ...], x: np.ndarray) -> np.ndarray:
+    out = np.zeros_like(x)
+    for c in coef:
+        out = out * x + c
+    return out
+
+
+def _normal_quantile(p: np.ndarray) -> np.ndarray:
+    """The standard normal's quantile at each of `p`, all strictly inside (0, 1)."""
+    p = np.asarray(p, dtype=np.float64)
+    out = np.empty_like(p)
+    low, high = p < _P_LOW, p > 1.0 - _P_LOW
+    mid = ~(low | high)
+    q = p[mid] - 0.5
+    r = q * q
+    out[mid] = _polyval(_A, r) * q / (_polyval(_B, r) * r + 1.0)
+    for mask, sign, tail in ((low, 1.0, p[low]), (high, -1.0, 1.0 - p[high])):
+        s = np.sqrt(-2.0 * np.log(tail))
+        out[mask] = sign * _polyval(_C, s) / (_polyval(_D, s) * s + 1.0)
+    return out
+
+
+def _ranks(x: np.ndarray) -> np.ndarray:
+    """Each column's ranks down axis 0, from 1, ties given their average."""
+    n, p = x.shape
+    order = np.argsort(x, axis=0, kind="stable")
+    s = np.take_along_axis(x, order, axis=0)
+    new = np.ones((n, p), dtype=bool)
+    new[1:] = s[1:] != s[:-1]
+    group = np.cumsum(new, axis=0) - 1 + np.arange(p)[None, :] * n      # unique across columns
+    flat = group.ravel()
+    position = np.broadcast_to(np.arange(1.0, n + 1.0)[:, None], (n, p)).ravel()
+    mean = (np.bincount(flat, weights=position, minlength=n * p)
+            / np.maximum(np.bincount(flat, minlength=n * p), 1))
+    out = np.empty((n, p))
+    np.put_along_axis(out, order, mean[flat].reshape(n, p), axis=0)
+    return out
+
+
+def _rank_normalized(z: np.ndarray) -> np.ndarray:
+    """(chains, draws, P) -> the normal scores of each component's ranks over every draw of
+    every chain (Blom's offset, as Vehtari et al.)."""
+    c, d, p = z.shape
+    r = _ranks(z.reshape(c * d, p))
+    return _normal_quantile((r - 0.375) / (c * d + 0.25)).reshape(c, d, p)
+
+
+def _finite(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """(chains, draws, *shape) -> (chains, draws, P) with non-finite components zeroed, and which
+    components were finite. Every public statistic enters here, so this is where too few draws
+    are refused."""
+    if x.shape[1] < 4:
+        raise ValueError(f"diagnostics need at least 4 draws per chain, got {x.shape[1]}")
+    z = x.reshape(x.shape[0], x.shape[1], -1)
+    finite = np.isfinite(z).all(axis=(0, 1))
+    return np.where(finite, z, 0.0), finite
+
+
+def r_hat(x: np.ndarray) -> np.ndarray:
+    """The larger of the rank-normalized split R-hat and the same of the draws folded about
+    their median: a chain that agrees in location but not in scale fails the second. 1 for a
+    constant quantity, infinity for a non-finite one."""
+    z, finite = _finite(x)
+    folded = np.abs(z - np.median(z, axis=(0, 1)))
+    r = np.maximum(_split_r_hat(_rank_normalized(z)), _split_r_hat(_rank_normalized(folded)))
+    return np.asarray(np.where(finite, r, np.inf)).reshape(x.shape[2:])
+
+
+def effective_sample_size(x: np.ndarray) -> np.ndarray:
+    """The smaller of the bulk effective sample size (of the rank-normalized draws) and the
+    tail one (the smaller of the indicators of the 5% and 95% quantiles). The full sample for a
+    constant quantity, 0 for a non-finite one."""
+    z, finite = _finite(x)
+    pooled = z.reshape(-1, z.shape[2])
+    q05, q95 = np.quantile(pooled, [0.05, 0.95], axis=0)
+    bulk = _ess(_rank_normalized(z))
+    tail = np.minimum(_ess((z <= q05).astype(np.float64)), _ess((z <= q95).astype(np.float64)))
+    return np.asarray(np.where(finite, np.minimum(bulk, tail), 0.0)).reshape(x.shape[2:])
+
+
 class Diagnostics(NamedTuple):
     r_hat_max: float
     r_hat_worst: str
@@ -103,7 +196,7 @@ def diagnose(quantities: Mapping[str, np.ndarray], divergences: int) -> Diagnost
     (chains, draws, *shape), and which quantity they belong to."""
     r_max, r_name, e_min, e_name = 0.0, "", math.inf, ""
     for label, x in quantities.items():
-        r = np.atleast_1d(split_r_hat(x)).ravel()
+        r = np.atleast_1d(r_hat(x)).ravel()
         e = np.atleast_1d(effective_sample_size(x)).ravel()
         i, j = int(np.argmax(r)), int(np.argmin(e))
         if float(r[i]) > r_max:
