@@ -441,12 +441,11 @@ class Estimate(NamedTuple):
 
 
 class Spread(NamedTuple):
-    """A spread and its 95% interval. `lo` and `hi` are None where an interval is not defined;
-    `Posterior` always defines them."""
+    """A spread and its 95% interval."""
 
     value: float
-    lo: float | None
-    hi: float | None
+    lo: float
+    hi: float
 
 
 class Spreads(NamedTuple):

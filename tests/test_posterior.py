@@ -68,7 +68,7 @@ def test_the_order_advantage_is_recovered_within_its_interval() -> None:
     assert t.order_advantage.lo < 0.8 < t.order_advantage.hi
     assert abs(t.order_advantage.value - 0.8) < 0.35
     for sp in t.spreads:
-        assert sp.lo is not None and sp.hi is not None and sp.lo <= sp.value <= sp.hi
+        assert sp.lo <= sp.value <= sp.hi
 
 
 def test_the_prior_mass_marks_a_spread_the_data_did_not_move() -> None:
