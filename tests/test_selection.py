@@ -14,8 +14,8 @@ from scipy.special import expit, ndtr
 from kernelcore.pairwise import Z95, Comparison, ComparisonData, Design, PairwiseFit, fit
 from kernelcore.posterior import Posterior, Sampling, sample
 from kernelcore.selection import (
-    Candidate, ContrastVariance, PercentileVariance, Reading, Space, TopKMisorder, Unrated,
-    choose, covers, level, level_reading, predict, score_after, target_diagnostics,
+    Candidate, Contrast, ContrastVariance, PercentileVariance, Reading, Space, TopKMisorder,
+    Unrated, choose, covers, level, level_reading, predict, score_after, target_diagnostics,
 )
 from tests.pairwise_sim import data_of, factor_store, simulate
 
@@ -291,7 +291,8 @@ def _factor_fit() -> PairwiseFit[str, str]:
     return fit(data)
 
 
-CONTRASTS = (("a", "a0", "a1"), ("a", "a0", "a2"), ("a", "a1", "a2"), ("b", "b0", "b1"))
+CONTRASTS = (Contrast("a", "a0", "a1"), Contrast("a", "a0", "a2"),
+             Contrast("a", "a1", "a2"), Contrast("b", "b0", "b1"))
 
 
 def test_a_quality_is_its_residual_and_its_levels() -> None:
@@ -327,10 +328,11 @@ def test_contrast_variance_scores_as_the_dense_posterior_does() -> None:
     sigma = _dense(f)
     d = f.design
     G = np.zeros((len(CONTRASTS), d.n))
-    for r, (name, a, b) in enumerate(CONTRASTS):
-        fi = f.data.factors.index(name)
+    for r, con in enumerate(CONTRASTS):
+        fi = f.data.factors.index(con.factor)
         lo = d.factor_blocks()[fi][0]
-        ca, cb = lo + f.data.factors.levels[fi].index(a), lo + f.data.factors.levels[fi].index(b)
+        labels = f.data.factors.levels[fi]
+        ca, cb = lo + labels.index(con.a), lo + labels.index(con.b)
         p = float(expit(f.theta[ca] - f.theta[cb]))
         G[r, ca], G[r, cb] = p * (1 - p), -p * (1 - p)
     w = np.array([1 / 6, 1 / 6, 1 / 6, 1 / 2])
@@ -356,7 +358,11 @@ def test_a_contrast_level_is_the_weighted_half_width_of_the_draws() -> None:
 def test_a_contrast_target_needs_a_contrast_and_names_an_unknown_level() -> None:
     with pytest.raises(ValueError, match="contrast"):
         ContrastVariance(INST, ("item000", "item001"), ())
+    with pytest.raises(ValueError, match=r"Contrast\(factor='a', a='a0', b='a1'\) and "
+                       r"Contrast\(factor='a', a='a1', b='a0'\) are the same pair"):
+        ContrastVariance(INST, ("item000", "item001"),
+                         (Contrast("a", "a0", "a1"), Contrast("a", "a1", "a0")))
     data, _ = factor_store(n=100)
     post = sample(data, Sampling(chains=1, warmup=50, draws=20))
     with pytest.raises(ValueError, match="a9"):
-        ContrastVariance(INST, data.items, (("a", "a0", "a9"),)).loss_draws(post)
+        ContrastVariance(INST, data.items, (Contrast("a", "a0", "a9"),)).loss_draws(post)

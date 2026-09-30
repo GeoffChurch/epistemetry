@@ -21,6 +21,7 @@ never rated, an item never seen, or come from an instrument the fit never saw. I
 parameters enter at their prior: mean zero, independent of everything else, with variance
 - the total spread squared for an item the fit has not seen (its levels are not in the fit);
 - a factor's spread squared for a level the fit has not seen;
+- the total spread squared for a level of a factor the fit lacks;
 - BIAS_SD squared for the order advantage and the affinity bonus;
 - the instrument's own spread squared for each random effect;
 - SPREAD_START squared where the instrument has no spreads yet.
@@ -422,39 +423,56 @@ class TopKMisorder(Generic[Item, Instrument]):
         return self.level_of(self.loss_draws(post))
 
 
+class Contrast(NamedTuple):
+    """One within-factor contrast: P(an otherwise identical item at level a beats one at b)."""
+
+    factor: str
+    a: str
+    b: str
+
+
 @dataclass(frozen=True)
 class ContrastVariance(Generic[Item, Instrument]):
     """The mean posterior variance of within-factor contrasts (spec §3, decision 31): for each
-    `(factor, a, b)` of `contrasts`, P(an otherwise identical item at level a beats one at b) =
-    expit(beta_a - beta_b), averaged per factor and then across factors, so a factor with many
-    levels counts as much as one with two. Its level is the same average of the contrasts' 95%
-    half-widths. The caller names the contrasts (consumer: every pair of levels its eligible
-    items hold, per recorded factor); `instrument` and `items` are what a run judges, and a
-    level is read only once every item is rated, as for the other targets."""
+    `Contrast(factor, a, b)` of `contrasts`, P(an otherwise identical item at level a beats one
+    at b) = expit(beta_a - beta_b), averaged per factor and then across factors, so a factor with
+    many levels counts as much as one with two. Its level is the same average of the contrasts'
+    95% half-widths. The caller names the contrasts (consumer: every pair of levels its eligible
+    items hold, per recorded factor), each pair once in one order; `instrument` and `items` are
+    what a run judges, and a level is read only once every item is rated, as for the other
+    targets."""
 
     instrument: Instrument
     items: tuple[Item, ...]
-    contrasts: tuple[tuple[str, str, str], ...]
+    contrasts: tuple[Contrast, ...]
 
     def __post_init__(self) -> None:
         _distinct(self.items, 2, "a contrast target")
         if not self.contrasts:
             raise ValueError("a contrast target needs at least one contrast")
-        if (len(set(self.contrasts)) != len(self.contrasts)
-                or any(a == b for _, a, b in self.contrasts)):
-            raise ValueError(
-                f"contrasts must be distinct pairs of distinct levels: {self.contrasts}")
+        seen: dict[tuple[str, frozenset[str]], Contrast] = {}
+        for c in self.contrasts:
+            if c.a == c.b:
+                raise ValueError(f"contrast {c} compares level {c.a!r} of factor {c.factor!r} "
+                                 "with itself")
+            key = (c.factor, frozenset((c.a, c.b)))
+            if key in seen:
+                raise ValueError(f"{seen[key]} and {c} are the same pair of levels of factor "
+                                 f"{c.factor!r}: it would count twice in its factor's average")
+            seen[key] = c
 
     def _weights(self) -> np.ndarray:
-        per = {f: sum(1 for g, _, _ in self.contrasts if g == f) for f, _, _ in self.contrasts}
-        return np.array([1.0 / (len(per) * per[f]) for f, _, _ in self.contrasts])
+        per: dict[str, int] = {}
+        for c in self.contrasts:
+            per[c.factor] = per.get(c.factor, 0) + 1
+        return np.array([1.0 / (len(per) * per[c.factor]) for c in self.contrasts])
 
     def functionals(self, f: PairwiseFit[Item, Instrument],
                     space: Space[Item, Instrument]) -> Functionals:
         rows: list[dict[int, float]] = []
         means: list[float] = []
-        for name, a, b in self.contrasts:
-            ca, cb = space.level(name, a), space.level(name, b)
+        for c in self.contrasts:
+            ca, cb = space.level(c.factor, c.a), space.level(c.factor, c.b)
             p = float(expit(space.mean(ca) - space.mean(cb)))
             rows.append({ca: p * (1 - p), cb: -p * (1 - p)})
             means.append(p)
@@ -469,13 +487,13 @@ class ContrastVariance(Generic[Item, Instrument]):
     def loss_draws(self, post: Posterior[Item, Instrument]) -> np.ndarray:
         _index_rating(post, self.instrument, self.items)
         cols = []
-        for name, a, b in self.contrasts:
-            labels, e = post.effect_draws(name)
-            for label in (a, b):
+        for c in self.contrasts:
+            labels, e = post.effect_draws(c.factor)
+            for label in (c.a, c.b):
                 if label not in labels:
-                    raise ValueError(f"level {label!r} of factor {name!r} is held by no item in "
-                                     "the data")
-            cols.append(expit(e[:, labels.index(a)] - e[:, labels.index(b)]))
+                    raise ValueError(f"level {label!r} of factor {c.factor!r} is held by no item "
+                                     "in the data")
+            cols.append(expit(e[:, labels.index(c.a)] - e[:, labels.index(c.b)]))
         return np.column_stack(cols)
 
     def losses(self, draws: np.ndarray, weights: np.ndarray) -> np.ndarray:

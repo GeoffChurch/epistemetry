@@ -12,8 +12,8 @@ from kernelcore.candidate import Candidate
 from kernelcore.pairwise import Comparison, ComparisonData
 from kernelcore.posterior import Posterior, Sampling, sample
 from kernelcore.selection import (
-    COLLAPSE, ContrastVariance, Lookahead, PercentileVariance, Target, TopKMisorder, _blocks,
-    _effective_share, value_of_calls,
+    COLLAPSE, Contrast, ContrastVariance, Lookahead, PercentileVariance, Target, TopKMisorder,
+    _blocks, _effective_share, value_of_calls,
 )
 from tests.pairwise_sim import data_of, factor_store, simulate
 
@@ -30,7 +30,8 @@ def _store() -> tuple[list[Comparison], ComparisonData[str, str]]:
 
 
 #: Every contrast of `factor_store`'s two factors.
-CONTRASTS = (("a", "a0", "a1"), ("a", "a0", "a2"), ("a", "a1", "a2"), ("b", "b0", "b1"))
+CONTRASTS = (Contrast("a", "a0", "a1"), Contrast("a", "a0", "a2"),
+             Contrast("a", "a1", "a2"), Contrast("b", "b0", "b1"))
 
 
 def _store_for(which: str) -> tuple[list[Comparison], ComparisonData[str, str]]:
