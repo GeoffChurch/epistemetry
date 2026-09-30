@@ -14,10 +14,10 @@ from scipy.special import expit, ndtr
 from kernelcore.pairwise import Z95, Comparison, ComparisonData, Design, PairwiseFit, fit
 from kernelcore.posterior import Posterior, Sampling, sample
 from kernelcore.selection import (
-    Candidate, PercentileVariance, Reading, Space, TopKMisorder, Unrated, choose, covers, level,
-    level_reading, predict, score_after, target_diagnostics,
+    Candidate, ContrastVariance, PercentileVariance, Reading, Space, TopKMisorder, Unrated,
+    choose, covers, level, level_reading, predict, score_after, target_diagnostics,
 )
-from tests.pairwise_sim import data_of, simulate
+from tests.pairwise_sim import data_of, factor_store, simulate
 
 INST = "instrument0"
 
@@ -54,7 +54,8 @@ def _row(f: PairwiseFit[str, str], c: Candidate[str, str]) -> np.ndarray:
     """The candidate's design row, from `Design.of` on the data with it appended (it names no
     new parameter, so the layout is the fit's)."""
     new = Comparison(0, f.data.items.index(c.first), f.data.items.index(c.second), 1.0, 0.0, 0.0)
-    data = ComparisonData.of(f.data.items, f.data.instruments, [*f.data.comparisons, new])
+    data = ComparisonData.of(f.data.items, f.data.instruments, [*f.data.comparisons, new],
+                             f.data.factors)
     d = Design.of(data)
     assert d.n == f.design.n
     return d.J.toarray()[list(data.comparisons).index(new)]
@@ -283,3 +284,79 @@ def test_target_diagnostics_read_only_the_target_draws() -> None:
     d = target_diagnostics(post, PercentileVariance("instrument0", data.items))
     assert d.r_hat_worst.startswith("target") and d.ess_worst.startswith("target")
     assert d.divergences == post.divergences
+
+
+def _factor_fit() -> PairwiseFit[str, str]:
+    data, _ = factor_store(n=400)
+    return fit(data)
+
+
+CONTRASTS = (("a", "a0", "a1"), ("a", "a0", "a2"), ("a", "a1", "a2"), ("b", "b0", "b1"))
+
+
+def test_a_quality_is_its_residual_and_its_levels() -> None:
+    f = _factor_fit()
+    space = Space(f)
+    row = space.quality("item005")                   # levels a2, b1
+    d = f.design
+    a2 = d.factor_blocks()[0][0] + 2
+    b1 = d.factor_blocks()[1][0] + 1
+    assert row == {5: 1.0, a2: 1.0, b1: 1.0}
+    assert abs(space.value(row) - float(d.quality(f.theta)[5])) < 1e-12
+
+
+def test_percentiles_read_the_factor_effects() -> None:
+    f = _factor_fit()
+    target = PercentileVariance(INST, f.data.items)
+    means = target.functionals(f, Space(f)).means
+    for j, t in enumerate(f.data.items):
+        direct = np.mean([f.win_probability(0, t, r) for r in f.data.items if r != t])
+        assert abs(means[j] - direct) < 1e-12
+
+
+def test_contrast_variance_weighs_each_factor_equally() -> None:
+    target = ContrastVariance(INST, tuple(f"item{i:03d}" for i in range(12)), CONTRASTS)
+    v = np.array([1.0, 2.0, 3.0, 4.0])
+    assert target.score(np.zeros(4), v) == pytest.approx(0.5 * 2.0 + 0.5 * 4.0)
+
+
+def test_contrast_variance_scores_as_the_dense_posterior_does() -> None:
+    f = _factor_fit()
+    target = ContrastVariance(INST, f.data.items, CONTRASTS)
+    cands = _candidates(f)[:20]
+    sigma = _dense(f)
+    d = f.design
+    G = np.zeros((len(CONTRASTS), d.n))
+    for r, (name, a, b) in enumerate(CONTRASTS):
+        fi = f.data.factors.index(name)
+        lo = d.factor_blocks()[fi][0]
+        ca, cb = lo + f.data.factors.levels[fi].index(a), lo + f.data.factors.levels[fi].index(b)
+        p = float(expit(f.theta[ca] - f.theta[cb]))
+        G[r, ca], G[r, cb] = p * (1 - p), -p * (1 - p)
+    w = np.array([1 / 6, 1 / 6, 1 / 6, 1 / 2])
+
+    def score(s: np.ndarray) -> float:
+        return float(w @ np.einsum("ij,jk,ik->i", G, s, G))
+
+    brute = np.array([score(_after(sigma, _row(f, c), f.theta)) for c in cands])
+    assert np.max(np.abs(score_after(f, target, cands) - brute)) < 1e-9
+
+
+def test_a_contrast_level_is_the_weighted_half_width_of_the_draws() -> None:
+    data, _ = factor_store(n=300)
+    post = sample(data, Sampling(chains=2, warmup=300, draws=300))
+    target = ContrastVariance(INST, data.items, CONTRASTS)
+    x = target.loss_draws(post)
+    assert x.shape == (post.n_draws, 4)
+    lo, hi = np.percentile(x, [2.5, 97.5], axis=0)
+    w = np.array([1 / 6, 1 / 6, 1 / 6, 1 / 2])
+    assert target.posterior_level(post) == pytest.approx(float(w @ ((hi - lo) / 2)))
+
+
+def test_a_contrast_target_needs_a_contrast_and_names_an_unknown_level() -> None:
+    with pytest.raises(ValueError, match="contrast"):
+        ContrastVariance(INST, ("item000", "item001"), ())
+    data, _ = factor_store(n=100)
+    post = sample(data, Sampling(chains=1, warmup=50, draws=20))
+    with pytest.raises(ValueError, match="a9"):
+        ContrastVariance(INST, data.items, (("a", "a0", "a9"),)).loss_draws(post)

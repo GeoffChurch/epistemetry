@@ -19,7 +19,8 @@ mixed over the grid.
 **New parameters.** A candidate may compare a pair its instrument never compared, an item it
 never rated, an item never seen, or come from an instrument the fit never saw. Its new
 parameters enter at their prior: mean zero, independent of everything else, with variance
-- the quality spread squared for q;
+- the total spread squared for an item the fit has not seen (its levels are not in the fit);
+- a factor's spread squared for a level the fit has not seen;
 - BIAS_SD squared for the order advantage and the affinity bonus;
 - the instrument's own spread squared for each random effect;
 - SPREAD_START squared where the instrument has no spreads yet.
@@ -31,7 +32,7 @@ from __future__ import annotations
 
 import itertools
 import math
-from collections.abc import Hashable, Sequence
+from collections.abc import Hashable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Generic, NamedTuple, Protocol, TypeVar, runtime_checkable
 
@@ -94,12 +95,36 @@ class Space(Generic[Item, Instrument]):
         s = self._inst.get(instrument)
         return SPREAD_START if s is None else float(self.fit.spreads[term, s])
 
-    def q(self, item: Item) -> int:
+    def quality(self, item: Item) -> dict[int, float]:
+        """The columns an item's quality is the sum of: for an item the fit has, its residual and
+        each level it holds; for one it has not, one new column at the total spread's prior,
+        since its levels are not in the fit."""
         t = self._item.get(item)
         if t is not None:
-            return t
+            d = self.fit.design
+            row = {t: 1.0}
+            for off, level in zip(d.factors.offsets(), d.factors.level_of[t], strict=True):
+                row[d.o_b + off + level] = 1.0
+            return row
         self._order.setdefault(item, len(self._order))
-        return self._allocate(("q", item), self.fit.quality.total ** 2)
+        return {self._allocate(("q", item), self.fit.quality.total ** 2): 1.0}
+
+    def level(self, factor: str, label: str) -> int:
+        """A factor level's column: the fit's, or a new one at the factor's prior -- its spread
+        squared, or the total's for a factor the fit does not have."""
+        fd = self.fit.design.factors
+        if factor in fd.names:
+            f = fd.index(factor)
+            if label in fd.levels[f]:
+                lo = self.fit.design.factor_blocks()[f][0]
+                return lo + fd.levels[f].index(label)
+            return self._allocate(("level", factor, label),
+                                  float(self.fit.quality.factors[f]) ** 2)
+        return self._allocate(("level", factor, label), self.fit.quality.total ** 2)
+
+    def value(self, row: Mapping[int, float]) -> float:
+        """A linear combination of columns at the fit."""
+        return sum(c * self.mean(col) for col, c in row.items())
 
     def alpha(self, instrument: Instrument) -> int:
         s = self._inst.get(instrument)
@@ -126,8 +151,8 @@ class Space(Generic[Item, Instrument]):
                 else self._allocate(("v", item, instrument), self._spread(1, instrument) ** 2))
 
     def _oriented(self, a: Item, b: Item) -> tuple[Item, Item, float]:
-        self.q(a)
-        self.q(b)
+        self.quality(a)
+        self.quality(b)
         return (a, b, 1.0) if self._order[a] < self._order[b] else (b, a, -1.0)
 
     def compared(self, a: Item, b: Item, instrument: Instrument) -> tuple[int, int, float] | None:
@@ -233,6 +258,11 @@ def _index_rating(post: Posterior[Item, Instrument], instrument: Instrument,
     return i
 
 
+def _add(row: dict[int, float], col: int, value: float) -> None:
+    """Accumulate `value` on a sparse row's column: two items' shared levels cancel."""
+    row[col] = row.get(col, 0.0) + value
+
+
 def _distinct(items: tuple[Hashable, ...], least: int, what: str) -> None:
     if len(set(items)) != len(items) or len(items) < least:
         raise ValueError(f"{what} needs at least {least} distinct items, got {len(items)}")
@@ -268,18 +298,22 @@ class PercentileVariance(Generic[Item, Instrument]):
             for r in self.items:
                 if r == t:
                     continue
-                qt, qr, ut, ur = space.q(t), space.q(r), space.u(t, s), space.u(r, s)
+                qt, qr = space.quality(t), space.quality(r)
+                ut, ur = space.u(t, s), space.u(r, s)
                 vt, vr = space.v(t, s), space.v(r, s)
                 pair = space.compared(t, r, s)
                 w, z, o = (0.0, 0.0, 0.0) if pair is None else (m(pair[0]), m(pair[1]), pair[2])
-                delta = m(qt) + m(ut) - m(qr) - m(ur)
+                delta = space.value(qt) + m(ut) - space.value(qr) - m(ur)
                 p1 = float(expit(delta + m(a) + m(vt) + o * w + z))
                 p2 = float(expit(-delta + m(a) + m(vr) - o * w + z))
                 acc += 0.5 * (p1 + 1.0 - p2)
                 c1, c2 = 0.5 * p1 * (1 - p1), -0.5 * p2 * (1 - p2)
                 dd = c1 - c2
-                for col, value in ((qt, dd), (qr, -dd), (ut, dd), (ur, -dd), (a, c1 + c2),
-                                   (vt, c1), (vr, c2)):
+                for col, c in qt.items():
+                    add(col, dd * c)
+                for col, c in qr.items():
+                    add(col, -dd * c)
+                for col, value in ((ut, dd), (ur, -dd), (a, c1 + c2), (vt, c1), (vr, c2)):
                     add(col, value)
                 if pair is not None:
                     add(pair[0], o * dd)
@@ -335,12 +369,23 @@ class TopKMisorder(Generic[Item, Instrument]):
     def functionals(self, f: PairwiseFit[Item, Instrument],
                     space: Space[Item, Instrument]) -> Functionals:
         s = self.instrument
-        quality = {t: space.mean(space.q(t)) + space.mean(space.u(t, s)) for t in self.items}
+        quality = {t: space.value(space.quality(t)) + space.mean(space.u(t, s))
+                   for t in self.items}
         ranked = sorted(self.items, key=lambda t: -quality[t])
         top, rest = ranked[: self.k], ranked[self.k:]
-        rows = tuple({space.q(a): 1.0, space.u(a, s): 1.0, space.q(b): -1.0, space.u(b, s): -1.0}
-                     for a in top for b in rest)
-        return Functionals(rows, np.array([quality[a] - quality[b] for a in top for b in rest]))
+        rows: list[dict[int, float]] = []
+        for a in top:
+            for b in rest:
+                row: dict[int, float] = {}
+                for col, c in space.quality(a).items():
+                    _add(row, col, c)
+                _add(row, space.u(a, s), 1.0)
+                for col, c in space.quality(b).items():
+                    _add(row, col, -c)
+                _add(row, space.u(b, s), -1.0)
+                rows.append(row)
+        return Functionals(tuple(rows),
+                           np.array([quality[a] - quality[b] for a in top for b in rest]))
 
     def score(self, means: np.ndarray, variances: np.ndarray) -> np.ndarray:
         m = means if variances.ndim == 1 else means[:, None]
@@ -372,6 +417,77 @@ class TopKMisorder(Generic[Item, Instrument]):
     def posterior_level(self, post: Posterior[Item, Instrument]) -> float:
         """The expected number of pairs across the cut in the wrong order, from the draws (see
         `losses`). `inf` while any item is unrated."""
+        if not covers(post, self):
+            return math.inf
+        return self.level_of(self.loss_draws(post))
+
+
+@dataclass(frozen=True)
+class ContrastVariance(Generic[Item, Instrument]):
+    """The mean posterior variance of within-factor contrasts (spec §3, decision 31): for each
+    `(factor, a, b)` of `contrasts`, P(an otherwise identical item at level a beats one at b) =
+    expit(beta_a - beta_b), averaged per factor and then across factors, so a factor with many
+    levels counts as much as one with two. Its level is the same average of the contrasts' 95%
+    half-widths. The caller names the contrasts (consumer: every pair of levels its eligible
+    items hold, per recorded factor); `instrument` and `items` are what a run judges, and a
+    level is read only once every item is rated, as for the other targets."""
+
+    instrument: Instrument
+    items: tuple[Item, ...]
+    contrasts: tuple[tuple[str, str, str], ...]
+
+    def __post_init__(self) -> None:
+        _distinct(self.items, 2, "a contrast target")
+        if not self.contrasts:
+            raise ValueError("a contrast target needs at least one contrast")
+        if (len(set(self.contrasts)) != len(self.contrasts)
+                or any(a == b for _, a, b in self.contrasts)):
+            raise ValueError(
+                f"contrasts must be distinct pairs of distinct levels: {self.contrasts}")
+
+    def _weights(self) -> np.ndarray:
+        per = {f: sum(1 for g, _, _ in self.contrasts if g == f) for f, _, _ in self.contrasts}
+        return np.array([1.0 / (len(per) * per[f]) for f, _, _ in self.contrasts])
+
+    def functionals(self, f: PairwiseFit[Item, Instrument],
+                    space: Space[Item, Instrument]) -> Functionals:
+        rows: list[dict[int, float]] = []
+        means: list[float] = []
+        for name, a, b in self.contrasts:
+            ca, cb = space.level(name, a), space.level(name, b)
+            p = float(expit(space.mean(ca) - space.mean(cb)))
+            rows.append({ca: p * (1 - p), cb: -p * (1 - p)})
+            means.append(p)
+        return Functionals(tuple(rows), np.array(means))
+
+    def score(self, means: np.ndarray, variances: np.ndarray) -> np.ndarray:
+        return np.asarray(np.tensordot(self._weights(), variances, axes=1))
+
+    def level(self, means: np.ndarray, variances: np.ndarray) -> float:
+        return float(self._weights() @ (Z95 * np.sqrt(np.maximum(variances, 0.0))))
+
+    def loss_draws(self, post: Posterior[Item, Instrument]) -> np.ndarray:
+        _index_rating(post, self.instrument, self.items)
+        cols = []
+        for name, a, b in self.contrasts:
+            labels, e = post.effect_draws(name)
+            for label in (a, b):
+                if label not in labels:
+                    raise ValueError(f"level {label!r} of factor {name!r} is held by no item in "
+                                     "the data")
+            cols.append(expit(e[:, labels.index(a)] - e[:, labels.index(b)]))
+        return np.column_stack(cols)
+
+    def losses(self, draws: np.ndarray, weights: np.ndarray) -> np.ndarray:
+        mean = weights @ draws
+        variances = np.maximum(weights @ (draws * draws) - mean * mean, 0.0)
+        return np.asarray(variances @ self._weights())
+
+    def level_of(self, draws: np.ndarray) -> float:
+        lo, hi = np.percentile(draws, [2.5, 97.5], axis=0)
+        return float(((hi - lo) / 2.0) @ self._weights())
+
+    def posterior_level(self, post: Posterior[Item, Instrument]) -> float:
         if not covers(post, self):
             return math.inf
         return self.level_of(self.loss_draws(post))
@@ -560,14 +676,16 @@ def _row(space: Space[Item, Instrument], c: Candidate[Item, Instrument]) -> dict
     row: dict[int, float] = {}
     s = c.instrument
     w, z, o = space.pair(c.first, c.second, s)
-    for col, value in ((space.q(c.first), 1.0), (space.q(c.second), -1.0),
-                       (space.u(c.first, s), 1.0), (space.u(c.second, s), -1.0),
+    for col, value in space.quality(c.first).items():
+        _add(row, col, value)
+    for col, value in space.quality(c.second).items():
+        _add(row, col, -value)
+    for col, value in ((space.u(c.first, s), 1.0), (space.u(c.second, s), -1.0),
                        (space.alpha(s), 1.0), (space.v(c.first, s), 1.0), (w, o), (z, 1.0)):
-        row[col] = row.get(col, 0.0) + value
+        _add(row, col, value)
     affinity = c.first_affine - c.second_affine
     if affinity:
-        g = space.gamma(s)
-        row[g] = row.get(g, 0.0) + affinity
+        _add(row, space.gamma(s), affinity)
     return row
 
 

@@ -12,10 +12,10 @@ from kernelcore.candidate import Candidate
 from kernelcore.pairwise import Comparison, ComparisonData
 from kernelcore.posterior import Posterior, Sampling, sample
 from kernelcore.selection import (
-    COLLAPSE, Lookahead, PercentileVariance, Target, TopKMisorder, _blocks, _effective_share,
-    value_of_calls,
+    COLLAPSE, ContrastVariance, Lookahead, PercentileVariance, Target, TopKMisorder, _blocks,
+    _effective_share, value_of_calls,
 )
-from tests.pairwise_sim import data_of, simulate
+from tests.pairwise_sim import data_of, factor_store, simulate
 
 S = Sampling(chains=2, warmup=300, draws=1000)
 
@@ -27,6 +27,18 @@ PAIRS = [(a, b) for a in range(6) for b in range(a + 1, 6) if (a, b) != (0, 5)]
 def _store() -> tuple[list[Comparison], ComparisonData[str, str]]:
     cs, _ = simulate(np.random.default_rng(21), 6, ((0.3, 0.0, 9),), 40, sq=0.8, pairs=PAIRS)
     return cs, data_of(cs, 6, 1)
+
+
+#: Every contrast of `factor_store`'s two factors.
+CONTRASTS = (("a", "a0", "a1"), ("a", "a0", "a2"), ("a", "a1", "a2"), ("b", "b0", "b1"))
+
+
+def _store_for(which: str) -> tuple[list[Comparison], ComparisonData[str, str]]:
+    """The contrast target reads factor effects, so it is valued on a store that has them."""
+    if which == "contrast":
+        data, _ = factor_store(n=300)
+        return list(data.comparisons), data
+    return _store()
 
 
 def _uniform(n: int) -> np.ndarray:
@@ -42,6 +54,8 @@ def _loss_and_se(target: Target[str, str], post: Posterior[str, str]) -> tuple[f
 
 
 def _target(which: str, items: tuple[str, ...]) -> Target[str, str]:
+    if which == "contrast":
+        return ContrastVariance("instrument0", items, CONTRASTS)
     return (PercentileVariance("instrument0", items) if which == "percentile"
             else TopKMisorder("instrument0", items, 3))
 
@@ -51,7 +65,7 @@ def _refit_agreement(which: str, sampling: Sampling, allowance: float) -> None:
     average the losses by the verdicts' predictive probabilities. Horizon 1 enumerates both
     verdicts, so the reweighted value carries no pattern error; it must agree with the refit
     within 3 combined standard errors plus `allowance` of the refit value."""
-    cs, data = _store()
+    cs, data = _store_for(which)
     target = _target(which, data.items)
     post = sample(data, sampling)
     pair = (0, 5)
@@ -64,7 +78,8 @@ def _refit_agreement(which: str, sampling: Sampling, allowance: float) -> None:
     after = []
     for won in (1.0, 0.0):
         extended = ComparisonData.of(data.items, data.instruments,
-                                     [*cs, Comparison(0, pair[0], pair[1], won, 0.0, 0.0)])
+                                     [*cs, Comparison(0, pair[0], pair[1], won, 0.0, 0.0)],
+                                     data.factors)
         after.append(_loss_and_se(target, sample(extended, sampling)))
     exact = now - (win * after[0][0] + (1 - win) * after[1][0])
     se_exact = math.sqrt(se_now ** 2 + (win * after[0][1]) ** 2 + ((1 - win) * after[1][1]) ** 2)
@@ -73,7 +88,7 @@ def _refit_agreement(which: str, sampling: Sampling, allowance: float) -> None:
     assert abs(h.value_per_call - exact) <= 3 * math.hypot(h.se, se_exact) + allowance * abs(exact)
 
 
-@pytest.mark.parametrize("which", ["percentile", "top3"])
+@pytest.mark.parametrize("which", ["percentile", "top3", "contrast"])
 def test_the_reweighted_value_agrees_with_refitting_for_each_verdict(which: str) -> None:
     """At test size the refits' own error is large next to the value (percentile: about 85%
     of it), so this catches only gross disagreement; the slow variant below is the oracle. The
@@ -109,11 +124,11 @@ def _p(post: Posterior[str, str], picks: list[Candidate[str, str]]) -> np.ndarra
     return np.clip(post.win_draws(picks, np.random.default_rng(0)), 1e-12, 1.0 - 1e-12)
 
 
-@pytest.mark.parametrize("which", ["percentile", "top3"])
+@pytest.mark.parametrize("which", ["percentile", "top3", "contrast"])
 def test_a_short_horizon_is_the_enumeration_of_its_verdict_patterns(which: str) -> None:
     """Horizon 4 is exact: every one of its picks' 16 verdict patterns, each weighted by its
     posterior predictive probability (the mean over draws of its likelihood)."""
-    cs, data = _store()
+    cs, data = _store_for(which)
     target = _target(which, data.items)
     post = sample(data, S)
     look = value_of_calls(post, target, _seen(cs, data.items))
