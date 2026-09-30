@@ -81,10 +81,23 @@ def test_factor_effects_are_recovered() -> None:
 
 
 def test_a_null_factor_shrinks() -> None:
+    """A factor with no effect has its realized level effects shrunk toward zero: their range is
+    under a tenth of a real factor's. It reads the effects, not the spread. A two-level factor's
+    superpopulation spread is prior-dominated: at the mode the Dirichlet(1) shares hold it near
+    an equal share, and moving it from 0.336 to 0.08 cost 1.7 nats on this store. The
+    finite-population effects are what the data identify, and what the spec takes as the
+    headline (a consumer's benchmark spec §5 and §6.2, following Gelman 2005,
+    "Analysis of variance -- why it is more important than ever"; ruled 2026-09-30, when the
+    spread's version of this test failed with ratios 0.50-0.68 over six seeds)."""
     data, _ = factor_store(noise=True)
     f = fit(data)
-    names = data.factors.names
-    assert f.quality.factors[names.index("noise")] < 0.3 * f.quality.factors[names.index("a")]
+    blocks = dict(zip(data.factors.names, f.design.factor_blocks(), strict=True))
+
+    def effect_range(name: str) -> float:
+        lo, hi = blocks[name]
+        return float(np.ptp(f.theta[lo:hi]))
+
+    assert effect_range("noise") < 0.1 * effect_range("a")
 
 
 def test_the_win_probability_includes_the_factor_effects() -> None:
