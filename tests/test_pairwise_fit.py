@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 import threadpoolctl
 
-from kernelcore.pairwise import (PLUG_IN, SPREAD_START, ComparisonData, Curvature, Design, PairwiseFit,
+from kernelcore.pairwise import (SPREAD_START, ComparisonData, Curvature, Design, PairwiseFit,
                                  _Hyper, _penalized_ml, _start_theta, _unpack, fit, fit_map,
                                  refit_parameters)
 from tests.pairwise_sim import data_of, simulate
@@ -144,7 +144,7 @@ def test_a_fit_runs_on_one_blas_thread(monkeypatch: pytest.MonkeyPatch) -> None:
     rng = np.random.default_rng(3)
     cs, _ = simulate(rng, 8, ((0.3, 0.0, 9),), 80)
     with threadpoolctl.threadpool_limits(limits=8):
-        fit(data_of(cs, 8, 1), PLUG_IN)
+        fit(data_of(cs, 8, 1))
     assert seen and set(seen) == {1}
 
 
@@ -166,10 +166,10 @@ def test_a_warm_start_reaches_the_cold_optimum() -> None:
     rng = np.random.default_rng(1)
     cs, _ = simulate(rng, 20, ((0.3, 0.0, 0), (0.0, 0.0, 1)), 600, su=1.0)
     early = [c for c in cs if c.instrument == 0] + [c for c in cs if c.instrument == 1][:8]
-    first = fit(data_of(early, 20, 2), PLUG_IN)
+    first = fit(data_of(early, 20, 2))
     assert np.allclose(first.spreads, first.spreads.min())       # all at the floor
     later = data_of(cs, 20, 2)
-    cold, warm = fit(later, PLUG_IN), fit(later, PLUG_IN, start=first)
+    cold, warm = fit(later), fit(later, start=first)
     assert cold.spreads[0].min() > 0.5                           # both u spreads left the floor
     assert np.max(np.abs(np.log(warm.spreads) - np.log(cold.spreads))) < 1e-6
     assert abs(np.log(warm.quality_spread) - np.log(cold.quality_spread)) < 1e-6
@@ -181,7 +181,7 @@ def test_a_warm_start_maps_parameters_by_label_and_flips_a_reoriented_pair() -> 
     flips, and w must change sign with it. z does not."""
     rng = np.random.default_rng(2)
     cs, _ = simulate(rng, 6, ((0.3, 0.0, 9),), 200, sw=0.8)
-    first = fit(data_of(cs, 6, 1), PLUG_IN)
+    first = fit(data_of(cs, 6, 1))
     n = 6
     flipped = ComparisonData.of(tuple(reversed(first.data.items)), first.data.instruments,
                                 [c._replace(first=n - 1 - c.first, second=n - 1 - c.second)
@@ -201,11 +201,11 @@ def test_refit_parameters_holds_the_spreads_and_is_exact_given_them() -> None:
     and an instrument the held fit never saw starts at SPREAD_START."""
     rng = np.random.default_rng(4)
     cs, _ = simulate(rng, 20, ((0.3, 0.5, 0), (0.0, 0.0, 1), (0.1, 0.0, 1)), 700, sw=0.3, su=0.3)
-    f = fit(data_of([c for c in cs[:500] if c.instrument != 2], 20, 2), PLUG_IN)
+    f = fit(data_of([c for c in cs[:500] if c.instrument != 2], 20, 2))
     same = refit_parameters(f.data, f)
     assert np.max(np.abs(same.theta - f.theta)) < 1e-8
     assert np.array_equal(same.spreads, f.spreads) and same.quality_spread == f.quality_spread
-    assert same.evaluations == 0 and len(same.points) == 1 and same.points[0].weight == 1.0
+    assert same.evaluations == 0
 
     later = data_of(cs, 20, 3)
     more = refit_parameters(later, f)
@@ -216,6 +216,6 @@ def test_refit_parameters_holds_the_spreads_and_is_exact_given_them() -> None:
     assert np.max(np.abs(more.theta - exact)) < 1e-8
     # An instrument `held` lists but that compared nothing has floor spreads there, which are
     # no estimate: it starts at SPREAD_START too.
-    listed = fit(data_of([c for c in cs[:500] if c.instrument != 2], 20, 3), PLUG_IN)
+    listed = fit(data_of([c for c in cs[:500] if c.instrument != 2], 20, 3))
     assert listed.count(2) == 0
     assert np.all(refit_parameters(later, listed).spreads[:, 2] == SPREAD_START)

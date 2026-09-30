@@ -174,8 +174,7 @@ def _spread(x: np.ndarray) -> Spread:
 
 
 class Posterior(Generic[Item, Instrument]):
-    """The draws, and every estimand read from them. `PairwiseFit`'s methods of the same names
-    return the same types, so a consumer of the one reads the other."""
+    """The draws, and every estimand read from them."""
 
     def __init__(self, data: ComparisonData[Item, Instrument], design: Design, prior: SpreadPrior,
                  sampling: Sampling, digest: str, phi: np.ndarray,
@@ -196,7 +195,7 @@ class Posterior(Generic[Item, Instrument]):
         self._diagnostics: Diagnostics | None = None
         self._prior_draws: np.ndarray | None = None
 
-    # --- the same questions PairwiseFit answers -----------------------------------------------
+    # --- the fit's bookkeeping -----------------------------------------------
     @property
     def n_draws(self) -> int:
         return self._shape[0] * self._shape[1]
@@ -225,7 +224,7 @@ class Posterior(Generic[Item, Instrument]):
     def _percentile_block(self, i: int, idx: Sequence[int]) -> np.ndarray:
         """Each item's mean win probability over the others in `idx`, both orders averaged and
         the affinity bonus removed, for every draw: (n_draws, len(idx)). A pair the instrument
-        never compared contributes no pair effects, as in `PairwiseFit.percentiles`."""
+        never compared contributes no pair effects, as the mode's percentile does."""
         d = self.design
         n_r = len(idx)
         t_idx = np.asarray(idx, dtype=np.int64)

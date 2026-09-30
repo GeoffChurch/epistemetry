@@ -3,6 +3,7 @@
 computation of the same Laplace posterior with the candidate's Fisher information added."""
 from __future__ import annotations
 
+import dataclasses
 import itertools
 import math
 
@@ -10,9 +11,7 @@ import numpy as np
 import pytest
 from scipy.special import expit, ndtr
 
-from kernelcore.pairwise import (
-    PLUG_IN, Z95, Comparison, ComparisonData, Design, GridPoint, PairwiseFit, fit,
-)
+from kernelcore.pairwise import Z95, Comparison, ComparisonData, Design, PairwiseFit, fit
 from kernelcore.posterior import Posterior, Sampling, sample
 from kernelcore.selection import (
     Candidate, PercentileVariance, Reading, Space, TopKMisorder, Unrated, choose, covers, level,
@@ -28,7 +27,7 @@ def _complete(n: int, seed: int) -> PairwiseFit[str, str]:
     rng = np.random.default_rng(seed)
     pairs = [(a, b) for a in range(n) for b in range(n) if a < b]
     cs, _ = simulate(rng, n, ((0.3, 0.0, 9),), 60, pairs=pairs, su=0.3)
-    f = fit(data_of(cs, n, 1), PLUG_IN)
+    f = fit(data_of(cs, n, 1))
     assert len(f.design.pairs) == len(pairs)
     return f
 
@@ -69,11 +68,12 @@ def _after(sigma: np.ndarray, x: np.ndarray, theta: np.ndarray) -> np.ndarray:
 
 
 def _percentile_gradients(f: PairwiseFit[str, str]) -> np.ndarray:
+    """The mode's percentiles as `PercentileVariance` reads them, differentiated numerically."""
+    target = PercentileVariance(INST, f.data.items)
+
     def at(th: np.ndarray) -> np.ndarray:
-        one = PairwiseFit(f.data, f.design, th, f.quality_spread, f.spreads, f.curvature, 0,
-                          (GridPoint(1.0, f.quality_spread, th, f.curvature),))
-        est = one.percentiles(0)
-        return np.array([est[t].value for t in f.data.items])
+        one = dataclasses.replace(f, theta=th)
+        return target.functionals(one, Space(one)).means
     eps = 1e-6
     return np.array([(at(f.theta + eps * u) - at(f.theta - eps * u)) / (2 * eps)
                      for u in np.eye(f.design.n)]).T
@@ -144,7 +144,7 @@ def test_a_new_pair_brings_its_effects_at_the_instruments_spreads() -> None:
     rng = np.random.default_rng(14)
     cs, _ = simulate(rng, 5, ((0.3, 0.0, 9),), 40, pairs=[(0, 1), (1, 2), (2, 3), (3, 4)],
                      sw=0.8)
-    f = fit(data_of(cs, 5, 1), PLUG_IN)
+    f = fit(data_of(cs, 5, 1))
     space = Space(f)
     assert space.compared("item000", "item004", INST) is None
     w, z, o = space.pair("item000", "item004", INST)
@@ -201,7 +201,7 @@ def test_the_percentile_level_is_the_mean_half_width_of_the_draws() -> None:
 def test_the_percentile_level_agrees_with_the_curvature_where_the_data_are_plentiful() -> None:
     data, post = _rich_posterior()
     target = PercentileVariance("instrument0", data.items)
-    mode = level(fit(data, PLUG_IN), target)
+    mode = level(fit(data), target)
     assert 0.6 < target.posterior_level(post) / mode < 1.6
 
 
@@ -212,7 +212,7 @@ def test_the_top_k_level_is_the_expected_misordered_pairs_of_the_draws() -> None
     order = np.argsort(-q.mean(axis=0), kind="stable")
     expect = sum(float(np.mean(q[:, j] > q[:, i])) for i in order[:k] for j in order[k:])
     assert abs(TopKMisorder("instrument0", items, k).posterior_level(post) - expect) < 1e-12
-    mode = level(fit(data, PLUG_IN), TopKMisorder("instrument0", items, k))
+    mode = level(fit(data), TopKMisorder("instrument0", items, k))
     assert 0.5 < expect / mode < 2.0
 
 

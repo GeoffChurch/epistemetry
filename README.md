@@ -173,10 +173,10 @@ v  = Consensus().present(op)                  # identical to consensus_anomaly a
 ## The posterior
 
 `sample(data, Sampling(...))` draws the pairwise model's posterior with a no-U-turn sampler and
-returns a `Posterior`, which answers `PairwiseFit`'s questions (`percentiles`, `terms`,
-`quality_draws`, `predict`) from the draws rather than from a curvature: an interval is a
-quantile of the draws, so it carries the uncertainty of every spread at once. Four numbers decide
-whether to believe a fit: **R-hat** (chains agree), **effective sample size** (enough independent
+returns a `Posterior`, which answers the questions that carry an interval (`percentiles`,
+`terms`, `quality_draws`, `predict`) from the draws: an interval is a quantile of the draws, so it
+carries the uncertainty of every spread at once. `pairwise.fit` is the mode: it ranks and chooses
+and states no interval. Four numbers decide whether to believe a fit: **R-hat** (chains agree), **effective sample size** (enough independent
 draws), **divergences** (the sampler did not fall off a cliff in the geometry), and
 `spread_prior_mass` (the prior probability of each spread's central 95% posterior interval;
 near 0.95 means the data did not move it). `Gate` holds the first three to thresholds.
@@ -193,15 +193,15 @@ post.spread_prior_mass(0)                              # near 0.95: the data did
 ```
 
 Coverage of the true percentile by the 95% interval on simulated stores (12 items, 4 judges; 200
-stores per row, clustered standard errors 0.003 to 0.007), from
-`experiments/posterior_coverage.py`. `integrated` is `pairwise.fit`'s default:
+stores per row, clustered standard errors 0.003 to 0.007), against the curvature intervals the
+mode once stated (`pairwise.fit` no longer states any):
 
-| store | plug-in | integrated | posterior |
-|---|---|---|---|
-| thin (160 judgments, offset spread 1.0) | 0.646 | 0.662 | **0.883** |
-| less thin (480) | 0.867 | 0.870 | **0.922** |
-| no offsets (160, spread 0) | 0.926 | 0.935 | **0.966** |
-| drawn from the prior (160) | 0.891 | 0.907 | **0.947** |
+| store | mode's curvature | posterior |
+|---|---|---|
+| thin (160 judgments, offset spread 1.0) | 0.646 | **0.883** |
+| less thin (480) | 0.867 | **0.922** |
+| no offsets (160, spread 0) | 0.926 | **0.966** |
+| drawn from the prior (160) | 0.891 | **0.947** |
 
 The posterior is wider (0.40 against 0.30 on thin stores) and that width is the honest part: the
 curvature interval undercovers exactly where the offset spreads are least determined.

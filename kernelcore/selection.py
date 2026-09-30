@@ -241,7 +241,7 @@ def _distinct(items: tuple[Hashable, ...], least: int, what: str) -> None:
 @dataclass(frozen=True)
 class PercentileVariance(Generic[Item, Instrument]):
     """The mean posterior variance of `instrument`'s percentiles over `items`, its reference
-    set, with the affinity bonus removed -- as `PairwiseFit.percentiles` defines them, where a
+    set, with the affinity bonus removed -- as `Posterior.percentiles` defines them, where a
     pair never compared contributes no pair effects. Its level is their mean 95% half-width,
     on the percentile scale (the delta method; the stored intervals are on the logit scale)."""
 

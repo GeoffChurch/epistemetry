@@ -39,8 +39,8 @@ kernelcore = ["py.typed"]
 # numpy rather than this package, and a consumer reads the declared return type regardless.
 #
 # The tests checked are those written with the pairwise model, the priors and the checks;
-# `test_pairwise_estimands` asserts the labels' types with `assert_type`, which only mypy
-# reads. The older tests predate annotations.
+# `test_posterior` asserts the labels' types with `assert_type`, which only mypy reads. The
+# older tests predate annotations.
 python_version = "3.12"
 strict = true
 warn_return_any = false
@@ -48,7 +48,6 @@ files = [
     "kernelcore",
     "tests/pairwise_sim.py",
     "tests/test_pairwise_fit.py",
-    "tests/test_pairwise_estimands.py",
     "tests/test_priors.py",
     "tests/test_checks.py",
     "tests/test_selection.py",

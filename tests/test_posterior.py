@@ -1,14 +1,18 @@
 """`sample` and `Posterior`, on simulated stores."""
 from __future__ import annotations
 
+from typing import assert_type
+
 import numpy as np
 import pytest
+from scipy.special import expit
 
 from kernelcore.candidate import Candidate
 from kernelcore.diagnostics import Gate
-from kernelcore.pairwise import PLUG_IN, Comparison, ComparisonData, fit
+from kernelcore.pairwise import Comparison, ComparisonData, Estimate, fit
 from kernelcore.posterior import Posterior, Sampling, sample
-from tests.pairwise_sim import data_of, simulate
+from kernelcore.selection import PercentileVariance, Space
+from tests.pairwise_sim import data_of, simulate, true_percentiles
 
 SMALL = Sampling(chains=2, warmup=300, draws=300)
 
@@ -32,16 +36,14 @@ def test_a_fit_is_a_function_of_its_inputs() -> None:
     assert c.digest != a.digest and c.sampling.draws == 301
 
 
-def test_it_agrees_with_the_curvature_fit_where_the_data_are_plentiful(rich) -> None:  # type: ignore[no-untyped-def]
+def test_it_agrees_with_the_fit_at_the_mode_where_the_data_are_plentiful(rich) -> None:  # type: ignore[no-untyped-def]
     data, post = rich
-    lap = fit(data, PLUG_IN)
+    mode = fit(data)
     for s in range(2):
-        p, q = post.percentiles(s), lap.percentiles(s)
-        assert set(p) == set(q)
-        assert max(abs(p[t].value - q[t].value) for t in p) < 0.02
-        wp = float(np.mean([p[t].hi - p[t].lo for t in p]))
-        wq = float(np.mean([q[t].hi - q[t].lo for t in q]))
-        assert 0.7 < wp / wq < 1.4
+        target = PercentileVariance(f"instrument{s}", mode.rated(s))
+        at_mode = target.functionals(mode, Space(mode)).means
+        drawn = post.percentile_draws(s, mode.rated(s))[1].mean(axis=0)
+        assert float(np.max(np.abs(at_mode - drawn))) < 0.02
 
 
 def test_one_judgment_leaves_the_pair_undetermined() -> None:
@@ -133,3 +135,95 @@ def test_predict_is_the_mean_of_the_win_draws(rich) -> None:  # type: ignore[no-
                     first_affine=1.0, second_affine=0.0)]
     rng = np.random.default_rng(int(post.digest[8:16], 16))
     assert np.allclose(post.predict(cs), post.win_draws(cs, rng).mean(axis=0))
+
+
+def test_under_plain_bradley_terry_it_is_the_plain_percentile() -> None:
+    """Defined without the model, so with every other term zero it is plain Bradley-Terry's:
+    each item's mean over the others of expit(q_a - q_b), in every draw. The terms are zeroed in
+    the draws themselves."""
+    cs, _ = simulate(np.random.default_rng(3), 12, ((0.0, 0.0, 9),), 400)
+    post = sample(data_of(cs, 12, 1), SMALL)
+    post._z[:, post.design.o_a:] = 0.0                       # every term but quality zeroed
+    items, drawn = post.percentile_draws(0)
+    q = post._q[:, [post.data.items.index(t) for t in items]]
+    n = len(items)
+    plain = np.stack([(expit(q[:, [a]] - q).sum(axis=1) - 0.5) / (n - 1) for a in range(n)], axis=1)
+    assert float(np.max(np.abs(drawn - plain))) < 1e-12
+
+
+def test_removing_the_affinity_bonus_moves_percentiles_as_simulated() -> None:
+    """Prototype: bonus 1.491 for a true 1.5; mean error to the bonus-free truth 0.027, to the
+    biased one 0.117."""
+    rng = np.random.default_rng(6)
+    grp = np.array([0] * 20 + [1] * 20)
+    cs, truth = simulate(rng, 40, ((0.0, 1.5, 0), (0.0, 0.0, 1), (0.0, 0.0, 2)), 4000, group=grp)
+    post = sample(data_of(cs, 40, 3), SMALL)
+    bonus = post.terms(0).affinity_bonus
+    assert bonus is not None and abs(bonus.value - 1.5) < 0.3
+    est = {post.data.items.index(t): e.value for t, e in post.percentiles(0).items()}
+    rated = sorted(est)
+    clean = true_percentiles(truth, 0, rated)
+    q = truth.q
+    biased = {t: np.mean([expit(q[t] - q[r] + 1.5 * (float(grp[t] == 0) - float(grp[r] == 0)))
+                          for r in rated if r != t]) for t in rated}
+    to_clean = np.mean([abs(est[t] - clean[t]) for t in rated])
+    to_biased = np.mean([abs(est[t] - biased[t]) for t in rated])
+    assert to_clean < to_biased / 2
+
+
+def test_a_pair_compared_many_times_converges_to_its_observed_rate() -> None:
+    """Prototype: fitted 0.786, observed 0.800, the qualities alone predict 0.383. The fitted
+    rate is the posterior predictive of the pair, both presentation orders averaged."""
+    rng = np.random.default_rng(4)
+    cs, truth = simulate(rng, 20, ((0.0, 0.0, 9),), 1500)
+    extra = []
+    for k in range(400):
+        a, b = (0, 1) if k % 2 == 0 else (1, 0)
+        zero_wins = rng.random() < 0.8
+        extra.append(Comparison(0, a, b, float(zero_wins) if a == 0 else float(not zero_wins), 0.0, 0.0))
+    data = data_of(cs + extra, 20, 1)
+    post = sample(data, SMALL)
+    pair = [c for c in cs + extra if {c.first, c.second} == {0, 1}]
+    observed = np.mean([c.first_won if c.first == 0 else 1 - c.first_won for c in pair])
+    first, second = data.items[0], data.items[1]
+    shown_first, shown_second = post.predict([
+        Candidate(instrument="instrument0", first=first, second=second, first_affine=0.0,
+                  second_affine=0.0),
+        Candidate(instrument="instrument0", first=second, second=first, first_affine=0.0,
+                  second_affine=0.0)])
+    fitted = 0.5 * (shown_first + 1.0 - shown_second)
+    assert abs(fitted - observed) < 0.05
+    assert abs(fitted - expit(truth.q[0] - truth.q[1])) > 0.2
+
+
+def test_an_instrument_that_rated_two_items_still_gets_percentiles() -> None:
+    rng = np.random.default_rng(9)
+    cs, _ = simulate(rng, 10, ((0.0, 0.0, 9), (0.0, 0.0, 8)), 300)
+    cs = [c for c in cs if c.instrument == 0] + [Comparison(1, 0, 1, 1.0, 0.0, 0.0)]
+    est = sample(data_of(cs, 10, 2), SMALL).percentiles(1)
+    assert len(est) == 2
+    for e in est.values():
+        assert 0.0 < e.value < 1.0 and e.lo < e.value < e.hi
+
+
+def test_labels_are_opaque_and_looked_up_by_label() -> None:
+    """Items and instruments are whatever hashable labels the caller chose, and come back typed
+    as the caller's (the `assert_type`s are checked by mypy, which CI runs over this file)."""
+    rng = np.random.default_rng(3)
+    cs, _ = simulate(rng, 6, ((0.0, 0.0, 9), (0.0, 0.0, 9)), 300)
+    items = tuple(("q", k) for k in range(6))
+    instruments = (("grader", "a"), ("grader", "b"))
+    post = sample(ComparisonData.of(items, instruments, cs), SMALL)
+    assert_type(post, Posterior[tuple[str, int], tuple[str, str]])
+    i = post.index(("grader", "b"))
+    assert i == 1 and post.count(i) == sum(1 for c in cs if c.instrument == 1)
+    pct = post.percentiles(i)
+    assert_type(pct, dict[tuple[str, int], Estimate])
+    assert set(post.rated(i)) == set(pct) <= set(items)
+
+
+def test_a_percentile_needs_two_rated_items_and_names_the_instrument() -> None:
+    cs = [Comparison(0, 0, 1, 1.0, 0.0, 0.0), Comparison(0, 1, 0, 0.0, 0.0, 0.0)]
+    post = sample(data_of(cs, 2, 2), SMALL)
+    with pytest.raises(ValueError, match="instrument1"):
+        post.percentiles(1)
