@@ -383,7 +383,10 @@ class QualityScales(NamedTuple):
 
 def _scales(log_total: float, coords: np.ndarray, k: int) -> QualityScales:
     res, fac = shares.spreads(log_total, shares.divide(coords, k))
-    return QualityScales(math.exp(log_total), float(res), np.asarray(fac, dtype=np.float64))
+    # W from the same numpy exp `shares.spreads` uses, so with no factors sigma_epsilon == W
+    # exactly rather than to within the ulp by which math.exp and np.exp may differ.
+    total = float(np.exp(np.float64(log_total)))
+    return QualityScales(total, float(res), np.asarray(fac, dtype=np.float64))
 
 
 @dataclass(frozen=True)

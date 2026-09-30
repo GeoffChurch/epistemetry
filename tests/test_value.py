@@ -89,7 +89,10 @@ def _refit_agreement(which: str, sampling: Sampling, allowance: float) -> None:
     assert abs(h.value_per_call - exact) <= 3 * math.hypot(h.se, se_exact) + allowance * abs(exact)
 
 
-@pytest.mark.parametrize("which", ["percentile", "top3", "contrast"])
+@pytest.mark.parametrize("which", [
+    "percentile", "top3",
+    # ~78 s, and noise-dominated at this size: run with -m slow.
+    pytest.param("contrast", marks=pytest.mark.slow)])
 def test_the_reweighted_value_agrees_with_refitting_for_each_verdict(which: str) -> None:
     """At test size the refits' own error is large next to the value (percentile: about 85%
     of it), so this catches only gross disagreement; the slow variant below is the oracle. The
