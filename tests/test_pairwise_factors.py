@@ -23,7 +23,7 @@ def test_without_factors_the_fit_is_exactly_the_one_before() -> None:
                      su=0.3, sw=0.2)
     f = fit(data_of(cs, 10, 2))
     assert np.allclose(f.theta, ref["theta"], rtol=0.0, atol=1e-9)
-    assert abs(f.quality.total - ref["quality_spread"]) < 1e-9
+    assert abs(f.quality.total - ref["total_spread"]) < 1e-9
     assert f.quality.residual == f.quality.total and f.quality.factors.shape == (0,)
     assert np.allclose(f.spreads, ref["spreads"], rtol=0.0, atol=1e-9)
     assert f.evaluations == ref["evaluations"]

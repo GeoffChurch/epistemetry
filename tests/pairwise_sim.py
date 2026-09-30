@@ -11,6 +11,7 @@ from typing import NamedTuple
 import numpy as np
 from scipy.special import expit
 
+from kernelcore import shares
 from kernelcore.pairwise import (
     BIAS_SD,
     QUALITY_SPREAD_MODE,
@@ -95,6 +96,32 @@ def simulate_from_prior(rng: np.random.Generator, n_item: int, n_inst: int, n: i
     return simulate(rng, n_item, instruments, n, sq=sq, su=sig[0], sv=sig[1], sw=sig[2], sz=sig[3])
 
 
+def simulate_factors_from_prior(rng: np.random.Generator, n_item: int, n_inst: int, n: int,
+                                levels: Sequence[int], *,
+                                prior: SpreadPrior = PENALIZED_COMPLEXITY
+                                ) -> tuple[ComparisonData[str, str], Truth]:
+    """One store drawn from the factor model's own prior: the total spread W from Gamma(2) with
+    its mode at QUALITY_SPREAD_MODE, its division from `shares.sample`, each factor's level
+    effects and each item's residual from their spreads, and the instrument terms as
+    `simulate_from_prior` draws them. Factor f (named `f"f{f}"`) has `levels[f]` levels, assigned
+    to the items round-robin and then permuted, so every level is held."""
+    k = len(levels)
+    w = float(rng.gamma(2.0, QUALITY_SPREAD_MODE))
+    res, fac = shares.spreads(np.log(w), shares.sample(rng, k, 1))
+    beta = [rng.normal(0.0, float(fac[0, f]), n_l) for f, n_l in enumerate(levels)]
+    assigned = [rng.permutation(np.arange(n_item) % n_l) for n_l in levels]
+    design = FactorDesign(tuple(f"f{f}" for f in range(k)),
+                          tuple(tuple(f"f{f}_{j}" for j in range(n_l))
+                                for f, n_l in enumerate(levels)),
+                          tuple(tuple(int(a[t]) for a in assigned) for t in range(n_item)))
+    sig = prior.sample(rng, n_inst, 1)[0]                                  # (4, S)
+    instruments = tuple((float(rng.normal(0, BIAS_SD)), float(rng.normal(0, BIAS_SD)), s % 2)
+                        for s in range(n_inst))
+    cs, truth = simulate(rng, n_item, instruments, n, sq=float(res[0]), su=sig[0], sv=sig[1],
+                         sw=sig[2], sz=sig[3], factors=design, beta=beta)
+    return data_of(cs, n_item, n_inst, factors=design), truth
+
+
 def true_percentiles(t: Truth, s: int, rated: list[int]) -> dict[int, float]:
     """Each rated item's percentile under instrument s: both orders averaged, bonus removed."""
     alpha = t.instruments[s][0]
@@ -153,3 +180,17 @@ def reference_problem() -> tuple[Design, Model, np.ndarray]:
     model = Model(design, PENALIZED_COMPLEXITY)
     rng = np.random.default_rng(1)
     return design, model, model.start(rng) + 0.3 * rng.standard_normal(model.dim)
+
+
+def reference_problem_factors() -> tuple[Design, Model, np.ndarray]:
+    """`reference_problem`'s comparisons with two factors (two and three levels): the fixed
+    problem `experiments/autodiff_reference.py` states again in JAX for the factor model."""
+    design = FactorDesign(("f", "g"), (("f0", "f1"), ("g0", "g1", "g2")),
+                          ((0, 0), (1, 1), (0, 2), (1, 0), (0, 1)))
+    cs, _ = simulate(np.random.default_rng(0), 5, ((0.3, 0.5, 0), (0.0, 0.0, 1)), 40,
+                     sw=0.3, su=0.3, factors=design, beta=(np.array([0.4, -0.4]),
+                                                          np.array([0.5, 0.0, -0.5])))
+    d = Design.of(data_of(cs, 5, 2, factors=design))
+    model = Model(d, PENALIZED_COMPLEXITY)
+    rng = np.random.default_rng(1)
+    return d, model, model.start(rng) + 0.3 * rng.standard_normal(model.dim)

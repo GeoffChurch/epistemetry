@@ -1,0 +1,116 @@
+"""The factor model sampled (a consumer's benchmark spec §5, decisions 28-36)."""
+from __future__ import annotations
+
+import itertools
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+from scipy.special import expit
+
+from kernelcore.posterior import Sampling, input_digest, sample
+from kernelcore.spread_priors import PENALIZED_COMPLEXITY
+from tests.pairwise_sim import factor_store, reference_problem_factors
+
+SMALL = Sampling(chains=2, warmup=400, draws=400)
+REFERENCE = Path(__file__).parent / "data" / "autodiff_gradient_factors.json"
+
+
+def test_the_gradient_with_factors_equals_an_autodiff_reference() -> None:
+    ref = json.loads(REFERENCE.read_text())
+    _, model, phi = reference_problem_factors()
+    lp, g = model.logp_grad(phi)
+    assert abs(lp - ref["logp"]) < 1e-9 * max(1.0, abs(ref["logp"]))
+    assert np.allclose(g, ref["grad"], rtol=1e-9, atol=1e-10)
+
+
+def test_the_gradient_with_factors_equals_finite_differences() -> None:
+    _, model, phi = reference_problem_factors()
+    _, g = model.logp_grad(phi)
+    eps = 1e-6
+    for j in range(0, model.dim, 7):
+        u = np.zeros(model.dim)
+        u[j] = eps
+        num = (model.logp_grad(phi + u)[0] - model.logp_grad(phi - u)[0]) / (2 * eps)
+        assert abs(num - g[j]) < 1e-5 * max(1.0, abs(g[j]))
+
+
+@pytest.fixture(scope="module")
+def factors_post():  # type: ignore[no-untyped-def]
+    data, truth = factor_store()
+    return data, truth, sample(data, SMALL)
+
+
+def test_contrasts_cover_the_simulated_truth(factors_post) -> None:  # type: ignore[no-untyped-def]
+    _, truth, post = factors_post
+    for f, name in enumerate(("a", "b")):
+        _, e = post.effect_draws(name)
+        for i, j in itertools.combinations(range(e.shape[1]), 2):
+            lo, hi = np.percentile(e[:, i] - e[:, j], [2.5, 97.5])
+            assert lo <= truth.beta[f][i] - truth.beta[f][j] <= hi
+
+
+def test_the_quality_is_the_residual_plus_the_level_effects(factors_post) -> None:  # type: ignore[no-untyped-def]
+    data, _, post = factors_post
+    rebuilt = post.residual_draws().copy()
+    for f, name in enumerate(data.factors.names):
+        _, e = post.effect_draws(name)
+        rebuilt += e[:, [row[f] for row in data.factors.level_of]]
+    assert np.allclose(rebuilt, post._q)
+
+
+def test_the_shares_are_the_spreads_squared_over_the_total(factors_post) -> None:  # type: ignore[no-untyped-def]
+    _, _, post = factors_post
+    s = post.share_draws()
+    assert np.allclose(s.sum(axis=1), 1.0)
+    w2 = post.total_spread_draws() ** 2
+    assert np.allclose(s[:, 0] * w2, post.residual_spread_draws() ** 2)
+    assert np.allclose(s[:, 1:] * w2[:, None], post.factor_spread_draws() ** 2)
+
+
+def test_a_null_factor_takes_little_of_the_variance() -> None:
+    data, _ = factor_store(noise=True)
+    post = sample(data, SMALL)
+    s = post.share_draws()
+    names = data.factors.names
+    assert np.median(s[:, 1 + names.index("noise")]) < np.median(s[:, 1 + names.index("a")])
+
+
+def test_adding_a_null_factor_leaves_the_other_contrasts() -> None:
+    """The joint prior's purpose: recording one more attribute divides the same total more
+    finely, and does not move the other factors' contrasts beyond Monte Carlo error."""
+    one, _ = factor_store()
+    two, _ = factor_store(noise=True)
+    p1, p2 = sample(one, SMALL), sample(two, SMALL)
+    for name in ("a", "b"):
+        (_, e1), (_, e2) = p1.effect_draws(name), p2.effect_draws(name)
+        for i, j in itertools.combinations(range(e1.shape[1]), 2):
+            c1, c2 = expit(e1[:, i] - e1[:, j]), expit(e2[:, i] - e2[:, j])
+            assert abs(float(c1.mean() - c2.mean())) < 0.05
+            w1 = float(np.subtract(*np.percentile(c1, [97.5, 2.5])))
+            w2 = float(np.subtract(*np.percentile(c2, [97.5, 2.5])))
+            assert 0.85 < w2 / w1 < 1.15
+
+
+def test_the_digest_covers_the_factors() -> None:
+    data, _ = factor_store(n=100)
+    relabelled = type(data).of(data.items, data.instruments, data.comparisons,
+                               type(data.factors)(data.factors.names,
+                                                  (("x0", "x1", "x2"), data.factors.levels[1]),
+                                                  data.factors.level_of))
+    assert (input_digest(data, SMALL, PENALIZED_COMPLEXITY)
+            != input_digest(relabelled, SMALL, PENALIZED_COMPLEXITY))
+
+
+def test_an_unknown_factor_is_named() -> None:
+    data, _ = factor_store(n=100)
+    post = sample(data, Sampling(chains=1, warmup=50, draws=20))
+    with pytest.raises(ValueError, match="nope"):
+        post.effect_draws("nope")
+
+
+def test_the_diagnostics_read_the_shares_and_the_effects(factors_post) -> None:  # type: ignore[no-untyped-def]
+    _, _, post = factors_post
+    d = post.diagnostics()
+    assert d.divergences == 0 and d.r_hat_max < 1.1

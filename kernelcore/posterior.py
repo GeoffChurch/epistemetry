@@ -8,14 +8,19 @@ the posterior. Here every effect and every spread is sampled together, so an int
 the uncertainty about the spreads too.
 
 The model is `pairwise`'s, exactly. For a comparison by instrument s with item a shown first:
-eta = J theta, with theta = scale * z: each item's quality is N(0, sq^2) with sq ~ Gamma(2) with
-its mode at QUALITY_SPREAD_MODE; the order advantage and the affinity bonus are N(0, BIAS_SD^2);
-each random effect is N(0, spread^2) with its spread drawn from a `SpreadPrior`. The random
-effects are NON-CENTERED (z standard normal, the spread a factor), which is the right geometry
-exactly where the data are weak: there a centered effect and its spread form a funnel.
+eta = J theta, with theta = scale * z. Each item's quality is its residual plus its levels'
+effects, q_t = epsilon_t + sum over factors f of beta_f[level_f(t)] (spec §5, decisions 28-36):
+epsilon is N(0, sigma_epsilon^2) and each factor's level effects N(0, sigma_f^2), with those
+spreads the division of one total W^2 by `kernelcore.shares`, and W ~ Gamma(2) with its mode at
+QUALITY_SPREAD_MODE. The order advantage and the affinity bonus are N(0, BIAS_SD^2); each random
+effect is N(0, spread^2) with its spread drawn from a `SpreadPrior`. The random effects are
+NON-CENTERED (z standard normal, the spread a factor), which is the right geometry exactly where
+the data are weak: there a centered effect and its spread form a funnel.
 
-The position of the sampler is phi = [log sq | u | z]: `u` is the prior's parameters (for
-`PenalizedComplexity`, the four log spreads per instrument).
+The position of the sampler is phi = [log W | the shares' coordinates | u | z]: `u` is the
+prior's parameters (for `PenalizedComplexity`, the four log spreads per instrument). Without
+factors the shares have no coordinates and the residual's spread is W, so this is the model
+before factors exactly: `tests/data/autodiff_gradient.json` is unchanged.
 """
 from __future__ import annotations
 
@@ -29,6 +34,7 @@ from typing import Generic
 import numpy as np
 from scipy.special import expit
 
+from kernelcore import shares
 from kernelcore.candidate import Candidate
 from kernelcore.diagnostics import Diagnostics, diagnose
 from kernelcore.nuts import ChainResult, run_chain
@@ -52,48 +58,64 @@ class Model:
     def __init__(self, design: Design, prior: SpreadPrior) -> None:
         self.design, self.prior = design, prior
         self.n_u = prior.n_params(design.n_inst)
-        self.dim = 1 + self.n_u + design.n
+        self.k = len(design.factors.names)
+        self.n_c = shares.n_coords(self.k)
+        self.dim = 1 + self.n_c + self.n_u + design.n
+        self._factor_blocks = design.factor_blocks()
         self._jt = design.J.T.tocsr()
         self._scale = np.empty(design.n)
         self._scale[design.o_a:design.o_u] = BIAS_SD          # the order advantage and the bonus
 
     def start(self, rng: np.random.Generator) -> np.ndarray:
         phi = np.empty(self.dim)
+        nc = self.n_c
         phi[0] = math.log(QUALITY_SPREAD_START) + 0.1 * rng.standard_normal()
-        phi[1:1 + self.n_u] = self.prior.start(self.design.n_inst, rng)
-        phi[1 + self.n_u:] = 0.1 * rng.standard_normal(self.design.n)
+        if nc > 0:              # without factors, the start draws exactly what it drew before
+            phi[1:1 + nc] = 0.1 * rng.standard_normal(nc)
+        phi[1 + nc:1 + nc + self.n_u] = self.prior.start(self.design.n_inst, rng)
+        phi[1 + nc + self.n_u:] = 0.1 * rng.standard_normal(self.design.n)
         return phi
 
     def logp_grad(self, phi: np.ndarray) -> tuple[float, np.ndarray]:
         """The log posterior, up to a constant, and its gradient. eta is linear in theta, so the
-        gradient is two sparse matrix-vector products and a few bincounts."""
-        d, S = self.design, self.design.n_inst
-        u, z = phi[1:1 + self.n_u], phi[1 + self.n_u:]
-        sq = math.exp(phi[0])
+        gradient is two sparse matrix-vector products and a few bincounts. The quality's spreads
+        take their gradient in log sigma from the same sums, and `shares.gradient` carries it to
+        the shares' coordinates."""
+        d, S, k, nc = self.design, self.design.n_inst, self.k, self.n_c
+        c = phi[1:1 + nc]
+        u, z = phi[1 + nc:1 + nc + self.n_u], phi[1 + nc + self.n_u:]
+        w = math.exp(phi[0])
+        res, fac = shares.spreads(phi[0], shares.divide(c, k))
         sig = self.prior.spreads(u, S)
-        blocks = d.blocks()
         sc = self._scale
-        sc[:d.n_item] = sq
-        for k, (a, b, owner) in enumerate(blocks):
-            sc[a:b] = sig[k][owner]
+        sc[:d.n_item] = float(res)
+        for kk, (a, b, owner) in enumerate(d.blocks()):
+            sc[a:b] = sig[kk][owner]
+        for f, (a, b) in enumerate(self._factor_blocks):
+            sc[a:b] = fac[f]
         eta = d.J @ (sc * z)
         ll = float(d.y @ eta - np.logaddexp(0.0, eta).sum())
         gth = self._jt @ (d.y - expit(eta))
         t = gth * z
         g = np.empty(self.dim)
-        g[1 + self.n_u:] = sc * gth - z
+        g[1 + nc + self.n_u:] = sc * gth - z
         g_ls = np.empty((4, S))
-        for k, (a, b, owner) in enumerate(blocks):
-            g_ls[k] = sig[k] * np.bincount(owner, weights=t[a:b], minlength=S)
-        lp_u, g[1:1 + self.n_u] = self.prior.logp_grad(u, S, g_ls)
-        g[0] = sq * float(t[:d.n_item].sum()) + 2.0 - sq / QUALITY_SPREAD_MODE
-        lp = ll - 0.5 * float(z @ z) + 2.0 * phi[0] - sq / QUALITY_SPREAD_MODE + lp_u
+        for kk, (a, b, owner) in enumerate(d.blocks()):
+            g_ls[kk] = sig[kk] * np.bincount(owner, weights=t[a:b], minlength=S)
+        lp_u, g[1 + nc:1 + nc + self.n_u] = self.prior.logp_grad(u, S, g_ls)
+        g_res = float(res) * float(t[:d.n_item].sum())
+        g_fac = np.array([fac[f] * float(t[a:b].sum())
+                          for f, (a, b) in enumerate(self._factor_blocks)])
+        g[0] = g_res + float(g_fac.sum()) + 2.0 - w / QUALITY_SPREAD_MODE
+        g[1:1 + nc] = shares.gradient(c, k, g_res, g_fac)
+        lp = (ll - 0.5 * float(z @ z) + 2.0 * phi[0] - w / QUALITY_SPREAD_MODE + lp_u
+              + shares.log_prior(c, k))
         return lp, g
 
 
 #: Bumped whenever the sampler or the model changes what a seed produces, so a stored fit under
 #: an older sampler is not mistaken for current (`input_digest`).
-SAMPLER_VERSION = 1
+SAMPLER_VERSION = 2
 #: Draws of the prior, for `Posterior.spread_prior_mass`.
 _PRIOR_DRAWS = 20000
 #: A percentile block is computed in chunks of draws so that no array holds more than this many
@@ -128,10 +150,10 @@ class Sampling:
 def input_digest(data: ComparisonData[Item, Instrument], sampling: Sampling,
                  prior: SpreadPrior) -> str:
     """A digest of everything a fit is a function of: the comparisons and their labels, the
-    sampler's settings, the spread prior, and `SAMPLER_VERSION`. Its first 16 hex digits seed
-    the chains, so one machine reproduces a fit; another agrees statistically, not to the last
-    digit (a vectorized `exp` can differ by CPU)."""
-    text = repr((SAMPLER_VERSION, data.items, data.instruments, data.comparisons,
+    factor design, the sampler's settings, the spread prior, and `SAMPLER_VERSION`. Its first 16
+    hex digits seed the chains, so one machine reproduces a fit; another agrees statistically,
+    not to the last digit (a vectorized `exp` can differ by CPU)."""
+    text = repr((SAMPLER_VERSION, data.items, data.instruments, data.comparisons, data.factors,
                  asdict(sampling), prior.record()))
     return hashlib.sha256(text.encode()).hexdigest()
 
@@ -184,11 +206,22 @@ class Posterior(Generic[Item, Instrument]):
         chains, draws, _ = phi.shape
         self._shape = (chains, draws)
         flat = phi.reshape(chains * draws, -1)
+        k = len(design.factors.names)
+        n_c = shares.n_coords(k)
         n_u = prior.n_params(design.n_inst)
-        self._sq = np.exp(flat[:, 0])
-        self._sig = prior.spreads(flat[:, 1:1 + n_u], design.n_inst)          # (D, 4, S)
-        self._z = flat[:, 1 + n_u:]
-        self._q = self._sq[:, None] * self._z[:, :design.n_item]
+        log_w = flat[:, 0]
+        division = shares.divide(flat[:, 1:1 + n_c], k)
+        self._w = np.exp(log_w)
+        self._rho, self._pi = division.residual, division.factors
+        self._res, self._fac = shares.spreads(log_w, division)              # (D,), (D, k)
+        self._sig = prior.spreads(flat[:, 1 + n_c:1 + n_c + n_u], design.n_inst)  # (D, 4, S)
+        self._z = flat[:, 1 + n_c + n_u:]
+        per_level = np.concatenate([np.repeat(self._fac[:, [f]], len(lv), axis=1)
+                                    for f, lv in enumerate(design.factors.levels)]
+                                   or [np.empty((len(flat), 0))], axis=1)
+        self._beta = per_level * self._z[:, design.o_b:design.o_w]           # (D, levels)
+        self._eps = self._res[:, None] * self._z[:, :design.n_item]          # (D, items)
+        self._q = self._eps + np.asarray((design.indicator @ self._beta.T).T)
         self._item_index = {t: i for i, t in enumerate(data.items)}
         self._inst_index = {s: i for i, s in enumerate(data.instruments)}
         self._pct: dict[int, tuple[tuple[Item, ...], np.ndarray]] = {}
@@ -205,9 +238,9 @@ class Posterior(Generic[Item, Instrument]):
         return sum(r.divergences for r in self.chain_results)
 
     @property
-    def quality_spread(self) -> float:
-        """The quality spread's posterior median."""
-        return float(np.median(self._sq))
+    def total_spread(self) -> float:
+        """The total spread W's posterior median."""
+        return float(np.median(self._w))
 
     def index(self, instrument: Instrument) -> int:
         return self.data.instruments.index(instrument)
@@ -311,14 +344,53 @@ class Posterior(Generic[Item, Instrument]):
             out.append(float(np.mean((col >= lo) & (col <= hi))))
         return tuple(out)
 
+    # --- the quality's decomposition ---------------------------------------------------------
+    def total_spread_draws(self) -> np.ndarray:
+        return self._w
+
+    def residual_spread_draws(self) -> np.ndarray:
+        return self._res
+
+    def factor_spread_draws(self) -> np.ndarray:
+        return self._fac
+
+    def share_draws(self) -> np.ndarray:
+        """Each draw's division of W^2: the residual's share, then each factor's."""
+        return np.column_stack([self._rho, (1.0 - self._rho)[:, None] * self._pi])
+
+    def effect_draws(self, factor: str) -> tuple[tuple[str, ...], np.ndarray]:
+        """A factor's level labels, and each level's effect under every draw."""
+        f = self.design.factors.index(factor)
+        a, b = self.design.factor_blocks()[f]
+        o = self.design.o_b
+        return self.design.factors.levels[f], self._beta[:, a - o:b - o]
+
+    def residual_draws(self) -> np.ndarray:
+        """epsilon: each item's quality beyond its levels' effects, under every draw."""
+        return self._eps
+
+    def share_prior_mass(self) -> tuple[float, ...]:
+        """For each share (the residual's, then each factor's), the prior probability of its
+        posterior's central 95% interval, as `spread_prior_mass` for the spreads."""
+        rng = np.random.default_rng(int(self.digest[:8], 16) + 1)
+        d = shares.sample(rng, len(self.design.factors.names), _PRIOR_DRAWS)
+        prior = np.column_stack([d.residual, (1.0 - d.residual)[:, None] * d.factors])
+        post = self.share_draws()
+        out = []
+        for j in range(post.shape[1]):
+            lo, hi = np.percentile(post[:, j], [2.5, 97.5])
+            out.append(float(np.mean((prior[:, j] >= lo) & (prior[:, j] <= hi))))
+        return tuple(out)
+
     # --- prediction ---------------------------------------------------------------------------
     def win_draws(self, candidates: Sequence[Candidate[Item, Instrument]],
                   rng: np.random.Generator) -> np.ndarray:
         """P(the first item wins) for each candidate under each draw: (n_draws, candidates). An
-        effect the data never touched -- an item, an item under an instrument, a pair -- is
-        drawn from its prior given the draw's spreads, ONCE per effect: two candidates naming the
-        same unseen effect share its draw, so the verdicts of a batch are jointly the posterior
-        predictive's. Every candidate's instrument must be in the data."""
+        effect the data never touched -- an item's quality, at the total spread W since its
+        levels are not in the data; an item under an instrument; a pair -- is drawn from its
+        prior given the draw's spreads, ONCE per effect: two candidates naming the same unseen
+        effect share its draw, so the verdicts of a batch are jointly the posterior predictive's.
+        Every candidate's instrument must be in the data."""
         d, D = self.design, self.n_draws
         unseen: dict[tuple[object, ...], np.ndarray] = {}
         shown_first: dict[tuple[object, ...], tuple[Item, Item]] = {}
@@ -337,7 +409,7 @@ class Posterior(Generic[Item, Instrument]):
             ti, tj = self._item_index.get(c.first), self._item_index.get(c.second)
 
             def quality(t: int | None, label: Item) -> np.ndarray:
-                q = self._q[:, t] if t is not None else self._sq * fresh(("q", label))
+                q = self._q[:, t] if t is not None else self._w * fresh(("q", label))
                 k = d.ts.get((t, s)) if t is not None else None
                 u = self._z[:, d.o_u + k] if k is not None else fresh(("u", label, s))
                 return q + sig[:, 0] * u
@@ -372,13 +444,17 @@ class Posterior(Generic[Item, Instrument]):
 
     # --- did the chains mix? --------------------------------------------------------------------
     def diagnostics(self) -> Diagnostics:
-        """R-hat and effective sample size over everything a rating stores: the quality spread,
-        the four spreads and the order advantage of every instrument, and every percentile."""
+        """R-hat and effective sample size over everything a rating stores: the total spread,
+        with factors its shares and the level effects, the four spreads and the order advantage
+        of every instrument, and every percentile."""
         if self._diagnostics is None:
             d, (C, D) = self.design, self._shape
-            q = {"sigma_q": self._sq.reshape(C, D),
+            q = {"total_spread": self._w.reshape(C, D),
                  "sigma": self._sig.reshape(C, D, -1),
                  "alpha": (BIAS_SD * self._z[:, d.o_a:d.o_g]).reshape(C, D, -1)}
+            if d.factors.names:
+                q["shares"] = self.share_draws().reshape(C, D, -1)
+                q["beta"] = self._beta.reshape(C, D, -1)
             for i in range(d.n_inst):
                 if len(self.rated(i)) >= 2:
                     q[f"percentile[{i}]"] = self.percentile_draws(i)[1].reshape(C, D, -1)
