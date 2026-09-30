@@ -47,7 +47,7 @@ def _now(f: PairwiseFit[str, str], target: PercentileVariance[str, str]) -> tupl
 
 def _dense(f: PairwiseFit[str, str]) -> np.ndarray:
     return np.linalg.inv(f.design.hessian(f.theta, f.design.precision(
-        f.quality_spread, f.spreads)).toarray())
+        f.quality, f.spreads)).toarray())
 
 
 def _row(f: PairwiseFit[str, str], c: Candidate[str, str]) -> np.ndarray:

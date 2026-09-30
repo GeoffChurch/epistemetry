@@ -17,6 +17,7 @@ from kernelcore.pairwise import (
     Comparison,
     ComparisonData,
     Design,
+    FactorDesign,
 )
 from kernelcore.posterior import Model
 from kernelcore.spread_priors import PENALIZED_COMPLEXITY, SpreadPrior
@@ -36,6 +37,7 @@ class Truth(NamedTuple):
     z: dict[tuple[int, int, int], float]
     group: np.ndarray
     instruments: tuple[tuple[float, float, int], ...]    #: (order advantage, bonus, group)
+    beta: tuple[np.ndarray, ...] = ()                    #: each factor's level effects
 
 
 def simulate(rng: np.random.Generator, n_item: int,
@@ -43,8 +45,13 @@ def simulate(rng: np.random.Generator, n_item: int,
              sq: float = 1.0, sw: Spreadish = 0.0, sz: Spreadish = 0.0, su: Spreadish = 0.0,
              sv: Spreadish = 0.0,
              pairs: list[tuple[int, int]] | None = None,
-             group: np.ndarray | None = None) -> tuple[list[Comparison], Truth]:
+             group: np.ndarray | None = None,
+             factors: FactorDesign | None = None,
+             beta: Sequence[np.ndarray] = ()) -> tuple[list[Comparison], Truth]:
     q = rng.normal(0, sq, n_item)
+    if factors is not None:
+        q = q + sum(beta[f][[row[f] for row in factors.level_of]]
+                    for f in range(len(factors.names)))
     grp = group if group is not None else rng.integers(0, 2, n_item)
     S = len(instruments)
     su_s, sv_s, sw_s, sz_s = (_per_instrument(x, S) for x in (su, sv, sw, sz))
@@ -71,7 +78,7 @@ def simulate(rng: np.random.Generator, n_item: int,
         eta = (q[a] + u[a, s] - q[b] - u[b, s] + alpha + v[a, s] + o * W[(lo, hi, s)]
                + Z[(lo, hi, s)] + gamma * (sa - sb))
         out.append(Comparison(s, a, b, float(rng.random() < expit(eta)), sa, sb))
-    return out, Truth(q, u, v, W, Z, grp, instruments)
+    return out, Truth(q, u, v, W, Z, grp, instruments, tuple(beta))
 
 
 def simulate_from_prior(rng: np.random.Generator, n_item: int, n_inst: int, n: int, *,
@@ -107,10 +114,33 @@ def true_percentiles(t: Truth, s: int, rated: list[int]) -> dict[int, float]:
     return out
 
 
-def data_of(comparisons: list[Comparison], n_item: int, n_inst: int) -> ComparisonData[str, str]:
+def data_of(comparisons: list[Comparison], n_item: int, n_inst: int,
+            factors: FactorDesign | None = None) -> ComparisonData[str, str]:
     """The fit's input with placeholder labels: item i is `f"item{i:03d}"`."""
     return ComparisonData.of(tuple(f"item{i:03d}" for i in range(n_item)),
-                             tuple(f"instrument{s}" for s in range(n_inst)), comparisons)
+                             tuple(f"instrument{s}" for s in range(n_inst)), comparisons,
+                             factors)
+
+
+def factor_store(seed: int = 0, n: int = 1500, *, noise: bool = False
+                 ) -> tuple[ComparisonData[str, str], Truth]:
+    """Twelve items, one instrument: factor `a` (three levels, effects -1, 0, 1) and `b` (two,
+    0.6 and -0.6), a residual spread of 0.3; with `noise`, a third factor `noise` of two levels
+    with no effect. Every level is held by some item. With and without `noise` the comparisons
+    are the same: the noise labels come from their own stream."""
+    rng = np.random.default_rng(seed)
+    names: tuple[str, ...] = ("a", "b")
+    levels: tuple[tuple[str, ...], ...] = (("a0", "a1", "a2"), ("b0", "b1"))
+    rows: list[tuple[int, ...]] = [(t % 3, (t // 3) % 2) for t in range(12)]
+    beta: list[np.ndarray] = [np.array([-1.0, 0.0, 1.0]), np.array([0.6, -0.6])]
+    if noise:
+        names, levels = (*names, "noise"), (*levels, ("n0", "n1"))
+        flip = np.random.default_rng(seed + 1000).permutation(12) < 6
+        rows = [(*r, int(f)) for r, f in zip(rows, flip)]
+        beta.append(np.zeros(2))
+    design = FactorDesign(names, levels, tuple(rows))
+    cs, truth = simulate(rng, 12, ((0.2, 0.0, 9),), n, sq=0.3, factors=design, beta=beta)
+    return data_of(cs, 12, 1, factors=design), truth
 
 
 def reference_problem() -> tuple[Design, Model, np.ndarray]:

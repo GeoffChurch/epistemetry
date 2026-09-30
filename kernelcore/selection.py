@@ -99,7 +99,7 @@ class Space(Generic[Item, Instrument]):
         if t is not None:
             return t
         self._order.setdefault(item, len(self._order))
-        return self._allocate(("q", item), self.fit.quality_spread ** 2)
+        return self._allocate(("q", item), self.fit.quality.total ** 2)
 
     def alpha(self, instrument: Instrument) -> int:
         s = self._inst.get(instrument)

@@ -11,9 +11,14 @@ import pytest
 import threadpoolctl
 
 from kernelcore.pairwise import (SPREAD_START, ComparisonData, Curvature, Design, PairwiseFit,
-                                 _Hyper, _penalized_ml, _start_theta, _unpack, fit, fit_map,
-                                 refit_parameters)
+                                 QualityScales, _Hyper, _penalized_ml, _start_theta, _unpack, fit,
+                                 fit_map, refit_parameters)
 from tests.pairwise_sim import data_of, simulate
+
+
+def _alone(spread: float) -> QualityScales:
+    """A quality spread with no factors to divide it: the residual's is the total."""
+    return QualityScales(spread, spread, np.empty(0))
 
 
 def test_the_gradient_and_hessian_are_exact() -> None:
@@ -21,7 +26,7 @@ def test_the_gradient_and_hessian_are_exact() -> None:
     cs, _ = simulate(rng, 10, ((0.3, 0.5, 0), (-0.2, 0.0, 1), (0.0, 0.0, 1)), 300)
     d = Design.of(data_of(cs, 10, 3))
     th = rng.normal(0, 0.4, d.n)
-    prec = d.precision(1.3, np.full((4, 3), 0.5))
+    prec = d.precision(_alone(1.3), np.full((4, 3), 0.5))
     f, g = d.objective(th, prec)
     eps = 1e-6
     num_g = np.array([(d.objective(th + eps * e, prec)[0] - d.objective(th - eps * e, prec)[0]) / (2 * eps)
@@ -37,7 +42,7 @@ def test_the_schur_elimination_is_exact() -> None:
     cs, _ = simulate(rng, 10, ((0.3, 0.5, 0), (-0.2, 0.0, 1)), 300, sw=0.5)
     d = Design.of(data_of(cs, 10, 2))
     th = rng.normal(0, 0.4, d.n)
-    H = d.hessian(th, d.precision(1.0, np.full((4, 2), 0.5)))
+    H = d.hessian(th, d.precision(_alone(1.0), np.full((4, 2), 0.5)))
     c = Curvature.of(d, H)
     r = rng.normal(size=d.n)
     dense = H.toarray()
@@ -55,13 +60,13 @@ def test_the_marginal_likelihood_gradient_is_exact() -> None:
     cs, _ = simulate(rng, 10, ((0.3, 0.5, 0), (-0.2, 0.0, 1)), 300, sw=0.5, su=0.3)
     d = Design.of(data_of(cs, 10, 2))
     counts = np.array([np.bincount(owner, minlength=d.n_inst) for (_, _, owner) in d.blocks()])
-    h = _Hyper(counts, counts > 0)
+    h = _Hyper(counts, counts > 0, 0)
     x = np.concatenate([[np.log(0.7)], rng.normal(np.log(0.3), 0.3, int(h.free.sum()))])
 
     def value(x: np.ndarray) -> tuple[float, np.ndarray]:
-        quality_spread, spreads = _unpack(d, h, x)
-        prec = d.precision(quality_spread, spreads)
-        return _penalized_ml(d, h, fit_map(d, prec, np.zeros(d.n)), quality_spread, spreads)
+        scales, spreads = _unpack(d, h, x)
+        prec = d.precision(scales, spreads)
+        return _penalized_ml(d, h, fit_map(d, prec, np.zeros(d.n)), x)
 
     _, grad = value(x)
     eps = 1e-3
@@ -108,7 +113,7 @@ def test_a_fit_is_a_function_of_its_comparisons() -> None:
     a = fit(data_of(cs, 25, 2))
     b = fit(data_of(list(reversed(cs)), 25, 2))
     assert np.array_equal(a.theta, b.theta) and np.array_equal(a.spreads, b.spreads)
-    assert a.quality_spread == b.quality_spread
+    assert a.quality.total == b.quality.total
 
 
 def test_leverages_equal_the_dense_quadratic_forms() -> None:
@@ -117,7 +122,7 @@ def test_leverages_equal_the_dense_quadratic_forms() -> None:
     cs, _ = simulate(rng, 10, ((0.3, 0.5, 0), (-0.2, 0.0, 1)), 300, sw=0.5)
     d = Design.of(data_of(cs, 10, 2))
     th = rng.normal(0, 0.4, d.n)
-    H = d.hessian(th, d.precision(1.0, np.full((4, 2), 0.5)))
+    H = d.hessian(th, d.precision(_alone(1.0), np.full((4, 2), 0.5)))
     c = Curvature.of(d, H)
     dense = np.linalg.inv(H.toarray())
     J = d.J.toarray()
@@ -152,7 +157,9 @@ def _neg_evidence(f: PairwiseFit[str, str]) -> float:
     """Minus the penalized evidence at `f`'s spreads and parameters."""
     d = f.design
     counts = np.array([np.bincount(owner, minlength=d.n_inst) for (_, _, owner) in d.blocks()])
-    return _penalized_ml(d, _Hyper(counts, counts > 0), f.theta, f.quality_spread, f.spreads)[0]
+    h = _Hyper(counts, counts > 0, 0)
+    x = np.concatenate([[np.log(f.quality.total)], np.log(f.spreads[h.free])])
+    return _penalized_ml(d, h, f.theta, x)[0]
 
 
 def test_a_warm_start_reaches_the_cold_optimum() -> None:
@@ -172,7 +179,7 @@ def test_a_warm_start_reaches_the_cold_optimum() -> None:
     cold, warm = fit(later), fit(later, start=first)
     assert cold.spreads[0].min() > 0.5                           # both u spreads left the floor
     assert np.max(np.abs(np.log(warm.spreads) - np.log(cold.spreads))) < 1e-6
-    assert abs(np.log(warm.quality_spread) - np.log(cold.quality_spread)) < 1e-6
+    assert abs(np.log(warm.quality.total) - np.log(cold.quality.total)) < 1e-6
     assert abs(_neg_evidence(warm) - _neg_evidence(cold)) < 1e-9 * abs(_neg_evidence(cold))
 
 
@@ -204,7 +211,7 @@ def test_refit_parameters_holds_the_spreads_and_is_exact_given_them() -> None:
     f = fit(data_of([c for c in cs[:500] if c.instrument != 2], 20, 2))
     same = refit_parameters(f.data, f)
     assert np.max(np.abs(same.theta - f.theta)) < 1e-8
-    assert np.array_equal(same.spreads, f.spreads) and same.quality_spread == f.quality_spread
+    assert np.array_equal(same.spreads, f.spreads) and same.quality.total == f.quality.total
     assert same.evaluations == 0
 
     later = data_of(cs, 20, 3)
@@ -212,7 +219,7 @@ def test_refit_parameters_holds_the_spreads_and_is_exact_given_them() -> None:
     assert np.array_equal(more.spreads[:, :2], f.spreads)
     assert np.all(more.spreads[:, 2] == SPREAD_START)
     d = Design.of(later)
-    exact = fit_map(d, d.precision(f.quality_spread, more.spreads), np.zeros(d.n))
+    exact = fit_map(d, d.precision(f.quality, more.spreads), np.zeros(d.n))
     assert np.max(np.abs(more.theta - exact)) < 1e-8
     # An instrument `held` lists but that compared nothing has floor spreads there, which are
     # no estimate: it starts at SPREAD_START too.

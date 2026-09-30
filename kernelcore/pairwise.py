@@ -14,9 +14,12 @@ wins is
         + o_ab * w_abs + z_abs                  this pair's intransitivity and order effect
         + gamma_s * (aff_as - aff_bs)           the affinity bonus
 
+    where q_t = sum_f beta_f[level_f(t)] + epsilon_t
+
 where o_ab = +1 when a sorts before b, and -1 otherwise, so w is one number per unordered
-pair. q ~ N(0, quality_spread^2); alpha, gamma ~ N(0, BIAS_SD^2); each random effect ~
-N(0, spread^2), one spread per term per instrument.
+pair. An item's quality is its factors' level effects (`FactorDesign`) plus its own residual:
+epsilon ~ N(0, sigma_epsilon^2) and each factor's beta_f ~ N(0, sigma_f^2); alpha, gamma ~
+N(0, BIAS_SD^2); each random effect ~ N(0, spread^2), one spread per term per instrument.
 
 **Affinity** is whatever relation the consumer declares between an instrument and an item that
 might bias its verdict: consumer's "the judge's own model family wrote this item", a consumer's "this
@@ -45,6 +48,12 @@ al., 2013, "A nondegenerate penalized likelihood estimator for variance paramete
 models"). Its density vanishes at zero, so a mode-based estimate never lands there. It adds
 log(spread) - spread / QUALITY_SPREAD_MODE to the objective, whose pull on the log spread is at
 most one pseudo-observation, so any store that determines the spread overrules it.
+
+**The quality's spreads share one prior** (`kernelcore.shares`, decision 36 of the consumer
+spec): the total W has the quality spread's Gamma(2) prior, and it divides among the residual
+and the factors. The fit at the mode maximizes the Laplace evidence over W, the division's
+coordinates and the random-effect spreads together. Without factors the coordinates, the
+objective and the fit are exactly the ones before.
 
 **This fit ranks and chooses; it states no interval.** Its spreads are plugged in at their mode,
 which where the data are thin is the floor, and its curvature intervals covered x of true
@@ -78,6 +87,7 @@ from scipy.optimize import minimize
 from scipy.special import expit
 from threadpoolctl import threadpool_limits
 
+from kernelcore import shares
 from kernelcore._shape import Float, Int
 from kernelcore.priors import PC_RATE
 
@@ -134,26 +144,101 @@ class Comparison(NamedTuple):
 
 
 @dataclass(frozen=True)
+class FactorDesign:
+    """Each item's level of each factor: what its quality decomposes over (a consumer's
+    benchmark spec §5), q_t = sum over factors f of beta_f[level_f(t)] + epsilon_t.
+    A factor is anything the caller groups items by -- consumer's topic, its recorded attributes,
+    its tuples -- and the model does not know which. `levels[f]` are factor f's level labels and
+    `level_of[t][f]` is item t's level of it. With no factors `names` is empty and each item's
+    row is ()."""
+
+    names: tuple[str, ...]
+    levels: tuple[tuple[str, ...], ...]
+    level_of: tuple[tuple[int, ...], ...]
+
+    def __post_init__(self) -> None:
+        if len(set(self.names)) != len(self.names):
+            raise ValueError(f"factor names repeat: {self.names}")
+        if len(self.levels) != len(self.names):
+            raise ValueError(f"{len(self.names)} factors but {len(self.levels)} level lists")
+        for name, labels in zip(self.names, self.levels, strict=True):
+            if len(labels) < 1 or len(set(labels)) != len(labels):
+                raise ValueError(f"factor {name!r} needs distinct level labels, got {labels}")
+        held: list[set[int]] = [set() for _ in self.names]
+        for t, row in enumerate(self.level_of):
+            if len(row) != len(self.names):
+                raise ValueError(f"item {t} has {len(row)} levels for {len(self.names)} factors")
+            for f, k in enumerate(row):
+                if not 0 <= k < len(self.levels[f]):
+                    raise ValueError(f"item {t}'s level {k} of factor {self.names[f]!r} is "
+                                     f"not one of its {len(self.levels[f])}")
+                held[f].add(k)
+        for f, name in enumerate(self.names):
+            unused = [self.levels[f][k] for k in range(len(self.levels[f])) if k not in held[f]]
+            if unused and self.level_of:
+                raise ValueError(f"factor {name!r} has levels held by no item: {unused}")
+
+    @classmethod
+    def none(cls, n_items: int) -> FactorDesign:
+        return cls((), (), ((),) * n_items)
+
+    @property
+    def n_levels(self) -> int:
+        return sum(len(labels) for labels in self.levels)
+
+    def offsets(self) -> tuple[int, ...]:
+        """Where each factor's levels start among all the levels."""
+        return tuple(int(x) for x in np.cumsum([0, *(len(lv) for lv in self.levels)])[:-1])
+
+    def index(self, name: str) -> int:
+        if name not in self.names:
+            raise ValueError(f"no factor {name!r} among {self.names}")
+        return self.names.index(name)
+
+    def indicator(self) -> sp.csr_matrix:
+        """(items, levels): 1 where an item holds a level."""
+        n, k = len(self.level_of), len(self.names)
+        off = self.offsets()
+        cols = np.array([off[f] + row[f] for row in self.level_of for f in range(k)],
+                        dtype=np.int64)
+        return sp.csr_matrix((np.ones(n * k), (np.repeat(np.arange(n), k), cols)),
+                             shape=(n, self.n_levels))
+
+
+@dataclass(frozen=True)
 class ComparisonData(Generic[Item_co, Instrument_co]):
     """Items and instruments are opaque labels the caller chooses; a comparison refers to them
-    by index."""
+    by index. `factors` gives each item's level of each factor its quality decomposes over;
+    with none, an item's quality is its own."""
 
     items: tuple[Item_co, ...]
     instruments: tuple[Instrument_co, ...]
     comparisons: tuple[Comparison, ...]            #: sorted
+    factors: FactorDesign
+
+    def __post_init__(self) -> None:
+        if len(self.factors.level_of) != len(self.items):
+            raise ValueError(f"the factor design has levels for {len(self.factors.level_of)} "
+                             f"items, not the {len(self.items)} items")
 
     @classmethod
     def of(cls, items: Sequence[Item_co], instruments: Sequence[Instrument_co],
-           comparisons: Iterable[Comparison]) -> ComparisonData[Item_co, Instrument_co]:
-        """The comparisons sorted, so a fit is a function of the set, not the order."""
-        return cls(tuple(items), tuple(instruments), tuple(sorted(comparisons)))
+           comparisons: Iterable[Comparison], factors: FactorDesign | None = None
+           ) -> ComparisonData[Item_co, Instrument_co]:
+        """The comparisons sorted, so a fit is a function of the set, not the order. Without
+        `factors` the model is the no-factor case of the same model, a configuration and not a
+        separate path."""
+        return cls(tuple(items), tuple(instruments), tuple(sorted(comparisons)),
+                   FactorDesign.none(len(items)) if factors is None else factors)
 
 
 @dataclass(frozen=True)
 class Design:
     """The parameter layout and the linear predictor's design matrix: eta = J @ theta.
-    Blocks, in order: q (per item), alpha, gamma (per instrument), u, v (per rated
-    item x instrument), w, z (per compared unordered pair x instrument)."""
+    Blocks, in order: q (per item: the residual epsilon), alpha, gamma (per instrument), u, v
+    (per rated item x instrument), beta (per factor level), w, z (per compared unordered pair x
+    instrument). The pair block stays last, so `Curvature` eliminates it as before; beta lies in
+    the dense reduced block."""
 
     n_item: int
     n_inst: int
@@ -165,6 +250,8 @@ class Design:
     y: Float[np.ndarray, "comparisons"]
     instrument: Int[np.ndarray, "comparisons"]     #: each comparison's instrument
     affinity: Float[np.ndarray, "comparisons"]     #: each comparison's first_affine - second_affine
+    factors: FactorDesign
+    indicator: sp.csr_matrix                       #: (items, levels): `FactorDesign.indicator`
 
     @property
     def o_a(self) -> int:
@@ -183,8 +270,12 @@ class Design:
         return self.o_u + len(self.ts)
 
     @property
-    def o_w(self) -> int:
+    def o_b(self) -> int:
         return self.o_v + len(self.ts)
+
+    @property
+    def o_w(self) -> int:
+        return self.o_b + self.factors.n_levels
 
     @property
     def o_z(self) -> int:
@@ -197,8 +288,17 @@ class Design:
     def blocks(self) -> tuple[tuple[int, int, np.ndarray], ...]:
         """(start, stop, owning instrument per entry) for the four random-effect blocks, in
         the order of `TERMS`."""
-        return ((self.o_u, self.o_v, self.ts_inst), (self.o_v, self.o_w, self.ts_inst),
+        return ((self.o_u, self.o_v, self.ts_inst), (self.o_v, self.o_b, self.ts_inst),
                 (self.o_w, self.o_z, self.pair_inst), (self.o_z, self.n, self.pair_inst))
+
+    def factor_blocks(self) -> tuple[tuple[int, int], ...]:
+        """(start, stop) of each factor's level effects, in the order of `factors.names`."""
+        return tuple((self.o_b + off, self.o_b + off + len(lv))
+                     for off, lv in zip(self.factors.offsets(), self.factors.levels, strict=True))
+
+    def quality(self, th: Float[np.ndarray, "n"]) -> Float[np.ndarray, "items"]:
+        """Each item's quality at the parameters `th`: its residual plus its levels' effects."""
+        return np.asarray(th[: self.n_item] + self.indicator @ th[self.o_b:self.o_w])
 
     @classmethod
     def of(cls, data: ComparisonData[Hashable, Hashable]) -> Design:
@@ -208,9 +308,12 @@ class Design:
                                                  for t in (c.first, c.second)}))}
         pairs = {k: i for i, k in enumerate(sorted({(min(c.first, c.second), max(c.first, c.second),
                                                      c.instrument) for c in cs}))}
+        factors = data.factors
+        off, level_of = factors.offsets(), factors.level_of
         o_u = n_item + 2 * n_inst
         o_v = o_u + len(ts)
-        o_w = o_v + len(ts)
+        o_b = o_v + len(ts)
+        o_w = o_b + factors.n_levels
         o_z = o_w + len(pairs)
         rows: list[int] = []
         cols: list[int] = []
@@ -227,19 +330,29 @@ class Design:
                 rows.append(k)
                 cols.append(col)
                 vals.append(v)
+            for f in range(len(factors.names)):
+                for col, v in ((o_b + off[f] + level_of[c.first][f], 1.0),
+                               (o_b + off[f] + level_of[c.second][f], -1.0)):
+                    rows.append(k)
+                    cols.append(col)
+                    vals.append(v)
         n = o_z + len(pairs)
         J = sp.csr_matrix((vals, (rows, cols)), shape=(len(cs), n))
+        J.eliminate_zeros()           # the duplicates summed: a level both items hold cancels
         return cls(n_item, n_inst, ts, pairs,
                    np.array([k[1] for k in ts], dtype=np.int64),
                    np.array([k[2] for k in pairs], dtype=np.int64),
                    J, np.array([c.first_won for c in cs], dtype=np.float64),
                    np.array([c.instrument for c in cs], dtype=np.int64),
-                   np.array([c.first_affine - c.second_affine for c in cs], dtype=np.float64))
+                   np.array([c.first_affine - c.second_affine for c in cs], dtype=np.float64),
+                   factors, factors.indicator())
 
-    def precision(self, quality_spread: float,
+    def precision(self, scales: QualityScales,
                   spreads: Float[np.ndarray, "4 S"]) -> Float[np.ndarray, "n"]:
         p = np.empty(self.n)
-        p[: self.n_item] = 1.0 / quality_spread ** 2
+        p[: self.n_item] = 1.0 / scales.residual ** 2
+        for f, (a, b) in enumerate(self.factor_blocks()):
+            p[a:b] = 1.0 / scales.factors[f] ** 2
         p[self.o_a:self.o_u] = 1.0 / BIAS_SD ** 2
         for g, (a, b, owner) in enumerate(self.blocks()):
             p[a:b] = 1.0 / spreads[g, owner] ** 2
@@ -257,6 +370,20 @@ class Design:
         """Exact: eta is linear in theta."""
         p = expit(self.J @ th)
         return (self.J.T @ sp.diags(p * (1 - p)) @ self.J + sp.diags(prec)).tocsr()
+
+
+class QualityScales(NamedTuple):
+    """The quality's spreads: the total W, the residual's, and each factor's (`kernelcore.shares`).
+    Without factors the residual is the total."""
+
+    total: float
+    residual: float
+    factors: np.ndarray            #: (k,), in the design's factor order
+
+
+def _scales(log_total: float, coords: np.ndarray, k: int) -> QualityScales:
+    res, fac = shares.spreads(log_total, shares.divide(coords, k))
+    return QualityScales(math.exp(log_total), float(res), np.asarray(fac, dtype=np.float64))
 
 
 @dataclass(frozen=True)
@@ -329,8 +456,9 @@ class Curvature:
 def _start_theta(d: Design, data: ComparisonData[Item, Instrument],
                  start: PairwiseFit[Item, Instrument] | None) -> Float[np.ndarray, "n"]:
     """The parameters' start: `start`'s value for every parameter both fits have, looked up by
-    label, and zero elsewhere. A pair's w is oriented by its items' index order, so it changes
-    sign when that order changed between the two fits; z has no orientation."""
+    label (a level's effect by its factor's name and its own label), and zero elsewhere. A
+    pair's w is oriented by its items' index order, so it changes sign when that order changed
+    between the two fits; z has no orientation."""
     th = np.zeros(d.n)
     if start is None:
         return th
@@ -360,6 +488,17 @@ def _start_theta(d: Design, data: ComparisonData[Item, Instrument],
         if kk is not None:
             th[d.o_w + k] = (1.0 if jl < jh else -1.0) * start.theta[sd.o_w + kk]
             th[d.o_z + k] = start.theta[sd.o_z + kk]
+    old_level = {(name, label): sd.o_b + off + j
+                 for name, off, labels in zip(start.data.factors.names,
+                                              start.data.factors.offsets(),
+                                              start.data.factors.levels, strict=True)
+                 for j, label in enumerate(labels)}
+    for name, off, labels in zip(data.factors.names, data.factors.offsets(),
+                                 data.factors.levels, strict=True):
+        for j, label in enumerate(labels):
+            col = old_level.get((name, label))    # an open set: a new level has no old effect
+            if col is not None:
+                th[d.o_b + off + j] = start.theta[col]
     return th
 
 
@@ -386,37 +525,40 @@ def fit_map(d: Design, prec: Float[np.ndarray, "n"],
 class _Hyper(NamedTuple):
     counts: np.ndarray          #: (4, S) random effects per term per instrument
     free: np.ndarray            #: (4, S) the spreads with anything to estimate
+    k: int                      #: the number of factors
 
 
-def _unpack(d: Design, h: _Hyper, x: np.ndarray) -> tuple[float, np.ndarray]:
+def _unpack(d: Design, h: _Hyper, x: np.ndarray) -> tuple[QualityScales, np.ndarray]:
     spreads = np.full((4, d.n_inst), SPREAD_FLOOR)
-    spreads[h.free] = np.exp(x[1:])
-    return float(np.exp(x[0])), spreads
+    spreads[h.free] = np.exp(x[1 + h.k:])
+    return _scales(float(x[0]), x[1:1 + h.k], h.k), spreads
 
 
-def _evidence(d: Design, free: np.ndarray, th: np.ndarray, quality_spread: float,
+def _evidence(d: Design, h: _Hyper, th: np.ndarray, x: np.ndarray, scales: QualityScales,
               spreads: np.ndarray, prec: np.ndarray, curv: Curvature) -> float:
     """The Laplace log marginal likelihood at the optimum `th`, plus the log priors on the
-    spreads, up to a constant."""
+    spreads, up to a constant. W's own prior term is the quality spread's as it was, with no
+    Jacobian, which keeps the no-factor fit exact; the shares' prior includes its Jacobians."""
     f, _ = d.objective(th, prec)
     ml = (-f + 0.5 * float(np.sum(np.log(prec[: d.n_item])))
           + 0.5 * float(np.sum(np.log(prec[d.o_u:]))) - 0.5 * curv.logdet)
-    return (ml - PC_RATE * float(np.sum(spreads[free]))
-            + math.log(quality_spread) - quality_spread / QUALITY_SPREAD_MODE)
+    return (ml - PC_RATE * float(np.sum(spreads[h.free])) + math.log(scales.total)
+            - scales.total / QUALITY_SPREAD_MODE + shares.log_prior(x[1:1 + h.k], h.k))
 
 
-def _penalized_ml(d: Design, h: _Hyper, th: np.ndarray, quality_spread: float,
-                  spreads: np.ndarray) -> tuple[float, np.ndarray]:
-    """Minus `_evidence`, and its exact gradient in [log quality_spread, the free log spreads].
-    The gradient includes the term from the weights' dependence on the optimum:
-    -1/2 sum_k w'_k h_k (J dtheta/dlog sigma)_k."""
-    prec = d.precision(quality_spread, spreads)
+def _penalized_ml(d: Design, h: _Hyper, th: np.ndarray, x: np.ndarray) -> tuple[float, np.ndarray]:
+    """Minus `_evidence`, and its exact gradient in x = [log W, the shares' coordinates, the free
+    log spreads]. Each group's gradient in its own log spread is as before; W and the shares
+    take theirs through `kernelcore.shares`. The gradient includes the term from the weights'
+    dependence on the optimum: -1/2 sum_k w'_k h_k (J dtheta/dlog sigma)_k."""
+    scales, spreads = _unpack(d, h, x)
+    prec = d.precision(scales, spreads)
     curv = Curvature.of(d, d.hessian(th, prec))
-    value = _evidence(d, h.free, th, quality_spread, spreads, prec, curv)
+    value = _evidence(d, h, th, x, scales, spreads, prec, curv)
     diag = curv.inverse_diagonal
     p = expit(d.J @ th)
     third = p * (1 - p) * (1 - 2 * p) * curv.leverages(d.J)
-    groups = [np.arange(d.n_item)]
+    groups = [np.arange(d.n_item), *(np.arange(a, b) for a, b in d.factor_blocks())]
     for g, (a, b, owner) in enumerate(d.blocks()):
         for s in range(d.n_inst):
             if h.free[g, s]:
@@ -425,10 +567,13 @@ def _penalized_ml(d: Design, h: _Hyper, th: np.ndarray, quality_spread: float,
     for j, idx in enumerate(groups):
         rhs[idx, j] = 2.0 * prec[idx] * th[idx]
     extra = -0.5 * (third[:, None] * (d.J @ curv.solve(rhs))).sum(axis=0)
-    grad = np.array([(float(np.sum(th[idx] ** 2)) + float(np.sum(diag[idx]))) * prec[idx[0]]
-                     - len(idx) + extra[j] for j, idx in enumerate(groups)])
-    grad[0] += 1.0 - quality_spread / QUALITY_SPREAD_MODE
-    grad[1:] -= PC_RATE * spreads[h.free]
+    per_group = np.array([(float(np.sum(th[idx] ** 2)) + float(np.sum(diag[idx]))) * prec[idx[0]]
+                          - len(idx) + extra[j] for j, idx in enumerate(groups)])
+    g_res, g_fac, g_re = per_group[0], per_group[1:1 + h.k], per_group[1 + h.k:]
+    grad = np.empty(len(x))
+    grad[0] = g_res + float(np.sum(g_fac)) + 1.0 - scales.total / QUALITY_SPREAD_MODE
+    grad[1:1 + h.k] = shares.gradient(x[1:1 + h.k], h.k, float(g_res), g_fac)
+    grad[1 + h.k:] = g_re - PC_RATE * spreads[h.free]
     return -value, -grad
 
 
@@ -477,12 +622,12 @@ class _PairTerms(NamedTuple):
 
 @dataclass(frozen=True)
 class PairwiseFit(Generic[Item, Instrument]):
-    """The fit at the most plausible spreads (`theta`, `quality_spread`, `curvature`)."""
+    """The fit at the most plausible spreads (`theta`, `quality`, `curvature`)."""
 
     data: ComparisonData[Item, Instrument]
     design: Design
     theta: Float[np.ndarray, "n"]
-    quality_spread: float
+    quality: QualityScales
     spreads: Float[np.ndarray, "4 S"]          #: (len(TERMS), instruments)
     curvature: Curvature
     evaluations: int                           #: of the marginal likelihood, by L-BFGS-B
@@ -498,9 +643,11 @@ class PairwiseFit(Generic[Item, Instrument]):
         """Every item instrument i rated: its reference set."""
         return tuple(self.data.items[t] for (t, s) in sorted(self.design.ts) if s == i)
 
-    def _pair_terms(self, th: np.ndarray, i: int, t: int, r: int) -> _PairTerms:
-        """t against r under i at the parameters `th`, bonus removed."""
-        d = self.design
+    def _pair_terms(self, i: int, t: int, r: int) -> _PairTerms:
+        """t against r under i at the fit, bonus removed. A quality includes its levels'
+        effects."""
+        d, th = self.design, self.theta
+        q = d.quality(th)
         ut, vt = d.o_u + d.ts[(t, i)], d.o_v + d.ts[(t, i)]
         ur, vr = d.o_u + d.ts[(r, i)], d.o_v + d.ts[(r, i)]
         lo, hi = min(t, r), max(t, r)
@@ -508,7 +655,7 @@ class PairwiseFit(Generic[Item, Instrument]):
         k = d.pairs.get((lo, hi, i))            # an open set: a pair i never compared has none
         w = 0.0 if k is None else th[d.o_w + k]
         z = 0.0 if k is None else th[d.o_z + k]
-        delta = th[t] + th[ut] - th[r] - th[ur]
+        delta = q[t] + th[ut] - q[r] - th[ur]
         alpha = th[d.o_a + i]
         return _PairTerms(delta, delta + alpha + th[vt] + o * w + z,
                           -delta + alpha + th[vr] - o * w + z, o, k)
@@ -518,7 +665,7 @@ class PairwiseFit(Generic[Item, Instrument]):
         """P(a beats b) under instrument i: both presentation orders averaged, the affinity
         bonus removed."""
         t, r = self.data.items.index(a), self.data.items.index(b)
-        pt = self._pair_terms(self.theta, i, t, r)
+        pt = self._pair_terms(i, t, r)
         return 0.5 * (float(expit(pt.first)) + 1.0 - float(expit(pt.second)))
 
 
@@ -538,38 +685,45 @@ def fit(data: ComparisonData[Item, Instrument],
     tolerance, and a consumer that stores results by content still fits cold, since the last
     digits can differ. Between cold fits, `refit_parameters` holds the spreads."""
     d = Design.of(data)
+    k = len(data.factors.names)
     counts = np.array([np.bincount(owner, minlength=d.n_inst) for (_, _, owner) in d.blocks()])
-    h = _Hyper(counts, counts > 0)
+    h = _Hyper(counts, counts > 0, k)
     theta = _start_theta(d, data, start)   # the warm start, carried between evaluations of this one fit
     evaluations = 0
 
     def neg(x: np.ndarray) -> tuple[float, np.ndarray]:
         nonlocal theta, evaluations
-        quality_spread, spreads = _unpack(d, h, x)
-        theta = fit_map(d, d.precision(quality_spread, spreads), theta)
+        scales, spreads = _unpack(d, h, x)
+        theta = fit_map(d, d.precision(scales, spreads), theta)
         evaluations += 1
-        return _penalized_ml(d, h, theta, quality_spread, spreads)
+        return _penalized_ml(d, h, theta, x)
 
-    x0 = np.concatenate([[math.log(QUALITY_SPREAD_START)],
-                         np.full(int(h.free.sum()), math.log(SPREAD_START))])
-    bounds = [(math.log(SPREAD_FLOOR), math.log(SPREAD_CAP))] * len(x0)
+    free = int(h.free.sum())
+    x0 = np.concatenate([[math.log(QUALITY_SPREAD_START)], np.zeros(k),
+                         np.full(free, math.log(SPREAD_START))])
+    log_bound = (math.log(SPREAD_FLOOR), math.log(SPREAD_CAP))
+    bounds = [log_bound] + [(None, None)] * k + [log_bound] * free
     out = minimize(neg, x0, jac=True, method="L-BFGS-B", bounds=bounds,
                    options={"maxiter": 500, "ftol": 1e-12, "gtol": 1e-6})
-    quality_spread, spreads = _unpack(d, h, out.x)
-    prec = d.precision(quality_spread, spreads)
+    scales, spreads = _unpack(d, h, out.x)
+    prec = d.precision(scales, spreads)
     th = fit_map(d, prec, theta)
-    curv = Curvature.of(d, d.hessian(th, prec))
-    return PairwiseFit(data, d, th, quality_spread, spreads, curv, evaluations)
+    return PairwiseFit(data, d, th, scales, spreads, Curvature.of(d, d.hessian(th, prec)),
+                       evaluations)
 
 
 @one_blas_thread
 def refit_parameters(data: ComparisonData[Item, Instrument],
                      held: PairwiseFit[Item, Instrument]) -> PairwiseFit[Item, Instrument]:
-    """The MAP estimate and its curvature on `data` at `held`'s quality spread and spreads, for
+    """The MAP estimate and its curvature on `data` at `held`'s quality spreads and spreads, for
     choosing comparisons between cold fits: exact given those spreads, which it does not
-    re-estimate. Each instrument's spreads are its own in `held`, looked up by label; an
-    instrument `held` never saw compare anything begins at SPREAD_START, as a cold fit does. The
-    parameters start from `held`'s (`_start_theta`). No outer evaluations."""
+    re-estimate. The quality's spreads are held whole, so `data` must have `held`'s factors.
+    Each instrument's spreads are its own in `held`, looked up by label; an instrument `held`
+    never saw compare anything begins at SPREAD_START, as a cold fit does. The parameters start
+    from `held`'s (`_start_theta`). No outer evaluations."""
+    if data.factors.names != held.data.factors.names:
+        raise ValueError(f"refit_parameters holds the factors' spreads, so the factors must be "
+                         f"the held fit's {held.data.factors.names}, not {data.factors.names}")
     d = Design.of(data)
     spreads = np.full((4, d.n_inst), SPREAD_START)
     old = {s: j for j, s in enumerate(held.data.instruments)}
@@ -577,7 +731,7 @@ def refit_parameters(data: ComparisonData[Item, Instrument],
         j = old.get(label)          # an open set: a new instrument has no spreads in `held`
         if j is not None and held.count(j) > 0:
             spreads[:, s] = held.spreads[:, j]
-    prec = d.precision(held.quality_spread, spreads)
+    prec = d.precision(held.quality, spreads)
     th = fit_map(d, prec, _start_theta(d, data, held))
     curv = Curvature.of(d, d.hessian(th, prec))
-    return PairwiseFit(data, d, th, held.quality_spread, spreads, curv, 0)
+    return PairwiseFit(data, d, th, held.quality, spreads, curv, 0)
