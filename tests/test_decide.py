@@ -131,3 +131,59 @@ def test_at_level_and_observed() -> None:
 
 def test_recorded_turns_non_finite_numbers_into_none() -> None:
     assert recorded({"a": 1.0, "b": math.inf, "c": math.nan}) == {"a": 1.0, "b": None, "c": None}
+
+
+def _three_units() -> tuple[LinearGaussian, Precedence, list[Action]]:
+    """Three independent units, each measured once now and with a later (nested) forecast to take; one action per
+    unit, the first the cheapest."""
+    rows = np.vstack([np.eye(3), np.eye(3)])
+    A = np.zeros((6, 6))
+    for u in range(3):
+        A[u, u] = 0.6
+        A[u, 3 + u] = 0.6
+        A[3 + u, 3 + u] = 0.6
+    present = np.array([True] * 3 + [False] * 3)
+    b = LinearGaussian(prior_mean=np.zeros(3), prior_cov=np.eye(3), rows=rows,
+                       values=np.array([0.3, 0.25, 0.2, np.nan, np.nan, np.nan]), noise_cov=A @ A.T, present=present)
+    acts = [Action(label=f"unit{u}", present_after=present | (np.arange(6) == 3 + u), cost=c)
+            for u, c in ((0, 1.0), (1, 1.5), (2, 2.0))]
+    return b, Precedence(predecessor=np.array([-1, -1, -1, 0, 1, 2])), acts
+
+
+def test_greedy_batch_of_one_is_kg_star() -> None:
+    from kernelcore.decide import greedy_batch
+    b, prec, acts = _three_units()
+    never = ValueOfInformation(price=1e-12, margin=StandardErrors(k=0.0))
+    single, _ = kg_star(b, np.eye(3), BestArm(), acts, prec, rng=np.random.default_rng(6), outer=2000, inner=200,
+                        blocks=20)
+    batch = greedy_batch(b, np.eye(3), BestArm(), acts, prec, never, capacity=1, rng=np.random.default_rng(6),
+                         outer=2000, inner=200, blocks=20)
+    assert [p.action.label for p in batch] == [single.label]
+
+
+def test_greedy_batch_fills_capacity_without_repeating_an_action() -> None:
+    from kernelcore.decide import greedy_batch
+    b, prec, acts = _three_units()
+    never = ValueOfInformation(price=1e-12, margin=StandardErrors(k=0.0))
+    batch = greedy_batch(b, np.eye(3), BestArm(), acts, prec, never, capacity=3, rng=np.random.default_rng(7),
+                         outer=2000, inner=200, blocks=20)
+    labels = [p.action.label for p in batch]
+    assert len(labels) == 3 and len(set(labels)) == 3
+
+
+def test_greedy_batch_stops_filling_when_the_rule_is_met() -> None:
+    from kernelcore.decide import greedy_batch
+    b, prec, acts = _three_units()
+    dear = ValueOfInformation(price=10.0, margin=StandardErrors(k=0.0))       # nothing is worth 10 per unit cost
+    assert greedy_batch(b, np.eye(3), BestArm(), acts, prec, dear, capacity=3, rng=np.random.default_rng(8),
+                        outer=500, inner=100, blocks=10) == []
+
+
+def test_believing_pending_measurements_keeps_the_mean_and_shrinks_the_covariance() -> None:
+    from kernelcore.belief import posterior
+    from kernelcore.decide import believe_pending
+    b, _, acts = _three_units()
+    nb = believe_pending(b, acts[0].present_after)
+    np.testing.assert_allclose(posterior(nb).mean, posterior(b).mean, atol=1e-12)
+    assert posterior(nb).cov[0, 0] < posterior(b).cov[0, 0]
+    np.testing.assert_allclose(posterior(nb).cov[1:, 1:], posterior(b).cov[1:, 1:], atol=1e-12)
