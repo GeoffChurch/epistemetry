@@ -1,0 +1,319 @@
+"""Deciding what to measure next, and when to stop (docs/superpowers/specs/2026-10-11-decision-layer-design.md §1-2).
+
+TARGETS ARE RISKS ON JOINT DRAWS of the functionals a decision reads (an arm's realised mean, a contrast, a grid
+value), vectorized over leading axes: `risk(draws)` takes (..., d, p) and returns (...). An action's VALUE is the
+risk now minus the expected risk after it. For a Bayesian revision the predictive now is exactly the mixture of the
+predictives after, so `value` computes the risk now from the same pooled draws as the risks after: common random
+numbers by construction, which cancels the terms that dominate a naive estimate's noise (for `BestArm`, both
+E[max]). The inner draws (the error left after the action) are ONE set shared by every outer draw: drawn afresh per
+outer draw, a risk with a max of sample means (`BestArm`) is biased up by ~sigma / sqrt(d) after but not in the
+pooled now, and a measurement that adds nothing came out worth +7 standard errors (measured). Shared, the bias
+enters now and after alike and cancels. The standard error is by batch means over blocks of outer draws, as
+`selection.level_reading` does.
+
+`kg_star` values every candidate action from one set of standard draws (common random numbers across actions too),
+refuses an action that takes a measurement before its predecessor, and returns the best value per cost with every
+valuation, which is what a stopping rule reads and a ledger records.
+
+STOPPING turns evidence into a flat READING and decides from the reading alone (a consumer's
+`consumer/stopping.py`, generalised from value per call to value per unit cost), so a live run and a replay of its
+recorded readings cannot disagree about a rule. Every result-affecting number (price, level, margin) is required.
+"""
+from __future__ import annotations
+
+import math
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import Protocol
+
+import numpy as np
+
+from kernelcore._shape import Float
+from kernelcore.belief import GaussianRevision, LinearGaussian, revise
+
+#: A reading as recorded: a non-finite number is `None`, and a rule reads `None` as "not met".
+Recorded = Mapping[str, float | None]
+
+
+# ---- targets -------------------------------------------------------------------------------------------------------
+
+class DrawTarget(Protocol):
+    """A decision on functionals, judged by a risk computed from joint draws."""
+
+    def risk(self, draws: np.ndarray) -> np.ndarray:
+        """(..., d, p) draws of p functionals -> (...) risks."""
+        ...
+
+    def decide(self, draws: np.ndarray) -> np.ndarray:
+        """(d, p) draws -> the decision they imply."""
+        ...
+
+
+@dataclass(frozen=True)
+class BestArm:
+    """Choose the functional with the highest value; the risk is the expected opportunity loss E[max] - max E. Its
+    value under a Bayesian revision is the knowledge gradient (Frazier, Powell, Dayanik 2008)."""
+
+    def risk(self, draws: np.ndarray) -> np.ndarray:
+        return np.asarray(draws.max(-1).mean(-1) - draws.mean(-2).max(-1))
+
+    def decide(self, draws: np.ndarray) -> np.ndarray:
+        return np.array([int(np.argmax(draws.mean(0)))])
+
+
+@dataclass(frozen=True)
+class ThreeWay:
+    """Class each functional worse (<= -margin), within, or better (>= margin); the risk is the sum over
+    functionals of 1 - the likeliest class's probability."""
+
+    margin: float
+
+    def __post_init__(self) -> None:
+        _positive("margin", self.margin)
+
+    def _fractions(self, draws: np.ndarray) -> np.ndarray:
+        worse = (draws <= -self.margin).mean(-2)
+        better = (draws >= self.margin).mean(-2)
+        return np.stack([worse, 1 - worse - better, better], -1)
+
+    def risk(self, draws: np.ndarray) -> np.ndarray:
+        return np.asarray((1 - self._fractions(draws).max(-1)).sum(-1))
+
+    def decide(self, draws: np.ndarray) -> np.ndarray:
+        return np.asarray(self._fractions(draws).argmax(-1) - 1)
+
+
+@dataclass(frozen=True)
+class LevelSet:
+    """Class each functional above or not above `threshold`; the risk is the sum of the minority probabilities."""
+
+    threshold: float
+
+    def __post_init__(self) -> None:
+        if not math.isfinite(self.threshold):
+            raise ValueError(f"threshold must be finite, got {self.threshold}")
+
+    def risk(self, draws: np.ndarray) -> np.ndarray:
+        above = (draws > self.threshold).mean(-2)
+        return np.asarray(np.minimum(above, 1 - above).sum(-1))
+
+    def decide(self, draws: np.ndarray) -> np.ndarray:
+        return np.asarray((draws > self.threshold).mean(0) > 0.5)
+
+
+# ---- values --------------------------------------------------------------------------------------------------------
+
+def _psd_root(cov: np.ndarray) -> np.ndarray:
+    """L with L L^T = cov: a symmetrised eigendecomposition with negative eigenvalues clipped, since a shift
+    covariance cov_now - cov_after is PSD in exact arithmetic but often low-rank."""
+    w, V = np.linalg.eigh((cov + cov.T) / 2)
+    return np.asarray(V * np.sqrt(np.clip(w, 0.0, None)))
+
+
+def _draws_from(rev: GaussianRevision, z_outer: np.ndarray, z_inner: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    centres = rev.centre + z_outer @ _psd_root(rev.shift_cov).T
+    return centres, z_inner @ _psd_root(rev.cov_after).T
+
+
+def gaussian_draws(rev: GaussianRevision, rng: np.random.Generator, *, outer: int,
+                   inner: int) -> tuple[Float[np.ndarray, "o p"], Float[np.ndarray, "d p"]]:
+    """Outer draws of the functionals' posterior mean after the action, and one shared set of inner draws of their
+    remaining error."""
+    p = len(rev.centre)
+    return _draws_from(rev, rng.standard_normal((outer, p)), rng.standard_normal((inner, p)))
+
+
+@dataclass(frozen=True)
+class Value:
+    value: float
+    se: float
+
+
+def value(target: DrawTarget, centres: Float[np.ndarray, "o p"], inner: Float[np.ndarray, "d p"], *,
+          blocks: int) -> Value:
+    """Risk now minus expected risk after, the risk now from the pooled after-draws of each block, its standard error
+    by batch means over `blocks` blocks of outer draws. `inner` is one set of draws shared by every outer draw."""
+    o = len(centres)
+    if blocks < 2 or o < 2 * blocks:
+        raise ValueError(f"{o} outer draws cannot make {blocks} blocks of two or more")
+    after = centres[:, None, :] + inner[None, :, :]           # (o, d, p)
+    risk_after = target.risk(after)                           # (o,)
+    size = o // blocks
+    vals = []
+    for b in range(blocks):
+        sl = slice(b * size, o if b == blocks - 1 else (b + 1) * size)
+        pooled = after[sl].reshape(-1, after.shape[-1])
+        vals.append(float(target.risk(pooled)) - float(risk_after[sl].mean()))
+    v = np.array(vals)
+    return Value(value=float(v.mean()), se=float(v.std(ddof=1) / math.sqrt(blocks)))
+
+
+# ---- actions and the policy --------------------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Precedence:
+    """`predecessor[i]` is the measurement that must be present before measurement i is taken (-1: none): a run's
+    later forecast needs its earlier one."""
+
+    predecessor: np.ndarray
+
+    def check(self, present_now: np.ndarray, present_after: np.ndarray) -> None:
+        for i in np.flatnonzero(present_after & ~present_now):
+            j = int(self.predecessor[i])
+            if j >= 0 and not present_after[j]:
+                raise ValueError(f"measurement {int(i)} is taken before its predecessor {j}")
+
+
+@dataclass(frozen=True)
+class Action:
+    """Take the measurements in `present_after` (a superset of those present), at `cost` in the caller's units."""
+
+    label: str
+    present_after: np.ndarray
+    cost: float
+
+    def __post_init__(self) -> None:
+        _positive(f"cost of {self.label!r}", self.cost)
+
+
+@dataclass(frozen=True)
+class Valuation:
+    """One action's value, its Monte Carlo standard error, and its cost."""
+
+    label: str
+    value: float
+    se: float
+    cost: float
+
+
+def kg_star(b: LinearGaussian, functionals: Float[np.ndarray, "p n"], target: DrawTarget,
+            actions: Sequence[Action], precedence: Precedence, *, rng: np.random.Generator, outer: int,
+            inner: int, blocks: int) -> tuple[Action, list[Valuation]]:
+    """Every action valued from one set of standard draws; the best value per cost first. An action menu holding
+    several horizons of one unit set (continue 10 steps, 40, to the end) is KG*: value of information is not concave
+    in the measurements (Frazier & Powell 2010)."""
+    if not actions:
+        raise ValueError("kg_star needs at least one action")
+    p = functionals.shape[0]
+    z_outer, z_inner = rng.standard_normal((outer, p)), rng.standard_normal((inner, p))
+    vals = []
+    for a in actions:
+        precedence.check(b.present, a.present_after)
+        centres, inn = _draws_from(revise(b, a.present_after, functionals), z_outer, z_inner)
+        v = value(target, centres, inn, blocks=blocks)
+        vals.append(Valuation(label=a.label, value=v.value, se=v.se, cost=a.cost))
+    best = max(range(len(actions)), key=lambda i: (vals[i].value / vals[i].cost, -i))
+    return actions[best], vals
+
+
+# ---- stopping ------------------------------------------------------------------------------------------------------
+
+def _positive(name: str, x: float) -> None:
+    if not (math.isfinite(x) and x > 0.0):
+        raise ValueError(f"{name} must be positive and finite, got {x}")
+
+
+def recorded(reading: Mapping[str, float]) -> dict[str, float | None]:
+    """`reading` as a ledger or a replay holds it: a non-finite number becomes `None`."""
+    return {k: (v if math.isfinite(v) else None) for k, v in reading.items()}
+
+
+@dataclass(frozen=True)
+class Evidence:
+    """What a rule reads at one decision point: the actions' valuations and the target's level (NaN when not
+    computed)."""
+
+    valuations: tuple[Valuation, ...]
+    level: float
+    level_se: float
+
+
+@dataclass(frozen=True)
+class StandardErrors:
+    """A reading must clear its threshold by `k` Monte Carlo standard errors (consumer's rule: k = 2)."""
+
+    k: float
+
+    def __post_init__(self) -> None:
+        if not (math.isfinite(self.k) and self.k >= 0.0):
+            raise ValueError(f"k must be finite and non-negative, got {self.k}")
+
+
+class StopRule(Protocol):
+    def reading(self, e: Evidence) -> dict[str, float]: ...
+
+    def met_reading(self, r: Recorded) -> bool: ...
+
+    def record(self) -> dict[str, object]: ...
+
+
+@dataclass(frozen=True)
+class ValueOfInformation:
+    """Met when every valued action's value per cost, plus the margin, is below `price` (the exchange rate between
+    one unit of cost and the target's risk); nothing valued is never met."""
+
+    price: float
+    margin: StandardErrors
+
+    def __post_init__(self) -> None:
+        _positive("price", self.price)
+
+    def reading(self, e: Evidence) -> dict[str, float]:
+        out: dict[str, float] = {}
+        for v in e.valuations:
+            out[f"value_per_cost[{v.label}]"] = v.value / v.cost
+            out[f"value_per_cost_se[{v.label}]"] = v.se / v.cost
+        return out
+
+    def met_reading(self, r: Recorded) -> bool:
+        labels = [k[len("value_per_cost["):-1] for k in r if k.startswith("value_per_cost[")]
+        if not labels:
+            return False
+        for lab in labels:
+            v, se = r[f"value_per_cost[{lab}]"], r[f"value_per_cost_se[{lab}]"]
+            if v is None or se is None or not v + self.margin.k * se < self.price:
+                return False
+        return True
+
+    def record(self) -> dict[str, object]:
+        return {"stop": "value_of_information", "price": self.price, "margin_k": self.margin.k}
+
+
+@dataclass(frozen=True)
+class AtLevel:
+    """Met when the target's level plus the margin is at or below `level`, in the target's own units."""
+
+    level: float
+    margin: StandardErrors
+
+    def __post_init__(self) -> None:
+        _positive("level", self.level)
+
+    def reading(self, e: Evidence) -> dict[str, float]:
+        return {"level": e.level, "level_se": e.level_se}
+
+    def met_reading(self, r: Recorded) -> bool:
+        lv, se = r["level"], r["level_se"]
+        return lv is not None and se is not None and lv + self.margin.k * se <= self.level
+
+    def record(self) -> dict[str, object]:
+        return {"stop": "at_level", "level": self.level, "margin_k": self.margin.k}
+
+
+@dataclass(frozen=True)
+class Observed:
+    """Records every rule's reading and is never met: the replay's rule."""
+
+    rules: tuple[StopRule, ...]
+
+    def reading(self, e: Evidence) -> dict[str, float]:
+        out: dict[str, float] = {}
+        for rule in self.rules:
+            out |= rule.reading(e)
+        return out
+
+    def met_reading(self, r: Recorded) -> bool:
+        return False
+
+    def record(self) -> dict[str, object]:
+        return {"stop": "observed", "rules": [rule.record() for rule in self.rules]}
