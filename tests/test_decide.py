@@ -28,8 +28,8 @@ def _rev(centre: list[float], var_now: list[float], var_after: list[float]) -> G
 
 def _value(target: DrawTarget, rev: GaussianRevision, seed: int) -> tuple[float, float]:
     rng = np.random.default_rng(seed)
-    centres, inner = gaussian_draws(rev, rng, outer=4000, inner=400)
-    v = value(target, centres, inner, blocks=20)
+    centres, scales, inner = gaussian_draws(rev, rng, outer=4000, inner=400)
+    v = value(target, centres, scales, inner, blocks=20)
     return v.value, v.se
 
 

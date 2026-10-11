@@ -110,15 +110,16 @@ def _psd_root(cov: np.ndarray) -> np.ndarray:
     return np.asarray(V * np.sqrt(np.clip(w, 0.0, None)))
 
 
-def _draws_from(rev: GaussianRevision, z_outer: np.ndarray, z_inner: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def _draws_from(rev: GaussianRevision, z_outer: np.ndarray,
+                z_inner: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     centres = rev.centre + z_outer @ _psd_root(rev.shift_cov).T
-    return centres, z_inner @ _psd_root(rev.cov_after).T
+    return centres, np.ones_like(centres), z_inner @ _psd_root(rev.cov_after).T
 
 
 def gaussian_draws(rev: GaussianRevision, rng: np.random.Generator, *, outer: int,
-                   inner: int) -> tuple[Float[np.ndarray, "o p"], Float[np.ndarray, "d p"]]:
-    """Outer draws of the functionals' posterior mean after the action, and one shared set of inner draws of their
-    remaining error."""
+                   inner: int) -> tuple[Float[np.ndarray, "o p"], Float[np.ndarray, "o p"], Float[np.ndarray, "d p"]]:
+    """Outer draws of the functionals' posterior mean after the action, their scales (1: the Gaussian inner draws
+    carry the covariance after themselves), and one shared set of inner draws of the remaining error."""
     p = len(rev.centre)
     return _draws_from(rev, rng.standard_normal((outer, p)), rng.standard_normal((inner, p)))
 
@@ -129,14 +130,17 @@ class Value:
     se: float
 
 
-def value(target: DrawTarget, centres: Float[np.ndarray, "o p"], inner: Float[np.ndarray, "d p"], *,
-          blocks: int) -> Value:
-    """Risk now minus expected risk after, the risk now from the pooled after-draws of each block, its standard error
-    by batch means over `blocks` blocks of outer draws. `inner` is one set of draws shared by every outer draw."""
+def value(target: DrawTarget, centres: Float[np.ndarray, "o p"], scales: Float[np.ndarray, "o p"],
+          inner: Float[np.ndarray, "d p"], *, blocks: int) -> Value:
+    """Risk now minus expected risk after, the draws after an outer draw o being centres[o] + scales[o] * inner. The
+    risk now is from the pooled after-draws of each block; the standard error by batch means over `blocks` blocks
+    of outer draws. `inner` is one set of draws shared by every outer draw."""
     o = len(centres)
     if blocks < 2 or o < 2 * blocks:
         raise ValueError(f"{o} outer draws cannot make {blocks} blocks of two or more")
-    after = centres[:, None, :] + inner[None, :, :]           # (o, d, p)
+    if scales.shape != centres.shape:
+        raise ValueError(f"scales {scales.shape} must match centres {centres.shape}")
+    after = centres[:, None, :] + scales[:, None, :] * inner[None, :, :]     # (o, d, p)
     risk_after = target.risk(after)                           # (o,)
     size = o // blocks
     vals = []
@@ -199,8 +203,8 @@ def kg_star(b: LinearGaussian, functionals: Float[np.ndarray, "p n"], target: Dr
     vals = []
     for a in actions:
         precedence.check(b.present, a.present_after)
-        centres, inn = _draws_from(revise(b, a.present_after, functionals), z_outer, z_inner)
-        v = value(target, centres, inn, blocks=blocks)
+        centres, scales, inn = _draws_from(revise(b, a.present_after, functionals), z_outer, z_inner)
+        v = value(target, centres, scales, inn, blocks=blocks)
         vals.append(Valuation(label=a.label, value=v.value, se=v.se, cost=a.cost))
     best = max(range(len(actions)), key=lambda i: (vals[i].value / vals[i].cost, -i))
     return actions[best], vals
