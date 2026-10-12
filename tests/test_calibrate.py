@@ -10,10 +10,10 @@ import math
 import numpy as np
 import pytest
 
-from kernelcore.design.belief import GaussianRevision
-from kernelcore.design.calibrate import ErrorPool, RevisionPool, recalibrated_draws
-from kernelcore.design.decide import ThreeWay, gaussian_draws, value
-from kernelcore.stats.checks import held_out_folds, pit, pit_shares
+from epistemetry.design.belief import GaussianRevision
+from epistemetry.design.calibrate import ErrorPool, RevisionPool, recalibrated_draws
+from epistemetry.design.decide import ThreeWay, gaussian_draws, value
+from epistemetry.stats.checks import held_out_folds, pit, pit_shares
 
 SPIKE_SD, SLAB_P = 0.3, 0.1
 SLAB_SD = math.sqrt((1 - (1 - SLAB_P) * SPIKE_SD ** 2) / SLAB_P)      # unit variance overall

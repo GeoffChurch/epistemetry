@@ -112,8 +112,8 @@ from __future__ import annotations
 
 import numpy as np
 
-# Shape annotations are optional and checked when present: see kernelcore._shape.
-from kernelcore._shape import Float
+# Shape annotations are optional and checked when present: see epistemetry._shape.
+from epistemetry._shape import Float
 
 
 def frame_gram(values: Float[np.ndarray, "F N C"],

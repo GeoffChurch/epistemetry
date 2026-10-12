@@ -1,4 +1,4 @@
-# kernelcore
+# epistemetry
 
 **Measurement under disagreement and uncertainty.**
 
@@ -20,12 +20,12 @@ refactor.
 
 ## Install and use
 
-Consumers pin a commit: `kernelcore @ git+https://github.com/GeoffChurch/kernelcore@<sha>`. For development,
+Consumers pin a commit: `epistemetry @ git+https://github.com/GeoffChurch/epistemetry@<sha>`. For development,
 `pip install -e '.[shapecheck,dev]'` (or `uv sync --all-extras`), then `pytest` and `mypy`, which CI runs too.
 
-`panel` re-exports its public names, so `from kernelcore.panel import Consensus` works whichever module defines
-`Consensus`. The other parts are imported by module: `from kernelcore.ratings.pairwise import fit`,
-`from kernelcore.design.decide import kg_star`, `from kernelcore.stats.priors import shrink`. Their names are
+`panel` re-exports its public names, so `from epistemetry.panel import Consensus` works whichever module defines
+`Consensus`. The other parts are imported by module: `from epistemetry.ratings.pairwise import fit`,
+`from epistemetry.design.decide import kg_star`, `from epistemetry.stats.priors import shrink`. Their names are
 generic (`fit`, `sample`, `value`), and the module says which one is meant.
 
 ---
@@ -115,14 +115,14 @@ than suspected. Both halves belong in the README.
 
 **Earned.** The REAL/ARTIFACT/SPLIT acceptance battery is a standing gate: three named corruption
 scenarios with pre-registered AUC bands, a golden hash asserted in-script, and a seed-variance
-check. `a consumer`'s `kernelcore_cert/` runs it. The conflict axis reads 0.992 on a
+check. `a consumer`'s `epistemetry_cert/` runs it. The conflict axis reads 0.992 on a
 designed 50/50 split and 0.00 on synthetic unanimity.
 
 **Not earned — two open defects and one fixed, in descending severity:**
 
 1. **`confidence` counts correlated instruments as independent evidence — fix available, not yet
    the default.** The 14-embedder panel is worth **7.2** independent members of 14, and injecting
-   duplicates makes $\Sigma w$ *rise* (slope +0.516). `kernelcore.panel.redundancy` ships the corrected
+   duplicates makes $\Sigma w$ *rise* (slope +0.516). `epistemetry.panel.redundancy` ships the corrected
    count, validated on three independent tests (a confounding gate, a duplication ladder, and a
    calibration slope of −1.15 with CI [−1.33, −0.97]). It is **opt-in** via
    `Opinion.from_fiber(..., multiplicity=r)` because the estimate has to be built from
@@ -155,7 +155,7 @@ panel](https://github.com/notes/blob/master/pages/methods/effective-panel-size.m
 **One panel**: $F$ instruments over the same $C$ items, scored per cell.
 
 ```python
-from kernelcore.panel import EmbedderScorer, relational_anomaly
+from epistemetry.panel import EmbedderScorer, relational_anomaly
 
 scorers = [EmbedderScorer(name, emb) for name, emb in instruments]   # emb: (C, d), L2-normalized
 r = relational_anomaly(scorers)
@@ -168,7 +168,7 @@ r = relational_anomaly(scorers)
 **Many panels**, reduced across instruments to the verdict triple:
 
 ```python
-from kernelcore.panel import consensus_anomaly
+from epistemetry.panel import consensus_anomaly
 
 v = consensus_anomaly(scores, noise_floors)   # scores: F arrays of (N,C); noise_floors: (F,N)
 # v.score (N,C)   v.confidence (N,)   v.conflict (N,C)
@@ -178,7 +178,7 @@ v = consensus_anomaly(scores, noise_floors)   # scores: F arrays of (N,C); noise
 panels pooled from different sources combine lawfully instead of by re-running the reduction:
 
 ```python
-from kernelcore.panel import Consensus, Opinion, frame_reliability
+from epistemetry.panel import Consensus, Opinion, frame_reliability
 
 op = Opinion.from_fiber(scores, frame_reliability(noise_floors))
 v  = Consensus().present(op)                  # identical to consensus_anomaly above, exactly
@@ -213,8 +213,8 @@ draws), **divergences** (the sampler did not fall off a cliff in the geometry), 
 near 0.95 means the data did not move it). `Gate` holds the first three to thresholds.
 
 ```python
-from kernelcore.ratings.posterior import Sampling, sample
-from kernelcore.stats.diagnostics import Gate
+from epistemetry.ratings.posterior import Sampling, sample
+from epistemetry.stats.diagnostics import Gate
 
 post = sample(data, Sampling(chains=4, warmup=1000, draws=1000))
 assert not Gate().violations(post.diagnostics())      # else: longer chains, not a wider interval
@@ -340,6 +340,7 @@ extra is installed (`tests/conftest.py`).
 ## Design docs
 
 Specs and plans live in `docs/` here; the original Scorer-basis extraction's are in `a consumer`'s
-`docs/`. Documents dated before 2026-10-12 name modules by their old flat paths (`kernelcore.pairwise` for today's
-`kernelcore.ratings.pairwise`). The *findings*, meaning what is known, what it cost and what did not work, live in
+`docs/`. The package was called kernelcore until 2026-10-12, when it split into its four parts and took this name:
+documents dated before then use the old name and the old flat module paths (`kernelcore.pairwise` for today's
+`epistemetry.ratings.pairwise`). The *findings*, meaning what is known, what it cost and what did not work, live in
 `notes` under `pages/methods/`, `pages/` and `pages/consumer/`.

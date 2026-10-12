@@ -25,8 +25,8 @@ from typing import Any
 
 import numpy as np
 
-from kernelcore._shape import Float
-from kernelcore.design.decide import Valuation
+from epistemetry._shape import Float
+from epistemetry.design.decide import Valuation
 
 
 def audit_share_for_information(rho: float, *, keep: float) -> float:

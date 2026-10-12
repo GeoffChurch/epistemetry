@@ -8,10 +8,10 @@ import math
 import numpy as np
 import pytest
 
-from kernelcore.ratings.candidate import Candidate
-from kernelcore.ratings.pairwise import Comparison, ComparisonData
-from kernelcore.ratings.posterior import Posterior, Sampling, sample
-from kernelcore.ratings.selection import (
+from epistemetry.ratings.candidate import Candidate
+from epistemetry.ratings.pairwise import Comparison, ComparisonData
+from epistemetry.ratings.posterior import Posterior, Sampling, sample
+from epistemetry.ratings.selection import (
     COLLAPSE,
     Contrast,
     ContrastVariance,

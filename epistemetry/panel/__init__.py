@@ -3,16 +3,16 @@
 The Scorer basis (deviation generators: residual / spectral / coherence, plus anchor/ABS, the opinion object, the
 aggregators and the verdict readout) extracted from a consumer's validated QC modules (that repo's
 docs/superpowers/specs/2026-07-04-kernelcore-refactor-design.md; its injection/golden certifier is
-the consumer's ``kernelcore_cert/``), and ``redundancy``: how many independent instruments a panel really has.
+the consumer's ``epistemetry_cert/``), and ``redundancy``: how many independent instruments a panel really has.
 
 This module is a PURE re-export surface: every public name of the panel's modules is reachable directly off
-``kernelcore.panel`` (``from kernelcore.panel import consensus_anomaly``), so callers need not know which module
+``epistemetry.panel`` (``from epistemetry.panel import consensus_anomaly``), so callers need not know which module
 houses a name. ``__all__`` is the authoritative surface; ``tests/test_api.py`` pins it against the names
 the consumer imports. numpy only.
 """
 from __future__ import annotations
 
-from kernelcore.panel.aggregate import (
+from epistemetry.panel.aggregate import (
     Aggregator,
     Confidence,
     Consensus,
@@ -22,17 +22,17 @@ from kernelcore.panel.aggregate import (
     WeightedMedian,
     moment_prior,
 )
-from kernelcore.panel.anchor import anchored_confirm, forward_accuracy
-from kernelcore.panel.coherence import (
+from epistemetry.panel.anchor import anchored_confirm, forward_accuracy
+from epistemetry.panel.coherence import (
     CollisionFidelityEstimator,
     Fidelity,
     half_life,
     hop0_pca_project,
     mean_pairwise_dispersion,
 )
-from kernelcore.panel.moments import frame_reliability, robust_z, weighted_median, weighted_quantile
-from kernelcore.panel.opinion import MomentAcc, Opinion, merge, merge_moment
-from kernelcore.panel.redundancy import (
+from epistemetry.panel.moments import frame_reliability, robust_z, weighted_median, weighted_quantile
+from epistemetry.panel.opinion import MomentAcc, Opinion, merge, merge_moment
+from epistemetry.panel.redundancy import (
     clip_bias,
     common_factor_residual,
     debias_multiplicity,
@@ -43,7 +43,7 @@ from kernelcore.panel.redundancy import (
     frame_multiplicity,
     n_eff_members,
 )
-from kernelcore.panel.residual import (
+from epistemetry.panel.residual import (
     AnomalyResult,
     EmbedderScorer,
     anomaly_from_stack,
@@ -57,16 +57,16 @@ from kernelcore.panel.residual import (
     two_way_spike,
     weighted_pearson_rows,
 )
-from kernelcore.panel.spectral import DifferenceSpectrum, difference_spectrum
-from kernelcore.panel.verdict import consensus_anomaly, verdict
+from epistemetry.panel.spectral import DifferenceSpectrum, difference_spectrum
+from epistemetry.panel.verdict import consensus_anomaly, verdict
 
 __all__ = [
-    # kernelcore.panel.moments
+    # epistemetry.panel.moments
     "frame_reliability",
     "robust_z",
     "weighted_median",
     "weighted_quantile",
-    # kernelcore.panel.residual
+    # epistemetry.panel.residual
     "AnomalyResult",
     "EmbedderScorer",
     "anomaly_from_stack",
@@ -79,24 +79,24 @@ __all__ = [
     "stack_matrices",
     "two_way_spike",
     "weighted_pearson_rows",
-    # kernelcore.panel.spectral
+    # epistemetry.panel.spectral
     "DifferenceSpectrum",
     "difference_spectrum",
-    # kernelcore.panel.coherence
+    # epistemetry.panel.coherence
     "CollisionFidelityEstimator",
     "Fidelity",
     "half_life",
     "hop0_pca_project",
     "mean_pairwise_dispersion",
-    # kernelcore.panel.anchor
+    # epistemetry.panel.anchor
     "anchored_confirm",
     "forward_accuracy",
-    # kernelcore.panel.opinion
+    # epistemetry.panel.opinion
     "MomentAcc",
     "Opinion",
     "merge",
     "merge_moment",
-    # kernelcore.panel.redundancy
+    # epistemetry.panel.redundancy
     "clip_bias",
     "debias_multiplicity",
     "estimate_multiplicity",
@@ -106,10 +106,10 @@ __all__ = [
     "frame_gram",
     "frame_multiplicity",
     "n_eff_members",
-    # kernelcore.panel.verdict
+    # epistemetry.panel.verdict
     "consensus_anomaly",
     "verdict",
-    # kernelcore.panel.aggregate
+    # epistemetry.panel.aggregate
     "Aggregator",
     "Confidence",
     "Consensus",

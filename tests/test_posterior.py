@@ -7,11 +7,11 @@ import numpy as np
 import pytest
 from scipy.special import expit
 
-from kernelcore.ratings.candidate import Candidate
-from kernelcore.ratings.pairwise import Comparison, ComparisonData, Estimate, fit
-from kernelcore.ratings.posterior import Posterior, Sampling, sample
-from kernelcore.ratings.selection import PercentileVariance, Space
-from kernelcore.stats.diagnostics import Gate
+from epistemetry.ratings.candidate import Candidate
+from epistemetry.ratings.pairwise import Comparison, ComparisonData, Estimate, fit
+from epistemetry.ratings.posterior import Posterior, Sampling, sample
+from epistemetry.ratings.selection import PercentileVariance, Space
+from epistemetry.stats.diagnostics import Gate
 from tests.pairwise_sim import data_of, simulate, true_percentiles
 
 SMALL = Sampling(chains=2, warmup=300, draws=300)

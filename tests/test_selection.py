@@ -11,9 +11,9 @@ import numpy as np
 import pytest
 from scipy.special import expit, ndtr
 
-from kernelcore.ratings.pairwise import Z95, Comparison, ComparisonData, Design, PairwiseFit, fit
-from kernelcore.ratings.posterior import Posterior, Sampling, sample
-from kernelcore.ratings.selection import (
+from epistemetry.ratings.pairwise import Z95, Comparison, ComparisonData, Design, PairwiseFit, fit
+from epistemetry.ratings.posterior import Posterior, Sampling, sample
+from epistemetry.ratings.selection import (
     Candidate,
     Contrast,
     ContrastVariance,
@@ -53,7 +53,7 @@ def _candidates(f: PairwiseFit[str, str]) -> list[Candidate[str, str]]:
 def _now(f: PairwiseFit[str, str], target: PercentileVariance[str, str]) -> tuple[np.ndarray, np.ndarray]:
     """The target's means and variances now, from the module's own state (a private helper the
     test reads to compare "after" with "before")."""
-    from kernelcore.ratings.selection import _state
+    from epistemetry.ratings.selection import _state
     s = _state(f, target, ())
     return s.means, s.variances
 

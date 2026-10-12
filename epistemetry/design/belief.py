@@ -19,7 +19,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from kernelcore._shape import Float
+from epistemetry._shape import Float
 
 #: Relative eigenvalue tolerance of the positive-semidefiniteness checks. Validation only: it never changes a
 #: result, so it is not a parameter.

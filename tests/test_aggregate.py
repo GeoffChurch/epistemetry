@@ -1,4 +1,4 @@
-"""Tests for kernelcore.panel.aggregate -- the Aggregator ABC + the moment (collapsing) family (Task 1) +
+"""Tests for epistemetry.panel.aggregate -- the Aggregator ABC + the moment (collapsing) family (Task 1) +
 the fiber (retaining) family (Task 2) (design doc
 docs/superpowers/specs/2026-07-18-aggregator-monoid-generalization-design.md, plan
 docs/superpowers/plans/2026-07-18-aggregator-monoid-generalization.md).
@@ -9,10 +9,10 @@ an aggregator returns IS its retention policy. Section 1-2 below cover the momen
 mean/variance/confidence are functions of a finite sufficient statistic (Σw, Σw·x, Σw·x²), so the
 monoid combines in O(1) and never retains the per-frame fiber (`values`/`weights`). Section 3 covers
 the fiber (RETAINING) family (`WeightedMedian`, `WeightedIQR`, `Consensus`), whose accumulator is
-`kernelcore.panel.opinion.Opinion` itself -- kept because the median/IQR order statistics are not exactly
+`epistemetry.panel.opinion.Opinion` itself -- kept because the median/IQR order statistics are not exactly
 mergeable in fixed dimension (`opinion.py`'s own docstring), unlike the moment family. `Consensus`
 is the `ConsensusResult` triple (score=median, confidence=Σw, conflict=IQR) as ONE aggregator over
-that shared fiber accumulator, and its `present` must reproduce `kernelcore.panel.verdict.verdict`
+that shared fiber accumulator, and its `present` must reproduce `epistemetry.panel.verdict.verdict`
 bit-identically (atol=0) -- that reproduction is the hard gate this section pins. `prepare` is
 called ONCE on the full (F,N,C) stack over the frame axis (bulk numpy, vectorized) -- never a scalar
 prepare + Python fold over frames, for either family.
@@ -22,12 +22,12 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from kernelcore.panel.aggregate import (Confidence, Consensus, ConsensusResult, WeightedIQR, WeightedMean,
+from epistemetry.panel.aggregate import (Confidence, Consensus, ConsensusResult, WeightedIQR, WeightedMean,
                                        WeightedMedian, moment_prior)
-from kernelcore.panel.moments import frame_reliability
-from kernelcore.panel.opinion import EMPTY_MOMENT, MomentAcc, Opinion, merge_moment
-from kernelcore.panel.redundancy import effective_weight
-from kernelcore.panel.verdict import consensus_anomaly, verdict
+from epistemetry.panel.moments import frame_reliability
+from epistemetry.panel.opinion import EMPTY_MOMENT, MomentAcc, Opinion, merge_moment
+from epistemetry.panel.redundancy import effective_weight
+from epistemetry.panel.verdict import consensus_anomaly, verdict
 
 # -------------------------------------------------------------------------------------------
 # 1. WeightedMean / Confidence collapse + match a hand-written reference reduction
@@ -150,12 +150,12 @@ def test_moment_acc_eq_detects_differences():
 
 # -------------------------------------------------------------------------------------------
 # 3. The fiber (retaining) family -- WeightedMedian / WeightedIQR / Consensus. Accumulator is
-#    kernelcore.panel.opinion.Opinion (the exact per-frame fiber), because median/IQR are not exactly
-#    mergeable in fixed dimension. `Consensus.present` must reproduce `kernelcore.panel.verdict.verdict`
+#    epistemetry.panel.opinion.Opinion (the exact per-frame fiber), because median/IQR are not exactly
+#    mergeable in fixed dimension. `Consensus.present` must reproduce `epistemetry.panel.verdict.verdict`
 #    (equivalently `consensus_anomaly`) bit-identically (atol=0) -- the hard migration gate.
 # -------------------------------------------------------------------------------------------
 
-# Same frozen fixture kernelcore/tests/test_opinion.py and test_verdict.py use (captured there from
+# Same frozen fixture epistemetry/tests/test_opinion.py and test_verdict.py use (captured there from
 # consumer.scorer.consensus_anomaly, the source of truth): lang0 a genuine 2/2 split (nontrivial
 # median+IQR), lang1 constant across frames (conflict==0), lang2 noise_floor=1.0 every frame
 # (reliability 0 -> confidence 0, score/conflict NaN via the sum_w<=1e-9 degenerate mask).
@@ -421,8 +421,8 @@ def test_moment_prior_merge_is_associative_and_order_independent():
 
 # -------------------------------------------------------------------------------------------
 # 6. Direct-construction validation -- MomentAcc.__post_init__ shape checks (mirroring
-#    Opinion.__post_init__ in kernelcore/panel/opinion.py). MomentAcc is publicly exported
-#    (`from kernelcore import MomentAcc`) but until now did no shape checking of its own, unlike
+#    Opinion.__post_init__ in epistemetry/panel/opinion.py). MomentAcc is publicly exported
+#    (`from epistemetry import MomentAcc`) but until now did no shape checking of its own, unlike
 #    Opinion; a bad direct construction (e.g. from a hand-built dict, or any future caller that
 #    bypasses _moment_prepare/moment_prior) should fail loud, not silently corrupt.
 # -------------------------------------------------------------------------------------------
@@ -438,7 +438,7 @@ def test_moment_acc_post_init_rejects_wrong_shape_sum_w():
 def test_moment_acc_post_init_accepts_every_shape_the_code_builds():
     """The validator must accept every MomentAcc the code already constructs: EMPTY_MOMENT
     (N=0, C=0), a real _moment_prepare accumulator, and a moment_prior accumulator -- these three
-    are the only direct-construction call sites in kernelcore today."""
+    are the only direct-construction call sites in epistemetry today."""
     MomentAcc(0, np.zeros(0), np.zeros((0, 0)), np.zeros((0, 0)))  # EMPTY_MOMENT's own shape
     assert EMPTY_MOMENT  # constructs without raising (module import already proves this)
     WeightedMean().prepare(_A_VALUES, _A_WEIGHTS, axis=0)  # _moment_prepare

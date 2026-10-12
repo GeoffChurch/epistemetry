@@ -11,10 +11,10 @@ from typing import NamedTuple
 import numpy as np
 from scipy.special import expit
 
-from kernelcore.ratings.pairwise import BIAS_SD, QUALITY_SPREAD_MODE, Comparison, ComparisonData, Design, FactorDesign
-from kernelcore.ratings.posterior import Model
-from kernelcore.ratings.spread_priors import PENALIZED_COMPLEXITY, SpreadPrior
-from kernelcore.stats import shares
+from epistemetry.ratings.pairwise import BIAS_SD, QUALITY_SPREAD_MODE, Comparison, ComparisonData, Design, FactorDesign
+from epistemetry.ratings.posterior import Model
+from epistemetry.ratings.spread_priors import PENALIZED_COMPLEXITY, SpreadPrior
+from epistemetry.stats import shares
 
 Spreadish = float | Sequence[float] | np.ndarray
 

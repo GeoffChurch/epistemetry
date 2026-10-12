@@ -12,11 +12,11 @@ from an enforced one at a glance.
 from __future__ import annotations
 
 SHAPE_CHECKED = (
-    "kernelcore.panel.redundancy",
-    "kernelcore.ratings.pairwise",
-    "kernelcore.ratings.selection",
-    "kernelcore.stats.priors",
-    "kernelcore.stats.checks",
+    "epistemetry.panel.redundancy",
+    "epistemetry.ratings.pairwise",
+    "epistemetry.ratings.selection",
+    "epistemetry.stats.priors",
+    "epistemetry.stats.checks",
 )
 
 try:

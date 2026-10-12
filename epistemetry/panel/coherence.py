@@ -50,7 +50,7 @@ def mean_pairwise_dispersion(emb: np.ndarray) -> float:
 
 
 #: `half_life`'s labels, returned as given. An old-style TypeVar: beartype checks a parameter
-#: annotated with one, and skips one annotated with a PEP 695 parameter (see kernelcore.ratings.pairwise).
+#: annotated with one, and skips one annotated with a PEP 695 parameter (see epistemetry.ratings.pairwise).
 Label = TypeVar("Label")
 
 

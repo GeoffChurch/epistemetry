@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from kernelcore.ratings.pairwise import (
+from epistemetry.ratings.pairwise import (
     Comparison,
     ComparisonData,
     Design,

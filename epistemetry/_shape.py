@@ -3,7 +3,7 @@
 SHAPE ANNOTATIONS ARE OPTIONAL AND CHECKED WHEN PRESENT. jaxtyping's `Float[np.ndarray, "F N C"]`
 names each axis and verifies the names AGREE across arguments -- so `weights: "F N"` against
 `values: "F N C"` is a checked contract, not a docstring. This package does not need jaxtyping to
-run: with `pip install kernelcore[shapecheck]` (plus the import hook tests/conftest.py installs)
+run: with `pip install epistemetry[shapecheck]` (plus the import hook tests/conftest.py installs)
 every call is verified; without it the stubs below make the annotations inert and nothing is
 imported beyond numpy.
 

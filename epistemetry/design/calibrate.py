@@ -1,5 +1,5 @@
 """The recalibration layer (docs/superpowers/specs/2026-10-11-decision-layer-design.md §1, §3). Its calibration
-utilities, `pit`, `pit_shares` and `held_out_folds`, are model checks and live in `kernelcore.stats.checks`.
+utilities, `pit`, `pit_shares` and `held_out_folds`, are model checks and live in `epistemetry.stats.checks`.
 
 A structural core gives each decision functional a centre and a scale; its ERROR SHAPE comes from data. An
 `ErrorPool` holds standardized errors (truth - centre) / scale from held-out groups, keyed by an opaque state (for
@@ -9,7 +9,7 @@ is calibrated regression (Kuleshov, Fenner, Ermon 2018) at the quantity a decisi
 Gaussian with the right variance is still miscalibrated when errors are spike-and-slab and shared by a group's
 units (measured on consumer's learning curves; reproduced synthetically in tests/test_calibrate.py).
 
-`recalibrated_draws` produces the (centres, scales, inner) triple `kernelcore.design.decide.value` reads, functionals
+`recalibrated_draws` produces the (centres, scales, inner) triple `epistemetry.design.decide.value` reads, functionals
 drawn independently of each other.
 
 A pool below `min_count` follows the caller's declared `fallback` to a coarser key; a key with no pool that
@@ -24,7 +24,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from kernelcore._shape import Float
+from epistemetry._shape import Float
 
 
 def _resolve(pools: Mapping[Hashable, np.ndarray], key: Hashable, fallback: Mapping[Hashable, Hashable],

@@ -32,7 +32,7 @@ and Newton's Hessian J^T W J + P is exact.
 
 **Spreads** maximize the Laplace approximation to the marginal likelihood. Each random
 effect's spread carries a penalized-complexity prior, exponential at rate
-`kernelcore.stats.priors.PC_RATE` (P(spread > 1) = 0.05), which shrinks the term to zero -- plain
+`epistemetry.stats.priors.PC_RATE` (P(spread > 1) = 0.05), which shrinks the term to zero -- plain
 Bradley-Terry -- unless the data demand it. On consumer's store a pair is judged about once, the
 pair-level likelihood is nearly flat, and without the prior the estimates sat wherever the
 optimizer started (prototype, 2026-09-25). The outer optimization is L-BFGS-B over the log
@@ -49,7 +49,7 @@ models"). Its density vanishes at zero, so a mode-based estimate never lands the
 log(spread) - spread / QUALITY_SPREAD_MODE to the objective, whose pull on the log spread is at
 most one pseudo-observation, so any store that determines the spread overrules it.
 
-**The quality's spreads share one prior** (`kernelcore.stats.shares`, decision 36 of the consumer
+**The quality's spreads share one prior** (`epistemetry.stats.shares`, decision 36 of the consumer
 spec): the total W has the quality spread's Gamma(2) prior, and it divides among the residual
 and the factors. The fit at the mode maximizes the Laplace evidence over W, the division's
 coordinates and the random-effect spreads together. Without factors the coordinates, the
@@ -58,7 +58,7 @@ objective and the fit are exactly the ones before.
 **This fit ranks and chooses; it states no interval.** Its spreads are plugged in at their mode,
 which where the data are thin is the floor, and its curvature intervals covered x of true
 percentiles where the posterior's covered y (a consumer's benchmark spec §5,
-decision 40). Intervals are the posterior's (`kernelcore.ratings.posterior`). The grid over the quality
+decision 40). Intervals are the posterior's (`epistemetry.ratings.posterior`). The grid over the quality
 spread that once widened them is gone with them.
 
 **Computation.** Each pair's two effects (w, z) touch only that pair's comparisons, so the
@@ -87,9 +87,9 @@ from scipy.optimize import minimize
 from scipy.special import expit
 from threadpoolctl import threadpool_limits
 
-from kernelcore._shape import Float, Int
-from kernelcore.stats import shares
-from kernelcore.stats.priors import PC_RATE
+from epistemetry._shape import Float, Int
+from epistemetry.stats import shares
+from epistemetry.stats.priors import PC_RATE
 
 #: Prior sd of an instrument's order advantage and affinity bonus, on the logit scale.
 BIAS_SD = 2.0
@@ -373,7 +373,7 @@ class Design:
 
 
 class QualityScales(NamedTuple):
-    """The quality's spreads: the total W, the residual's, and each factor's (`kernelcore.stats.shares`).
+    """The quality's spreads: the total W, the residual's, and each factor's (`epistemetry.stats.shares`).
     Without factors the residual is the total."""
 
     total: float
@@ -552,7 +552,7 @@ def _evidence(d: Design, h: _Hyper, th: np.ndarray, x: np.ndarray, scales: Quali
 def _penalized_ml(d: Design, h: _Hyper, th: np.ndarray, x: np.ndarray) -> tuple[float, np.ndarray]:
     """Minus `_evidence`, and its exact gradient in x = [log W, the shares' coordinates, the free
     log spreads]. Each group's gradient in its own log spread is as before; W and the shares
-    take theirs through `kernelcore.stats.shares`. The gradient includes the term from the weights'
+    take theirs through `epistemetry.stats.shares`. The gradient includes the term from the weights'
     dependence on the optimum: -1/2 sum_k w'_k h_k (J dtheta/dlog sigma)_k."""
     scales, spreads = _unpack(d, h, x)
     prec = d.precision(scales, spreads)

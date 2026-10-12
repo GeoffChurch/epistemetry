@@ -9,8 +9,8 @@ import numpy as np
 import pytest
 from scipy.special import expit
 
-from kernelcore.ratings.posterior import Sampling, input_digest, sample
-from kernelcore.ratings.spread_priors import PENALIZED_COMPLEXITY
+from epistemetry.ratings.posterior import Sampling, input_digest, sample
+from epistemetry.ratings.spread_priors import PENALIZED_COMPLEXITY
 from tests.pairwise_sim import factor_store, reference_problem_factors
 
 SMALL = Sampling(chains=2, warmup=400, draws=400)

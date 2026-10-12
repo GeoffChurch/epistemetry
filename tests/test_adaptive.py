@@ -8,8 +8,8 @@ import math
 import numpy as np
 import pytest
 
-from kernelcore.design.adaptive import Decision, active_inference_mean, audit_probability, audit_share_for_information
-from kernelcore.design.decide import Valuation
+from epistemetry.design.adaptive import Decision, active_inference_mean, audit_probability, audit_share_for_information
+from epistemetry.design.decide import Valuation
 
 
 def test_audit_share_for_information() -> None:

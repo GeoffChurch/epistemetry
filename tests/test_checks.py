@@ -1,4 +1,4 @@
-"""The model checks (kernelcore.stats.checks): calibration on a calibrated and a miscalibrated
+"""The model checks (epistemetry.stats.checks): calibration on a calibrated and a miscalibrated
 simulation, the log score's closed forms, stability on a convex and a bimodal problem, the PIT
 and its shares, and grouped held-out folds."""
 from __future__ import annotations
@@ -11,7 +11,7 @@ import pytest
 from scipy.optimize import OptimizeResult, minimize
 from scipy.special import expit, logit
 
-from kernelcore.stats.checks import (LOG_SCORE_CLIP, calibration, held_out_folds, log_score, pit, pit_shares,
+from epistemetry.stats.checks import (LOG_SCORE_CLIP, calibration, held_out_folds, log_score, pit, pit_shares,
                                      stable_across_starts)
 
 

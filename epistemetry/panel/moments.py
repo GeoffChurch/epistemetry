@@ -10,7 +10,7 @@ numpy is imported here.
 global-flatten contract) alongside residual.py's relational generator being made rank-polymorphic
 over leading batch axes: two_way_spike (its only caller) needs the degenerate-row/column floor
 scoped PER PANEL rather than globally across an entire batch, or one panel's scale leaks into
-another's floor -- see robust_z's own docstring and kernelcore/tests/test_residual.py's
+another's floor -- see robust_z's own docstring and epistemetry/tests/test_residual.py's
 relational_anomaly batch test.
 """
 from __future__ import annotations
@@ -28,7 +28,7 @@ def robust_z(x: np.ndarray, axis: int, floor_axis: int | tuple[int, ...] | None 
     original/tested contract (test_robust_z_1d_degenerate_mad_and_floor pins this exact global-flatten
     behavior for un-batched `x`). Pass the TRAILING axes explicitly (e.g. `floor_axis=(-2, -1)`) when
     `x` carries LEADING BATCH axes: a bare `floor_axis=None` would flatten across the whole batch and
-    let one panel's scale leak into another panel's floor (kernelcore/tests/test_residual.py's
+    let one panel's scale leak into another panel's floor (epistemetry/tests/test_residual.py's
     relational_anomaly batch test caught exactly this -- two_way_spike passes `floor_axis=(-2, -1)`,
     its panel axes, regardless of how many leading batch axes `x` carries). For un-batched `x`,
     `floor_axis=None` and an explicit full-width axis tuple are verified bit-identical (atol=0): median

@@ -16,9 +16,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-import kernelcore
+import epistemetry
 
-ROOT = Path(kernelcore.__file__).parent
+ROOT = Path(epistemetry.__file__).parent
 PARTS = ("stats", "panel", "ratings", "design")
 # A part may import from itself, from these parts, and from the package root's private helpers.
 ALLOWED = {
@@ -30,15 +30,15 @@ ALLOWED = {
 ROOT_HELPERS = {"_shape"}
 
 
-def _imported_kernelcore_modules(path: Path) -> set[str]:
-    """Every `kernelcore...` module a file imports, at module level or inside a function."""
+def _imported_epistemetry_modules(path: Path) -> set[str]:
+    """Every `epistemetry...` module a file imports, at module level or inside a function."""
     out = set()
     for node in ast.walk(ast.parse(path.read_text())):
         if isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
-            if node.module.split(".")[0] == "kernelcore":
+            if node.module.split(".")[0] == "epistemetry":
                 out.add(node.module)
         elif isinstance(node, ast.Import):
-            out |= {a.name for a in node.names if a.name.split(".")[0] == "kernelcore"}
+            out |= {a.name for a in node.names if a.name.split(".")[0] == "epistemetry"}
         elif isinstance(node, ast.ImportFrom) and node.level > 0:
             raise AssertionError(f"{path}: relative import; write the absolute module path")
     return out
@@ -54,7 +54,7 @@ def test_parts_import_only_what_the_layering_allows() -> None:
     bad = []
     for part in PARTS:
         for path in sorted((ROOT / part).glob("*.py")):
-            for module in _imported_kernelcore_modules(path):
+            for module in _imported_epistemetry_modules(path):
                 names = module.split(".")
                 if len(names) == 1:
                     bad.append(f"{part}/{path.name} imports the package root")
@@ -75,6 +75,6 @@ def _scipy_after(statement: str) -> list[str]:
 def test_the_numpy_only_parts_import_without_scipy() -> None:
     """`ratings` needs scipy (sparse Cholesky, L-BFGS-B); importing anything else must not load it.
     a consumer imports `stats` on every command, where scipy would cost a second."""
-    modules = [f"kernelcore.{part}.{p.stem}" for part in ("stats", "panel", "design")
+    modules = [f"epistemetry.{part}.{p.stem}" for part in ("stats", "panel", "design")
                for p in sorted((ROOT / part).glob("*.py")) if p.stem != "__init__"]
     assert _scipy_after("import " + ", ".join(modules)) == []

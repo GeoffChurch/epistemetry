@@ -20,10 +20,10 @@ VERBATIM from two consumer repo sources (Task 1.4):
     to this module (intra-module helpers; no longer imported from a shared relational module).
 
 `frame_reliability` and `robust_z` (used by relational_anomaly/coembedding_em and two_way_spike
-respectively) now come from kernelcore.panel.moments (Task 1.2), resolving frame_reliability's former
+respectively) now come from epistemetry.panel.moments (Task 1.2), resolving frame_reliability's former
 dual-home. `weighted_quantile` is NOT imported here: reading every relocated function confirms
 none of them call it (only consensus_anomaly does, which stays in verdict.py). Only numpy +
-kernelcore.panel.moments + stdlib dataclasses are imported here.
+epistemetry.panel.moments + stdlib dataclasses are imported here.
 
 Post-relocation, the relational generator was further made rank-polymorphic over LEADING (batch)
 axes, mirroring P2.1's precedent for the reduction generator (moments.py/verdict.py's last-axis
@@ -33,8 +33,8 @@ TRAILING axes of any-rank input, `relational_anomaly` gained an ndarray overload
 path), and `AnomalyResult.__post_init__`'s shape checks were relaxed to trailing dims -- so a BATCH
 of panels can be scored in one relational_anomaly call. Every edit is an axis substitution (or a
 shape-check relaxation) that is a no-op for the pre-existing rank-2/rank-3 usage -- byte-identical,
-verified atol=0 both against kernelcore/tests/test_residual.py's own frozen literals and against
-the consumer repo's certifier (kernelcore_cert baseline, also atol=0). The per-concept
+verified atol=0 both against epistemetry/tests/test_residual.py's own frozen literals and against
+the consumer repo's certifier (epistemetry_cert baseline, also atol=0). The per-concept
 `for i in range(C)` loop in row_discrepancy stays (unrolling it would reorder float summation --
 not byte-identical; P2.6 backlog), as does the torch/GPU backend (P2.6 backlog).
 """
@@ -44,7 +44,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from kernelcore.panel.moments import frame_reliability, robust_z
+from epistemetry.panel.moments import frame_reliability, robust_z
 
 
 # ---------------------------------------------------------------------------------------------
@@ -56,13 +56,13 @@ def weighted_pearson_rows(Dr: np.ndarray, db: np.ndarray, w: np.ndarray) -> np.n
     """Per-frame weighted Pearson corr of each row Dr[...,l,:] against the consensus profile db,
     weighted by w (consensus similarity -> emphasise the near-cluster). Dr:(...,N,M) db,w:(...,M);
     leading axes are batch/panel axes, kept intact (rank-polymorphic, P2.1-style -- mirrors
-    kernelcore.panel.moments.weighted_quantile's own last-axis convention). `w`/`db` are reduced over
+    epistemetry.panel.moments.weighted_quantile's own last-axis convention). `w`/`db` are reduced over
     their own last axis (M) with an explicit inserted row-axis (`w[..., None, :]`) rather than bare
     numpy broadcasting: bare `Dr * w` would (for batched input) align `w`'s BATCH axes against
     Dr's row axis N instead of against Dr's matching batch axes -- silently wrong, or a shape error
     if N happens to differ from a batch size. For 2-D Dr / 1-D db,w (the pre-batching usage) every
     inserted axis is size-1 and the arithmetic is bit-for-bit what it was before (verified atol=0
-    in kernelcore/tests/test_residual.py)."""
+    in epistemetry/tests/test_residual.py)."""
     w_row = w[..., None, :]                                          # (...,1,M): broadcasts over rows
     ws = w.sum(-1, keepdims=True)                                    # (...,1)
     mx = (Dr * w_row).sum(-1, keepdims=True) / ws[..., None]         # (...,N,1)
@@ -115,7 +115,7 @@ class EmbedderScorer:
         """Content equality, exact (atol=0) -- NOT the dataclass-default field-tuple `==`, which
         raises on the ndarray `emb` field (comparing two unequal-identity ndarrays via `==` yields
         an array, and tuple equality then tries to `bool()` it, ambiguous for >1 element). Mirrors
-        kernelcore.panel.opinion.Opinion.__eq__; compatible with `slots=True` (a custom __eq__ is just
+        epistemetry.panel.opinion.Opinion.__eq__; compatible with `slots=True` (a custom __eq__ is just
         another class-body method, not an instance attribute)."""
         if not isinstance(other, EmbedderScorer):
             return NotImplemented
@@ -177,7 +177,7 @@ class AnomalyResult:
         """Content equality, exact (atol=0) -- NOT the dataclass-default field-tuple `==`, which
         raises on ndarray fields (comparing two unequal-identity ndarrays via `==` yields an
         array, and tuple equality then tries to `bool()` it, ambiguous for >1 element). Mirrors
-        kernelcore.panel.opinion.Opinion.__eq__."""
+        epistemetry.panel.opinion.Opinion.__eq__."""
         if not isinstance(other, AnomalyResult):
             return NotImplemented
         return (

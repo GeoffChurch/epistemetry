@@ -5,7 +5,7 @@ Multinomial NUTS (Betancourt, 2017) with the generalized U-turn criterion (Hoffm
 windows; and the step size by dual averaging. It knows nothing of the pairwise model: it takes
 a function returning a log density and its gradient.
 
-WHY NUMPY. kernelcore has numpy, scipy and threadpoolctl and no other dependency. On
+WHY NUMPY. epistemetry has numpy, scipy and threadpoolctl and no other dependency. On
 a consumer's store (several thousand effects) this took 47 to 64 s for 4 chains of 1000 + 1000
 warmup and draws, against 85 to 88 s for the same model in JAX/NumPyro, whose gather and scatter
 are slower on CPU than a sparse matrix-vector product; and it mixed as well (minimum effective

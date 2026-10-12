@@ -1,4 +1,4 @@
-"""Tests for kernelcore.panel.verdict -- the moment-triple readout (Task 1.8 of
+"""Tests for epistemetry.panel.verdict -- the moment-triple readout (Task 1.8 of
 a consumer's docs/superpowers/specs/2026-07-04-kernelcore-refactor-design.md, in the consumer repo). TWO
 pieces under one module, mirroring verdict.py itself:
 
@@ -6,19 +6,19 @@ pieces under one module, mirroring verdict.py itself:
       former consumer/scorer.py (~121-161): dataclass copied byte-for-byte. `consensus_anomaly`
       was relocated then VECTORIZED in P2.1 (last-axis reduction, per-language loop removed);
       external contract unchanged. The `frame_reliability` / `weighted_quantile` imports resolve to
-      `kernelcore.panel.moments` (Task 1.2).
+      `epistemetry.panel.moments` (Task 1.2).
   (b) `verdict(opinion)` -- BUILD-NEW: the Scorer-basis readout over a stored
-      `kernelcore.panel.opinion.Opinion` (Task 1.3), computing the SAME moment triple `consensus_anomaly`
+      `epistemetry.panel.opinion.Opinion` (Task 1.3), computing the SAME moment triple `consensus_anomaly`
       computes from a transient fiber, but from the stored one. `verdict` must reproduce
       `consensus_anomaly` byte-identically (atol=0) -- that reproduction is the entire reason
       `Opinion` stores the exact fiber instead of only the cheap moments (see opinion.py's module
       docstring, and `test_opinion.py`'s `_reduce_like_consensus_anomaly`, explicitly flagged there
       as "what Task 1.8's verdict.py will own permanently").
 
-Following Task 1.2/1.3/1.4/1.7's precedent, kernelcore is a STANDALONE repo: every required
+Following Task 1.2/1.3/1.4/1.7's precedent, epistemetry is a STANDALONE repo: every required
 (non-skippable) test below is self-contained -- no import of `consumer` on the required path.
 `_SCORES`/`_NOISE_FLOORS` and their expected (score, confidence, conflict) triple are the SAME
-fixture `kernelcore/tests/test_opinion.py` uses, captured there from `consumer.scorer.
+fixture `epistemetry/tests/test_opinion.py` uses, captured there from `consumer.scorer.
 consensus_anomaly` -- the SOURCE OF TRUTH -- via a throwaway (uncommitted) script:
 
     import numpy as np
@@ -58,13 +58,13 @@ import dataclasses
 import numpy as np
 import pytest
 
-from kernelcore.panel.aggregate import ConsensusResult
-from kernelcore.panel.moments import frame_reliability, weighted_quantile
-from kernelcore.panel.opinion import Opinion
-from kernelcore.panel.verdict import consensus_anomaly, verdict
+from epistemetry.panel.aggregate import ConsensusResult
+from epistemetry.panel.moments import frame_reliability, weighted_quantile
+from epistemetry.panel.opinion import Opinion
+from epistemetry.panel.verdict import consensus_anomaly, verdict
 
 # -------------------------------------------------------------------------------------------
-# Shared fixture -- identical to kernelcore/tests/test_opinion.py's _SCORES/_NOISE_FLOORS.
+# Shared fixture -- identical to epistemetry/tests/test_opinion.py's _SCORES/_NOISE_FLOORS.
 # lang0: a genuine 2/2 split per concept -> nontrivial weighted-median + IQR.
 # lang1: constant across all 4 frames -> conflict must be exactly 0.
 # lang2: noise_floor=1.0 every frame -> reliability 0 every frame -> confidence 0, and the
@@ -138,7 +138,7 @@ def test_consensus_result_post_init_validates_shapes(field, bad_value):
 # `==` must be content equality (P2.2 ndarray-dataclass eq footgun): the dataclass-DEFAULT
 # field-tuple `==` raises on ndarray fields (comparing two unequal-identity ndarrays via `==`
 # yields an array, and tuple equality then tries to `bool()` it, ambiguous for >1 element) --
-# mirrors kernelcore.panel.opinion.Opinion's __eq__ (isinstance guard + np.array_equal per field).
+# mirrors epistemetry.panel.opinion.Opinion's __eq__ (isinstance guard + np.array_equal per field).
 # -------------------------------------------------------------------------------------------
 
 
@@ -170,7 +170,7 @@ def test_consensus_result_eq_against_non_consensus_result_is_false_not_raise():
 
 def test_consensus_anomaly_vectorized_matches_perlang_loop_atol0():
     """The vectorized (last-axis) reduction inside `consensus_anomaly` must match an independent
-    per-language reference loop built directly from `kernelcore.panel.moments` primitives, atol=0 --
+    per-language reference loop built directly from `epistemetry.panel.moments` primitives, atol=0 --
     including a degenerate all-zero-weight language (lang 3, noise_floor=1.0 -> reliability 0),
     whose `score`/`conflict` row must stay NaN and whose `confidence` must be ~0."""
     rng = np.random.default_rng(1)
@@ -225,7 +225,7 @@ def test_verdict_reproduces_consensus_anomaly_on_a_second_fixture_with_fractiona
     path the frozen fixture does not: a random noise_floor in (0,1) makes frame_reliability land
     strictly between 0 and 1, so weighted_quantile's cumulative-weight crossing depends on those
     fractional values rather than a clean binary split. Self-consistency only (both sides are
-    kernelcore functions) -- proves going through Opinion.from_fiber and back through `verdict`
+    epistemetry functions) -- proves going through Opinion.from_fiber and back through `verdict`
     doesn't lose or reorder anything, independent of the one hand-picked frozen case above."""
     rng = np.random.default_rng(20260704)
     F, N, C = 5, 3, 4

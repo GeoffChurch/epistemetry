@@ -6,7 +6,7 @@ from statistics import NormalDist
 import numpy as np
 import pytest
 
-from kernelcore.stats.diagnostics import (
+from epistemetry.stats.diagnostics import (
     Diagnostics,
     Gate,
     _normal_quantile,

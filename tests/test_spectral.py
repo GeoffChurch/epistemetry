@@ -1,4 +1,4 @@
-"""Tests for kernelcore.panel.spectral -- GENERATOR 2 (the difference-spectrum affine-fit + SVD read),
+"""Tests for epistemetry.panel.spectral -- GENERATOR 2 (the difference-spectrum affine-fit + SVD read),
 relocated 1:1 VERBATIM from consumer/geometry.py (Task 1.5 of
 a consumer's docs/superpowers/specs/2026-07-04-kernelcore-refactor-design.md, in the consumer repo). Unlike
 residual.py (Task 1.4, which combined two source files and so earned a new provenance docstring),
@@ -18,7 +18,7 @@ zero-difference-energy, and a gross-outlier residual case), plus a direct captur
 the "public function" gate itself, but copied byte-for-byte too and worth pinning independently --
 mirrors Task 1.4's precedent of separately pinning fit_psd_lowrank alongside coembedding_em).
 
-Following Task 1.2-1.4's precedent, kernelcore is a STANDALONE repo: this file deliberately does
+Following Task 1.2-1.4's precedent, epistemetry is a STANDALONE repo: this file deliberately does
 NOT import `consumer` anywhere in its required (non-skippable) tests -- that would couple the
 two repos and break at the Task-1.12 flip, when the consumer's own copies of these functions are
 deleted. Instead every `expected` literal below is FROZEN, captured from consumer.geometry's
@@ -68,7 +68,7 @@ Comparisons are exact equality on `dataclasses.asdict(result)` dicts (atol=0): i
 on identical inputs are bit-reproducible on the same numpy version/hardware (already validated
 in-repo by Task 1.4's coembedding_em test, which pins raw np.linalg.eigh output the same way), so
 any drift from a byte-identical copy shows up immediately. NOTE: comparing DATACLASS INSTANCES
-directly across the two modules (kernelcore.panel.spectral.DifferenceSpectrum vs
+directly across the two modules (epistemetry.panel.spectral.DifferenceSpectrum vs
 consumer.geometry.DifferenceSpectrum) would NOT work even for identical field values -- the
 generated `__eq__` short-circuits on `other.__class__ is self.__class__`, which is False for two
 independently-defined dataclasses of the same shape -- so every comparison below goes through
@@ -81,7 +81,7 @@ import dataclasses
 import numpy as np
 import pytest
 
-from kernelcore.panel.spectral import DifferenceSpectrum, _participation_ratio, difference_spectrum
+from epistemetry.panel.spectral import DifferenceSpectrum, _participation_ratio, difference_spectrum
 
 from tests._frozen import assert_frozen
 

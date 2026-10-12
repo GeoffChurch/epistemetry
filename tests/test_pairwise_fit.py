@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 import threadpoolctl
 
-from kernelcore.ratings.pairwise import (
+from epistemetry.ratings.pairwise import (
     SPREAD_START,
     ComparisonData,
     Curvature,

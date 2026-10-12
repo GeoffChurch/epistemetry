@@ -1,13 +1,13 @@
-"""Tests for `kernelcore.panel`'s re-export surface (Task 1.9 of a consumer's
+"""Tests for `epistemetry.panel`'s re-export surface (Task 1.9 of a consumer's
 docs/superpowers/specs/2026-07-04-kernelcore-refactor-design.md). The design goal: the consumer's importers name a QC
-symbol off the panel without knowing which of its modules houses it (`from kernelcore.panel import X`). Until the
+symbol off the panel without knowing which of its modules houses it (`from epistemetry.panel import X`). Until the
 package split into parts, this surface was its top level.
 
 Three checks:
-  1. `test_api_surface_complete` -- every name in `panel.__all__` is bound on `kernelcore.panel` and is callable or
+  1. `test_api_surface_complete` -- every name in `panel.__all__` is bound on `epistemetry.panel` and is callable or
      a class/type (not a stray module or constant left over from a copy-paste).
-  2. `test_all_matches_reexports` -- `set(__all__)` matches what is ACTUALLY bound in the `kernelcore.panel`
-     namespace (excluding dunders and the implicitly-bound submodule objects, e.g. `kernelcore.panel.moments`:
+  2. `test_all_matches_reexports` -- `set(__all__)` matches what is ACTUALLY bound in the `epistemetry.panel`
+     namespace (excluding dunders and the implicitly-bound submodule objects, e.g. `epistemetry.panel.moments`:
      Python binds a package's submodules as attributes of the package as a side effect of importing from them,
      regardless of `__all__`). Catches drift either way: a name re-exported but not listed, or listed but unbound.
   3. `test_covers_dependent_imports` -- a hardcoded (golden) union of every name the consumer's dependent files
@@ -22,7 +22,7 @@ from __future__ import annotations
 import __future__
 import types
 
-import kernelcore.panel as panel
+import epistemetry.panel as panel
 
 # ---------------------------------------------------------------------------------------------
 # Golden: the union of names the consumer's dependent files import from consumer.{scorer,
@@ -30,7 +30,7 @@ import kernelcore.panel as panel
 # and consumer/*.py in the consumer repo (including the QC modules' own cross-imports of
 # each other, e.g. scorer.py importing from relational.py -- also part of the union). Excludes
 # `load_originals` and `telephone_trajectory` (consumer.telephone): FLORES-corpus IO and
-# translator/embedder/index run-orchestration, deliberately left behind (kernelcore/panel/coherence.py's
+# translator/embedder/index run-orchestration, deliberately left behind (epistemetry/panel/coherence.py's
 # own module docstring documents both as NOT relocated) -- panel/orchestration territory for Task
 # 1.11/1.12, not the numpy-only core this task re-exports.
 DEPENDENT_IMPORTS = {
@@ -60,23 +60,23 @@ DEPENDENT_IMPORTS = {
 
 
 def test_api_surface_complete():
-    assert panel.__all__, "kernelcore.panel.__all__ must not be empty"
+    assert panel.__all__, "epistemetry.panel.__all__ must not be empty"
     for name in panel.__all__:
         # `name` comes from iterating a declared list (an open set here), so dynamic access is
         # right -- and it has no default, so a listed-but-unbound name raises.
         obj = getattr(panel, name)
         assert callable(obj) or isinstance(obj, type), (
-            f"kernelcore.panel.{name} is neither callable nor a class/type: {obj!r}"
+            f"epistemetry.panel.{name} is neither callable nor a class/type: {obj!r}"
         )
 
 
 def test_all_matches_reexports():
     # Exclude two import-machinery side effects, neither an intentional re-export: (1) submodule
     # objects Python binds onto a package as an attribute of importing from them (e.g. `from
-    # .moments import X` also binds `kernelcore.panel.moments` to the submodule itself); (2) the
+    # .moments import X` also binds `epistemetry.panel.moments` to the submodule itself); (2) the
     # `annotations` name `from __future__ import annotations` binds at module scope (a
     # `__future__._Feature` instance) -- this file uses that future-import for consistency with
-    # every other kernelcore module, so the stray binding is expected, not drift.
+    # every other epistemetry module, so the stray binding is expected, not drift.
     reexported = {
         name
         for name, val in vars(panel).items()
@@ -100,10 +100,10 @@ def test_covers_dependent_imports():
 
 def test_init_reexports_aggregate():
     """Task 4 (plan docs/superpowers/plans/2026-07-18-aggregator-monoid-generalization.md), the
-    KNOWN gap Task 3 flagged: the `kernelcore.panel.aggregate`/`kernelcore.panel.opinion` public surface must be
-    reachable directly off `kernelcore.panel`, same as every other panel module's surface (this file's
-    own header docstring) -- not just off `kernelcore.panel.aggregate`/`kernelcore.panel.opinion` themselves."""
-    from kernelcore.panel import Consensus, MomentAcc, WeightedMean, moment_prior
+    KNOWN gap Task 3 flagged: the `epistemetry.panel.aggregate`/`epistemetry.panel.opinion` public surface must be
+    reachable directly off `epistemetry.panel`, same as every other panel module's surface (this file's
+    own header docstring) -- not just off `epistemetry.panel.aggregate`/`epistemetry.panel.opinion` themselves."""
+    from epistemetry.panel import Consensus, MomentAcc, WeightedMean, moment_prior
 
     assert Consensus is panel.aggregate.Consensus
     assert WeightedMean is panel.aggregate.WeightedMean

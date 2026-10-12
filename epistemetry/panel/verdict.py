@@ -1,11 +1,11 @@
 """verdict.py -- the moment-triple readout (Task 1.8 of
 a consumer's docs/superpowers/specs/2026-07-04-kernelcore-refactor-design.md, in the consumer repo). Task 3
 of docs/superpowers/plans/2026-07-18-aggregator-monoid-generalization.md migrated both entry
-points below onto the `kernelcore.panel.aggregate.Consensus` aggregator -- neither one carries its own
+points below onto the `epistemetry.panel.aggregate.Consensus` aggregator -- neither one carries its own
 reduction body anymore, both DELEGATE:
 
   (a) `consensus_anomaly(scores, noise_floors)` -- returns a `ConsensusResult`, which is defined in
-      `kernelcore.panel.aggregate` beside `Consensus`, the aggregator that builds it (it moved there
+      `epistemetry.panel.aggregate` beside `Consensus`, the aggregator that builds it (it moved there
       from this module when the package split into parts, ending the verdict<->aggregate import
       cycle a lazy import used to break).
 
@@ -14,7 +14,7 @@ reduction body anymore, both DELEGATE:
       then `W = frame_reliability(noise_floors)`), then hands it to `Consensus().present` --
       the same triple `Consensus` computes over ANY Opinion, this fixture's transient one included.
 
-  (b) `verdict(opinion)` -- the same readout over an ALREADY-stored `kernelcore.panel.opinion.Opinion`
+  (b) `verdict(opinion)` -- the same readout over an ALREADY-stored `epistemetry.panel.opinion.Opinion`
       (Task 1.3): `opinion.weights` is already reliability-weighted (`Opinion.from_fiber` takes the
       caller's own `frame_reliability(noise_floors)` output, not raw noise floors), so this does not
       call `frame_reliability` again -- it is `Consensus().present(opinion)`, verbatim.
@@ -29,10 +29,10 @@ from __future__ import annotations
 
 import numpy as np
 
-from kernelcore.panel.aggregate import Consensus, ConsensusResult
-from kernelcore.panel.moments import frame_reliability
-from kernelcore.panel.opinion import Opinion
-from kernelcore.panel.redundancy import estimate_multiplicity
+from epistemetry.panel.aggregate import Consensus, ConsensusResult
+from epistemetry.panel.moments import frame_reliability
+from epistemetry.panel.opinion import Opinion
+from epistemetry.panel.redundancy import estimate_multiplicity
 
 
 def consensus_anomaly(scores: list[np.ndarray], noise_floors: np.ndarray,
@@ -45,7 +45,7 @@ def consensus_anomaly(scores: list[np.ndarray], noise_floors: np.ndarray,
     median/quantiles keep the agreement-requiring robustness while weighting unreliable frames toward
     zero — no threshold, graceful in sparse coverage.
 
-    DELEGATES to `kernelcore.panel.aggregate.Consensus` (Task 3): builds the `Opinion` exactly as before
+    DELEGATES to `epistemetry.panel.aggregate.Consensus` (Task 3): builds the `Opinion` exactly as before
     (`frame_reliability` applied first, matching the pre-migration `S = np.stack(scores)` / `W =
     frame_reliability(noise_floors)` line order) and hands it to `Consensus().present`, which owns
     the reduction body this function used to carry inline.
@@ -64,7 +64,7 @@ def consensus_anomaly(scores: list[np.ndarray], noise_floors: np.ndarray,
     confounded form it replaces, while the same estimator on discrepancies reads 1.0867. Nothing
     downstream can detect the difference, so the parameter name is the only place that requirement
     can live. Passing `scores` here would silently produce an invalid discount. See
-    `kernelcore.panel.redundancy`."""
+    `epistemetry.panel.redundancy`."""
     W = frame_reliability(np.asarray(noise_floors))
     r = None
     if discrepancies is not None:
@@ -78,8 +78,8 @@ def consensus_anomaly(scores: list[np.ndarray], noise_floors: np.ndarray,
 
 
 # ---------------------------------------------------------------------------------------------
-# (b) The same readout over a stored Opinion (kernelcore.panel.opinion, Task 1.3) -- delegates to
-# kernelcore.panel.aggregate.Consensus (Task 3), same as (a).
+# (b) The same readout over a stored Opinion (epistemetry.panel.opinion, Task 1.3) -- delegates to
+# epistemetry.panel.aggregate.Consensus (Task 3), same as (a).
 # ---------------------------------------------------------------------------------------------
 
 
@@ -103,7 +103,7 @@ def verdict(opinion: Opinion) -> ConsensusResult:
     consumer repo -- the mean leaks a single artifact embedder's outlier straight into the
     verdict; the median/quantile family filters it, which is the entire reason this readout is
     robust rather than a plain weighted average of the moments already cached in `opinion.sum_wx`.)
-    This adversarial-floor choice now lives in `kernelcore.panel.aggregate.Consensus.present` (Task 3),
+    This adversarial-floor choice now lives in `epistemetry.panel.aggregate.Consensus.present` (Task 3),
     which this function DELEGATES to verbatim."""
     # ADVERSARIAL-FLOOR CHOICE -- do not "fix" to a weighted mean; see the docstring above.
     return Consensus().present(opinion)

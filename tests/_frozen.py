@@ -29,7 +29,7 @@ WHY NOT atol=0. Two distinct problems, and only the first is the famous one.
      is the whole quantity, not a tail entry, and there is nothing to scale it against.
 
 WHERE BIT-IDENTITY IS STILL THE CONTRACT, and stays:
-  - `kernelcore_cert/` in a consumer -- the cross-repo certifier, atol=0 against
+  - `epistemetry_cert/` in a consumer -- the cross-repo certifier, atol=0 against
     the recorded injection/golden baseline. Untouched by this module.
   - Same-arithmetic migration gates in this suite (`Consensus.present` reproducing `verdict`,
     `store`->`read`->`verdict` reproducing `consensus_anomaly`, batched-vs-single parity), and

@@ -1,4 +1,4 @@
-"""Tests for kernelcore.panel.anchor -- THE ANCHOR AXIS, BUILD-NEW (docs/superpowers/specs/
+"""Tests for epistemetry.panel.anchor -- THE ANCHOR AXIS, BUILD-NEW (docs/superpowers/specs/
 2026-07-04-kernelcore-refactor-design.md, in the consumer repo, §2 anchor.py + §1 red-team
 Option-B correction; Task 1.7). Unlike residual.py/spectral.py/coherence.py (verbatim relocations
 of already-named functions), `forward_accuracy` and `anchored_confirm` do not exist as named,
@@ -13,13 +13,13 @@ fold them -- they are different functionals over different inputs: forward_accur
 distance-to-anchor over raw embeddings; anchored_confirm is a cycle-against-anchor anomaly over
 discrepancy fields).
 
-kernelcore is a STANDALONE repo: the required (non-skippable) tests below do NOT import
+epistemetry is a STANDALONE repo: the required (non-skippable) tests below do NOT import
 `consumer` -- every frozen `expected` literal was captured from the real source formula/
 functions on the exact fixture given in the same test, via a throwaway (uncommitted) script.
 
 For `anchored_confirm`, the "source formula" calls two already-relocated, byte-verified primitives
 (`two_way_spike` -- Task 1.4 -- and `frame_reliability` -- Task 1.2), so the frozen literal below
-was captured by actually running `consumer.relational`'s real functions (not kernelcore's own
+was captured by actually running `consumer.relational`'s real functions (not epistemetry's own
 copies) through badref_translator_confirm.py:37's exact expression:
 
     import numpy as np
@@ -56,9 +56,9 @@ from __future__ import annotations
 
 import numpy as np
 
-from kernelcore.panel.anchor import anchored_confirm, forward_accuracy
-from kernelcore.panel.moments import frame_reliability
-from kernelcore.panel.residual import two_way_spike
+from epistemetry.panel.anchor import anchored_confirm, forward_accuracy
+from epistemetry.panel.moments import frame_reliability
+from epistemetry.panel.residual import two_way_spike
 
 # ---------------------------------------------------------------------------------------------
 # forward_accuracy -- the ABS location (concept_space.py:21)
@@ -154,7 +154,7 @@ def test_anchored_confirm_matches_badref_translator_confirm_frozen_fixture():
 
 def test_anchored_confirm_matches_live_formula_recomposition():
     """Independently re-derives badref_translator_confirm.py:37's formula on a DIFFERENT fixture
-    using kernelcore's own (already byte-verified against the consumer, Task 1.2/1.4)
+    using epistemetry's own (already byte-verified against the consumer, Task 1.2/1.4)
     two_way_spike/frame_reliability -- pins anchor.py's composition (operator precedence, the 0.2
     literal, the dg-vs-df order, the trailing `[:, None]` broadcast) independently of the frozen
     literal above."""

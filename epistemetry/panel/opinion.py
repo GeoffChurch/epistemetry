@@ -1,6 +1,6 @@
 """The mergeable Opinion object -- the Scorer basis's stored primitive (design doc
 a consumer's docs/superpowers/specs/2026-07-04-kernelcore-refactor-design.md §2 `opinion.py`, theory
-neural-free-mt.md §12.3, both in the consumer repo). BUILD-NEW, not a relocation: `kernelcore.panel.verdict.consensus_anomaly` builds the per-cell
+neural-free-mt.md §12.3, both in the consumer repo). BUILD-NEW, not a relocation: `epistemetry.panel.verdict.consensus_anomaly` builds the per-cell
 facet-fiber transiently --
 
     S = np.stack(scores)                            # (F, N, C) per-frame anomaly
@@ -21,7 +21,7 @@ fixed dimension (median-of-merged != f(medians)), so the exact fiber is kept ALO
 moments: laws live in this object, robustness lives in the verdict-time readout (out of scope
 here -- Task 1.8).
 
-Only numpy is imported here (`kernelcore.panel.moments`
+Only numpy is imported here (`epistemetry.panel.moments`
 would also be permitted -- same package -- but opinion.py doesn't need it: `from_fiber` takes
 ALREADY-reliability-weighted `weights`, not raw noise floors, and the exact-quantile verdict
 readout is Task 1.8's job, not this module's).
@@ -39,7 +39,7 @@ import numpy as np
 class Opinion:
     """The per-cell facet-fiber, lossless + mergeable. `values` (F,N,C) and `weights` (F,N) are
     consensus_anomaly's S/W kept instead of discarded: reducing the frame axis of `values` /
-    `weights` through kernelcore.panel.moments.weighted_quantile (last-axis) at q in {0.5, 0.75, 0.25}
+    `weights` through epistemetry.panel.moments.weighted_quantile (last-axis) at q in {0.5, 0.75, 0.25}
     reproduces `score` / `conflict` exactly, and `sum_w` IS `confidence`
     (`W.sum(0)` in the source) directly, no reduction needed.
 
@@ -75,12 +75,12 @@ class Opinion:
     PANEL PROVENANCE, NOT A MEASUREMENT. `r_i` says how many near-copies of frame i this panel
     contains, so it is a fact about which INSTRUMENTS produced this evidence rather than about the
     cells they scored. It lives here because it has to travel and persist with the evidence: a
-    stored Opinion read back by `kernelcore.panel.verdict.verdict` must still know its panel's redundancy,
+    stored Opinion read back by `epistemetry.panel.verdict.verdict` must still know its panel's redundancy,
     and an aggregator constructed at readout time cannot know it.
 
     Supply it and `Consensus` reports the redundancy-corrected `confidence = Σᵢ w[i]/rᵢ`; leave it
     None and `confidence` is plain `Σw`, which overstates evidence on a correlated panel. Build it
-    with `kernelcore.panel.redundancy.frame_multiplicity` -- and read that module's docstring first,
+    with `epistemetry.panel.redundancy.frame_multiplicity` -- and read that module's docstring first,
     because it is only validated on PRE-`two_way_spike` discrepancies, which is NOT what `values`
     holds. Nothing here can check that provenance; it is the one thing the caller must get right.
 

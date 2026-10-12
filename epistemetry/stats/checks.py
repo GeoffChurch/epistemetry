@@ -14,7 +14,7 @@ from typing import Any, NamedTuple, TypeVar
 
 import numpy as np
 
-from kernelcore._shape import Float, Real
+from epistemetry._shape import Float, Real
 
 #: `log_score` clips predictions to [LOG_SCORE_CLIP, 1 - LOG_SCORE_CLIP], so one confident miss
 #: costs ln(1e-6) = -13.8 rather than an infinite penalty that swamps every other outcome.

@@ -1,11 +1,11 @@
-"""Tests for kernelcore.panel.residual -- GENERATOR 1 (the residual field + its functionals), relocated
+"""Tests for epistemetry.panel.residual -- GENERATOR 1 (the residual field + its functionals), relocated
 VERBATIM from two consumer repo sources (Task 1.4 of
 a consumer's docs/superpowers/specs/2026-07-04-kernelcore-refactor-design.md, in the consumer repo):
 consumer/scorer.py (EmbedderScorer, AnomalyResult, stack_matrices, row_discrepancy,
 fit_psd_lowrank, relational_anomaly, coembedding_em, anomaly_from_stack) and
 consumer/relational.py (weighted_pearson_rows, two_way_spike -- now LOCAL to residual.py).
 
-Following Task 1.2/1.3's precedent, kernelcore is a STANDALONE repo: this file deliberately does
+Following Task 1.2/1.3's precedent, epistemetry is a STANDALONE repo: this file deliberately does
 NOT import `consumer` anywhere in its required (non-skippable) tests -- that would couple the
 two repos and break at the Task-1.12 flip, when the consumer's own copies of these functions are
 deleted. Instead every `expected` literal below is FROZEN, captured from consumer.scorer /
@@ -65,7 +65,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from kernelcore.panel.residual import (
+from epistemetry.panel.residual import (
     loo_median,
     row_discrepancy_loo,
     AnomalyResult,
@@ -419,7 +419,7 @@ def test_embedder_scorer_rejects_non_2d():
 
 # -------------------------------------------------------------------------------------------
 # `==` must be content equality (P2.2 ndarray-dataclass eq footgun): the dataclass-DEFAULT
-# field-tuple `==` raises on the ndarray `emb` field. Mirrors kernelcore.panel.opinion.Opinion.__eq__
+# field-tuple `==` raises on the ndarray `emb` field. Mirrors epistemetry.panel.opinion.Opinion.__eq__
 # (isinstance guard + np.array_equal per ndarray field, plain `==` per scalar field). Compatible
 # with EmbedderScorer's `slots=True` -- a custom __eq__ is just another class-body method.
 # -------------------------------------------------------------------------------------------
@@ -484,7 +484,7 @@ def test_anomaly_result_post_init_validates_shapes(field, bad_value):
 # -------------------------------------------------------------------------------------------
 # `==` must be content equality (P2.2 ndarray-dataclass eq footgun): the dataclass-DEFAULT
 # field-tuple `==` raises on AnomalyResult's ndarray fields. Mirrors
-# kernelcore.panel.opinion.Opinion.__eq__ (isinstance guard + np.array_equal per field).
+# epistemetry.panel.opinion.Opinion.__eq__ (isinstance guard + np.array_equal per field).
 # -------------------------------------------------------------------------------------------
 
 _AR_KWARGS = dict(

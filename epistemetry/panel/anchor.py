@@ -23,7 +23,7 @@ already-named symbols), there is no existing `def` to copy byte-for-byte here.
     relational outlier (two_way_spike(dg)) AND is markedly worse than the independent translator
     (dg - df > 0.2) AND the golden frame is otherwise reliable (frame_reliability of its own
     median discrepancy) -- soft-weighted, no hard gate beyond the literal 0.2 threshold.
-    `two_way_spike` (kernelcore.panel.residual, Task 1.4) and `frame_reliability` (kernelcore.panel.moments,
+    `two_way_spike` (epistemetry.panel.residual, Task 1.4) and `frame_reliability` (epistemetry.panel.moments,
     Task 1.2) are imported, not re-implemented.
 
 These are DIFFERENT functionals over different inputs (raw embeddings vs. discrepancy fields) and
@@ -32,14 +32,14 @@ anchored_confirm flags one specific cause (a corrupted reference) and is silent 
 translations. `tests/test_anchor.py`'s distinctness test constructs a fixture where each fires
 where the other doesn't.
 
-Only numpy + kernelcore.panel.residual + kernelcore.panel.moments are imported here.
+Only numpy + epistemetry.panel.residual + epistemetry.panel.moments are imported here.
 """
 from __future__ import annotations
 
 import numpy as np
 
-from kernelcore.panel.moments import frame_reliability
-from kernelcore.panel.residual import two_way_spike
+from epistemetry.panel.moments import frame_reliability
+from epistemetry.panel.residual import two_way_spike
 
 
 def forward_accuracy(hyp: np.ndarray, gold: np.ndarray) -> np.ndarray:

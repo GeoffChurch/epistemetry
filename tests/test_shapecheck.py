@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 
 from tests.conftest import SHAPE_CHECKING_ACTIVE
-from kernelcore.panel.redundancy import frame_gram
+from epistemetry.panel.redundancy import frame_gram
 
 pytestmark = pytest.mark.skipif(
     not SHAPE_CHECKING_ACTIVE,

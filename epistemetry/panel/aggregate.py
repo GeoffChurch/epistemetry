@@ -1,22 +1,22 @@
 """The Aggregator abstraction (design doc
 docs/superpowers/specs/2026-07-18-aggregator-monoid-generalization-design.md, Task 1 of
 docs/superpowers/plans/2026-07-18-aggregator-monoid-generalization.md) -- generalizes
-`kernelcore.panel.opinion.Opinion`/`merge`'s fiber-retaining monoid to a family of `prepare`/`combine`/
+`epistemetry.panel.opinion.Opinion`/`merge`'s fiber-retaining monoid to a family of `prepare`/`combine`/
 `present` aggregators that differ in what their accumulator RETAINS, not in the monoid shape
 itself. Two accumulator families live in this module:
 
   - The COLLAPSING (moment) family (`WeightedMean`, `Confidence`, Task 1): accumulator is
-    `kernelcore.panel.opinion.MomentAcc`, the finite sufficient statistic (Σw, Σw·x, Σw·x²) -- a
+    `epistemetry.panel.opinion.MomentAcc`, the finite sufficient statistic (Σw, Σw·x, Σw·x²) -- a
     weighted MEAN and a Σw confidence readout ARE exact functions of it, so `prepare` reduces the
     frame axis immediately, `combine` is O(1) elementwise addition, and no per-frame fiber is ever
     retained.
   - The RETAINING (fiber) family (`WeightedMedian`, `WeightedIQR`, `Consensus`, Task 2):
-    accumulator is `kernelcore.panel.opinion.Opinion` itself -- kept because the ROBUST verdict
+    accumulator is `epistemetry.panel.opinion.Opinion` itself -- kept because the ROBUST verdict
     functionals (weighted median/IQR) are order statistics with no finite sufficient statistic
     (not exactly mergeable in fixed dimension), so `combine` (`opinion.merge`) concatenates the
     exact fiber along the frame axis (O(F)) instead of collapsing it. `Consensus` is the
     `ConsensusResult` triple (score=median, confidence=Σw, conflict=IQR) as ONE aggregator over
-    that shared fiber accumulator; its `present` reproduces `kernelcore.panel.verdict.verdict`
+    that shared fiber accumulator; its `present` reproduces `epistemetry.panel.verdict.verdict`
     bit-identically (atol=0) -- see `Consensus`'s own docstring.
 
 There is no `needs_fiber` flag anywhere in this surface: the accumulator TYPE an aggregator's
@@ -32,8 +32,8 @@ from typing import Any
 
 import numpy as np
 
-from kernelcore.panel.moments import weighted_quantile
-from kernelcore.panel.opinion import MomentAcc, Opinion, merge, merge_moment
+from epistemetry.panel.moments import weighted_quantile
+from epistemetry.panel.opinion import MomentAcc, Opinion, merge, merge_moment
 
 
 @dataclass(frozen=True, eq=False)     # eq=False: don't autogenerate the raising __eq__
@@ -61,7 +61,7 @@ class ConsensusResult:
         """Content equality, exact (atol=0) -- NOT the dataclass-default field-tuple `==`, which
         raises on ndarray fields (comparing two unequal-identity ndarrays via `==` yields an
         array, and tuple equality then tries to `bool()` it, ambiguous for >1 element). Mirrors
-        kernelcore.panel.opinion.Opinion.__eq__."""
+        epistemetry.panel.opinion.Opinion.__eq__."""
         if not isinstance(other, ConsensusResult):
             return NotImplemented
         return (
@@ -78,7 +78,7 @@ class Aggregator(ABC):
     scalar prepare + Python fold over frames. The accumulator TYPE an aggregator's `prepare`/
     `combine` return IS its retention policy: a collapsing accumulator (e.g. `MomentAcc`, see this
     module's `WeightedMean`/`Confidence`) keeps only a finite sufficient statistic; a retaining one
-    (e.g. `kernelcore.panel.opinion.Opinion`) keeps the exact per-frame fiber too, for functionals (median,
+    (e.g. `epistemetry.panel.opinion.Opinion`) keeps the exact per-frame fiber too, for functionals (median,
     IQR) that are not exactly mergeable in fixed dimension.
     """
 
@@ -150,7 +150,7 @@ class Confidence(Aggregator):
     correlate frames against each other -- which `MomentAcc` does not retain, by design. So this
     aggregator cannot compute it, and that is the accumulator-type-is-the-retention-policy rule
     reporting a real constraint rather than an oversight: `Σw` is exactly mergeable and
-    `Σw · n_eff/F` is not. Reach for `Consensus` (or `kernelcore.panel.redundancy.effective_frames`) when
+    `Σw · n_eff/F` is not. Reach for `Consensus` (or `epistemetry.panel.redundancy.effective_frames`) when
     the coverage number has to mean "how much INDEPENDENT evidence"; reach for this one when a
     mergeable weight total is what you want."""
 
@@ -208,7 +208,7 @@ def _fiber_qtiles(opinion: Opinion) -> tuple[np.ndarray, np.ndarray]:
 class WeightedMedian(Aggregator):
     """Retaining aggregator: presents the reliability-weighted LOWER median across frames per
     (language, concept), NaN where a language has (near-)zero total weight (`sum_w<=1e-9`) --
-    exactly `kernelcore.panel.verdict.verdict`'s `score` field, factored out as its own aggregator. The
+    exactly `epistemetry.panel.verdict.verdict`'s `score` field, factored out as its own aggregator. The
     lower-median is a deliberate, NOT-a-bug choice (adversarial-floor robustness against a single
     outlier embedder) -- see `verdict.verdict`'s own docstring; this class does not re-derive that
     choice, it reproduces it."""
@@ -230,8 +230,8 @@ class WeightedMedian(Aggregator):
 
 class WeightedIQR(Aggregator):
     """Retaining aggregator: presents the reliability-weighted inter-quartile WIDTH (q0.75-q0.25)
-    across frames per (language, concept) -- exactly `kernelcore.panel.verdict.verdict`'s `conflict`
-    field. Wide ONLY when reliable frames genuinely disagree (see `kernelcore.panel.moments.
+    across frames per (language, concept) -- exactly `epistemetry.panel.verdict.verdict`'s `conflict`
+    field. Wide ONLY when reliable frames genuinely disagree (see `epistemetry.panel.moments.
     weighted_quantile`'s docstring for why IQR, not weighted MAD, isolates that from ⊥/low
     coverage and from a lone outlier)."""
 
@@ -256,8 +256,8 @@ class Consensus(Aggregator):
     """The `ConsensusResult` triple (score=median, confidence, conflict=IQR) as ONE aggregator
     over the shared fiber accumulator `Opinion` -- retains the fiber because median/IQR need it
     (Pitman-Koopman-Darmois: order statistics have no finite sufficient statistic, unlike the
-    moment family's mean/confidence). `present` reproduces `kernelcore.panel.verdict.verdict` (hence
-    `kernelcore.panel.verdict.consensus_anomaly`) bit-identically (atol=0): same `moveaxis(·,0,-1)` +
+    moment family's mean/confidence). `present` reproduces `epistemetry.panel.verdict.verdict` (hence
+    `epistemetry.panel.verdict.consensus_anomaly`) bit-identically (atol=0): same `moveaxis(·,0,-1)` +
     last-axis `weighted_quantile` calls, same `sum_w>1e-9` degenerate-language mask, computed
     inline here (mirroring `verdict.verdict`'s own body) rather than by composing
     `WeightedMedian`/`WeightedIQR` -- avoids reshaping the fiber via `_fiber_qtiles` twice for one

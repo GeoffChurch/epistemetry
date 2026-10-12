@@ -6,9 +6,9 @@ import math
 import numpy as np
 from scipy import stats
 
-from kernelcore.ratings.posterior import Sampling, sample
-from kernelcore.ratings.spread_priors import PENALIZED_COMPLEXITY, PenalizedComplexity, Pooled
-from kernelcore.stats.priors import PC_RATE
+from epistemetry.ratings.posterior import Sampling, sample
+from epistemetry.ratings.spread_priors import PENALIZED_COMPLEXITY, PenalizedComplexity, Pooled
+from epistemetry.stats.priors import PC_RATE
 from tests.pairwise_sim import data_of, simulate
 
 S = 3

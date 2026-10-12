@@ -1,6 +1,6 @@
 """The prior over a model's random-effect spreads, as a Strategy.
 
-`kernelcore.ratings.pairwise` has four random-effect spreads per instrument (`TERMS`). Where the data are
+`epistemetry.ratings.pairwise` has four random-effect spreads per instrument (`TERMS`). Where the data are
 thin, what is assumed of them decides the answer, so it is an object chosen once, upstream, and
 handed to the sampler; the sampler never asks which it has (a consumer's
 docs/specs/2026-09-22-benchmark-design.md §5, §10).
@@ -23,7 +23,7 @@ from typing import Protocol
 
 import numpy as np
 
-from kernelcore.stats.priors import PC_RATE
+from epistemetry.stats.priors import PC_RATE
 
 
 class SpreadPrior(Protocol):

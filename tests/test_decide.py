@@ -9,8 +9,8 @@ import numpy as np
 import pytest
 from scipy.stats import norm
 
-from kernelcore.design.belief import GaussianRevision, LinearGaussian
-from kernelcore.design.decide import (
+from epistemetry.design.belief import GaussianRevision, LinearGaussian
+from epistemetry.design.decide import (
     Action,
     AtLevel,
     BestArm,
@@ -164,7 +164,7 @@ def _three_units() -> tuple[LinearGaussian, Precedence, list[Action]]:
 
 
 def test_greedy_batch_of_one_is_kg_star() -> None:
-    from kernelcore.design.decide import greedy_batch
+    from epistemetry.design.decide import greedy_batch
     b, prec, acts = _three_units()
     never = ValueOfInformation(price=1e-12, margin=StandardErrors(k=0.0))
     single, _ = kg_star(b, np.eye(3), BestArm(), acts, prec, rng=np.random.default_rng(6), outer=2000, inner=200,
@@ -175,7 +175,7 @@ def test_greedy_batch_of_one_is_kg_star() -> None:
 
 
 def test_greedy_batch_fills_capacity_without_repeating_an_action() -> None:
-    from kernelcore.design.decide import greedy_batch
+    from epistemetry.design.decide import greedy_batch
     b, prec, acts = _three_units()
     never = ValueOfInformation(price=1e-12, margin=StandardErrors(k=0.0))
     batch = greedy_batch(b, np.eye(3), BestArm(), acts, prec, never, capacity=3, rng=np.random.default_rng(7),
@@ -185,7 +185,7 @@ def test_greedy_batch_fills_capacity_without_repeating_an_action() -> None:
 
 
 def test_greedy_batch_stops_filling_when_the_rule_is_met() -> None:
-    from kernelcore.design.decide import greedy_batch
+    from epistemetry.design.decide import greedy_batch
     b, prec, acts = _three_units()
     dear = ValueOfInformation(price=10.0, margin=StandardErrors(k=0.0))       # nothing is worth 10 per unit cost
     assert greedy_batch(b, np.eye(3), BestArm(), acts, prec, dear, capacity=3, rng=np.random.default_rng(8),
@@ -193,8 +193,8 @@ def test_greedy_batch_stops_filling_when_the_rule_is_met() -> None:
 
 
 def test_believing_pending_measurements_keeps_the_mean_and_shrinks_the_covariance() -> None:
-    from kernelcore.design.belief import posterior
-    from kernelcore.design.decide import believe_pending
+    from epistemetry.design.belief import posterior
+    from epistemetry.design.decide import believe_pending
     b, _, acts = _three_units()
     nb = believe_pending(b, acts[0].present_after)
     np.testing.assert_allclose(posterior(nb).mean, posterior(b).mean, atol=1e-12)

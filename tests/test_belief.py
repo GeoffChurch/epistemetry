@@ -7,7 +7,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from kernelcore.design.belief import LinearGaussian, posterior, revise
+from epistemetry.design.belief import LinearGaussian, posterior, revise
 
 N_UNITS = 4
 # Potential measurements: 0-3 each unit's forecast now; 4, 5 refined forecasts of units 0 and 1 (nested: the
