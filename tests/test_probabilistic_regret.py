@@ -8,7 +8,7 @@ import math
 import numpy as np
 import pytest
 
-from epistemetry.design.belief import LinearGaussian
+from epistemetry.stats.belief import LinearGaussian
 from epistemetry.design.decide import (
     BestArm,
     Evidence,
@@ -102,7 +102,7 @@ def test_the_rule_refuses_impossible_parameters_and_records_itself() -> None:
 
 def test_predictive_draws_read_the_posterior_now() -> None:
     b = LinearGaussian(prior_mean=np.zeros(2), prior_cov=np.eye(2), rows=np.eye(2), values=np.array([1.0, np.nan]),
-                       noise_cov=np.eye(2), present=np.array([True, False]))
+                       noise_cov=np.eye(2), present=np.array([True, False]), predecessor=np.array([-1, -1]))
     F = np.array([[1.0, 0.0], [1.0, 1.0]])
     d = predictive_draws(b, F, np.random.default_rng(2), draws=200_000)
     # unit 0's posterior is N(0.5, 0.5) and unit 1's N(0, 1): F reads unit 0 and the sum
@@ -111,19 +111,18 @@ def test_predictive_draws_read_the_posterior_now() -> None:
 
 
 def test_greedy_batch_stops_on_probabilistic_regret_once_the_decision_is_clear() -> None:
-    from epistemetry.design.decide import Action, Precedence, greedy_batch
+    from epistemetry.design.decide import Action, greedy_batch
     rows = np.vstack([np.eye(2), np.eye(2)])
     present = np.array([True, True, False, False])
-    acts = [Action(label=f"unit{u}", present_after=present | (np.arange(4) == 2 + u), cost=1.0) for u in (0, 1)]
-    prec = Precedence(predecessor=np.array([-1, -1, 0, 1]))
+    acts = [Action(label=f"unit{u}", take=np.arange(4) == 2 + u, cost=1.0) for u in (0, 1)]
     rule = ProbabilisticRegret(target=BestArm(), epsilon=0.0, delta=0.05, margin=StandardErrors(k=2.0))
 
     def belief(gap: float) -> LinearGaussian:
         return LinearGaussian(prior_mean=np.zeros(2), prior_cov=np.eye(2), rows=rows,
                               values=np.array([gap, 0.0, np.nan, np.nan]), noise_cov=0.01 * np.eye(4),
-                              present=present)
-    clear = greedy_batch(belief(5.0), np.eye(2), BestArm(), acts, prec, rule, capacity=2,
+                              present=present, predecessor=np.array([-1, -1, 0, 1]))
+    clear = greedy_batch(belief(5.0), np.eye(2), BestArm(), acts, rule, capacity=2,
                          rng=np.random.default_rng(3), outer=400, inner=400, blocks=10)
-    close = greedy_batch(belief(0.01), np.eye(2), BestArm(), acts, prec, rule, capacity=2,
+    close = greedy_batch(belief(0.01), np.eye(2), BestArm(), acts, rule, capacity=2,
                          rng=np.random.default_rng(3), outer=400, inner=400, blocks=10)
     assert clear == [] and len(close) == 2

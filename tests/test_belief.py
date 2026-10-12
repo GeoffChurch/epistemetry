@@ -1,19 +1,21 @@
-"""The Gaussian core of the decision layer (docs/superpowers/specs/2026-10-11-decision-layer-design.md §1): a
-linear-Gaussian belief over latent units read through POTENTIAL measurements, every one declared up front with one
-joint noise covariance, and actions that make more of them present. Checked against dense joint-Gaussian
-conditioning and against simulation of the measurement process."""
+"""The Gaussian core (`epistemetry.stats.belief`, the decision layer's reference `Belief`): a linear-Gaussian belief
+over latent units read through POTENTIAL measurements, every one declared up front with its predecessor and one
+joint noise covariance, and actions that take more of them. Checked against dense joint-Gaussian conditioning and
+against simulation of the measurement process."""
 from __future__ import annotations
 
 import numpy as np
 import pytest
 
-from epistemetry.design.belief import LinearGaussian, posterior, revise
+from epistemetry.stats.belief import LinearGaussian
 
 N_UNITS = 4
 # Potential measurements: 0-3 each unit's forecast now; 4, 5 refined forecasts of units 0 and 1 (nested: the
 # forecast now is the refined one plus independent extra error); 6 an exact reading of unit 2; 7 a contrast.
 ROWS = np.vstack([np.eye(4), np.eye(4)[:2], np.eye(4)[2:3], [[0.5, 0.5, -0.5, -0.5]]])
 NOW = np.array([True, True, True, True, False, False, False, False])
+#: The refined forecasts of units 0 and 1 follow their forecasts now.
+PREDECESSOR = np.array([-1, -1, -1, -1, 0, 1, -1, -1])
 
 
 def _noise_map(seed: int) -> np.ndarray:
@@ -40,7 +42,8 @@ def _belief(values: np.ndarray, present: np.ndarray, A: np.ndarray) -> LinearGau
     same_seed = np.kron(np.ones((2, 2)), np.eye(2))
     prior_cov = 4.0 * same_arm + 0.5 * same_seed + 0.3 * np.eye(4)
     return LinearGaussian(prior_mean=np.array([1.0, 1.0, -1.0, -1.0]), prior_cov=prior_cov, rows=ROWS,
-                          values=np.where(present, values, np.nan), noise_cov=A @ A.T, present=present)
+                          values=np.where(present, values, np.nan), noise_cov=A @ A.T, present=present,
+                          predecessor=PREDECESSOR)
 
 
 def _dense(b: LinearGaussian) -> tuple[np.ndarray, np.ndarray]:
@@ -57,7 +60,7 @@ def _dense(b: LinearGaussian) -> tuple[np.ndarray, np.ndarray]:
 def test_posterior_is_dense_gaussian_conditioning() -> None:
     A = _noise_map(0)
     b = _belief(np.random.default_rng(0).normal(size=8), NOW, A)
-    s = posterior(b)
+    s = b.posterior()
     mean, cov = _dense(b)
     np.testing.assert_allclose(s.mean, mean, atol=1e-10)
     np.testing.assert_allclose(s.cov, cov, atol=1e-10)
@@ -69,16 +72,16 @@ def test_absent_measurements_are_as_if_their_rows_were_not_there() -> None:
     keep = np.flatnonzero(NOW)
     without = LinearGaussian(prior_mean=b.prior_mean, prior_cov=b.prior_cov, rows=b.rows[keep],
                              values=b.values[keep], noise_cov=b.noise_cov[np.ix_(keep, keep)],
-                             present=np.ones(len(keep), dtype=bool))
-    np.testing.assert_allclose(posterior(b).mean, posterior(without).mean, atol=1e-12)
-    np.testing.assert_allclose(posterior(b).cov, posterior(without).cov, atol=1e-12)
+                             present=np.ones(len(keep), dtype=bool), predecessor=np.full(len(keep), -1))
+    np.testing.assert_allclose(b.posterior().mean, without.posterior().mean, atol=1e-12)
+    np.testing.assert_allclose(b.posterior().cov, without.posterior().cov, atol=1e-12)
 
 
 def test_with_nothing_present_the_posterior_is_the_prior() -> None:
     A = _noise_map(2)
     b = _belief(np.zeros(8), np.zeros(8, dtype=bool), A)
-    np.testing.assert_allclose(posterior(b).mean, b.prior_mean)
-    np.testing.assert_allclose(posterior(b).cov, b.prior_cov)
+    np.testing.assert_allclose(b.posterior().mean, b.prior_mean)
+    np.testing.assert_allclose(b.posterior().cov, b.prior_cov)
 
 
 def test_revision_shift_is_the_law_of_total_covariance() -> None:
@@ -88,13 +91,13 @@ def test_revision_shift_is_the_law_of_total_covariance() -> None:
     rng = np.random.default_rng(3)
     after = NOW | np.array([False, False, False, False, True, True, False, True])   # refine 0 and 1, read the contrast
     F = np.array([[0.5, 0.5, -0.5, -0.5], [1.0, 0.0, 0.0, 0.0]])
-    rv = revise(_belief(np.zeros(8), NOW, A), after, F)
+    rv = _belief(np.zeros(8), NOW, A).revise(after, F)
     lc = np.linalg.cholesky(_belief(np.zeros(8), NOW, A).prior_cov)
     shifts = []
     for _ in range(20000):
         theta = np.array([1.0, 1.0, -1.0, -1.0]) + lc @ rng.standard_normal(4)
         y = ROWS @ theta + A @ rng.standard_normal(A.shape[1])
-        shifts.append(F @ (posterior(_belief(y, after, A)).mean - posterior(_belief(y, NOW, A)).mean))
+        shifts.append(F @ (_belief(y, after, A).posterior().mean - _belief(y, NOW, A).posterior().mean))
     np.testing.assert_allclose(np.cov(np.array(shifts).T), rv.shift_cov, rtol=0.05, atol=0.01)
     np.testing.assert_allclose(rv.cov_now - rv.cov_after, rv.shift_cov, atol=1e-12)
     assert np.all(np.linalg.eigvalsh(rv.shift_cov) > -1e-12)
@@ -104,17 +107,55 @@ def test_an_exact_reading_pins_its_unit_and_moves_its_correlated_sibling() -> No
     A = _noise_map(4)
     after = NOW.copy()
     after[6] = True
-    rv = revise(_belief(np.zeros(8), NOW, A), after, np.eye(4))
+    rv = _belief(np.zeros(8), NOW, A).revise(after, np.eye(4))
     assert rv.cov_after[2, 2] == pytest.approx(0.0, abs=1e-10)
     assert rv.shift_cov[3, 3] > 0                       # unit 3 shares unit 2's arm error, so it learns too
 
 
-def test_a_measurement_cannot_be_withdrawn() -> None:
+def test_an_action_is_only_what_it_adds() -> None:
+    """Information only accumulates: an action is the measurements to take, so a mask that leaves out the present
+    measurements revises exactly as one that repeats them."""
     A = _noise_map(5)
-    gone = NOW.copy()
-    gone[0] = False
-    with pytest.raises(ValueError, match="withdraws"):
-        revise(_belief(np.zeros(8), NOW, A), gone, np.eye(4))
+    b = _belief(np.zeros(8), NOW, A)
+    contrast = np.zeros(8, dtype=bool)
+    contrast[7] = True
+    np.testing.assert_array_equal(b.revise(contrast, np.eye(4)).cov_after,
+                                  b.revise(NOW | contrast, np.eye(4)).cov_after)
+    assert b.adds(contrast) and not b.adds(NOW)
+
+
+def test_a_measurement_waits_for_its_predecessor() -> None:
+    A = _noise_map(8)
+    b = _belief(np.zeros(8), np.zeros(8, dtype=bool), A)
+    refine = np.zeros(8, dtype=bool)
+    refine[4] = True
+    with pytest.raises(ValueError, match="predecessor 0"):
+        b.revise(refine, np.eye(4))
+    with pytest.raises(ValueError, match="predecessor 0"):
+        b.believe(refine)
+    together = refine.copy()
+    together[0] = True                                  # taken with its predecessor: allowed
+    assert b.revise(together, np.eye(4)).cov_after[0, 0] < b.prior_cov[0, 0]
+
+
+def test_a_predecessor_names_another_measurement() -> None:
+    A = _noise_map(9)
+    for bad in (np.array([-1, -1, -1, -1, 4, 1, -1, -1]), np.array([-1, -1, -1, -1, 8, 1, -1, -1]),
+                np.array([-2, -1, -1, -1, 0, 1, -1, -1]), PREDECESSOR.astype(float)):
+        with pytest.raises(ValueError, match="predecessor"):
+            LinearGaussian(prior_mean=np.zeros(4), prior_cov=np.eye(4), rows=ROWS, values=np.zeros(8),
+                           noise_cov=A @ A.T, present=NOW, predecessor=bad)
+
+
+def test_believing_a_measurement_keeps_the_mean_and_shrinks_the_covariance_as_taking_it_would() -> None:
+    A = _noise_map(10)
+    b = _belief(np.random.default_rng(10).normal(size=8), NOW, A)
+    refine = np.zeros(8, dtype=bool)
+    refine[4] = True
+    believed = b.believe(refine)
+    np.testing.assert_allclose(believed.posterior().mean, b.posterior().mean, atol=1e-10)
+    np.testing.assert_allclose(believed.posterior().cov, b.revise(refine, np.eye(4)).cov_after, atol=1e-10)
+    assert believed.present[4] and not b.present[4]
 
 
 def test_a_present_measurement_needs_a_finite_value() -> None:
@@ -123,14 +164,14 @@ def test_a_present_measurement_needs_a_finite_value() -> None:
     v[0] = np.nan
     with pytest.raises(ValueError, match="finite"):
         LinearGaussian(prior_mean=np.zeros(4), prior_cov=np.eye(4), rows=ROWS, values=v, noise_cov=A @ A.T,
-                       present=NOW)
+                       present=NOW, predecessor=PREDECESSOR)
 
 
 def test_covariances_must_be_positive_semidefinite() -> None:
     A = _noise_map(7)
     with pytest.raises(ValueError, match="positive semidefinite"):
         LinearGaussian(prior_mean=np.zeros(4), prior_cov=-np.eye(4), rows=ROWS, values=np.zeros(8),
-                       noise_cov=A @ A.T, present=NOW)
+                       noise_cov=A @ A.T, present=NOW, predecessor=PREDECESSOR)
     with pytest.raises(ValueError, match="positive semidefinite"):
         LinearGaussian(prior_mean=np.zeros(4), prior_cov=np.eye(4), rows=ROWS, values=np.zeros(8),
-                       noise_cov=-(A @ A.T), present=NOW)
+                       noise_cov=-(A @ A.T), present=NOW, predecessor=PREDECESSOR)

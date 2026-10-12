@@ -15,8 +15,8 @@ refactor.
 |---|---|---|---|---|
 | [`panel`](#panel-many-instruments-one-verdict) | which items are anomalous, how much competent attention was on each, and did the competent instruments disagree? | `residual`, `spectral`, `coherence`, `anchor`, `opinion`, `aggregate`, `verdict`, `redundancy`, `moments` | numpy | `a consumer`, `a consumer` |
 | [`ratings`](#ratings-items-judged-in-pairs) | which item wins, net of each judge's biases, how sure is that, and which comparison should be made next? | `pairwise`, `posterior`, `selection`, `candidate`, `spread_priors` | scipy | `a consumer` |
-| [`design`](#design-what-to-measure-next-and-when-to-stop) | which action is worth its cost, how to fill parallel capacity, when to stop, and what can be claimed afterwards? | `belief`, `decide`, `calibrate`, `adaptive` | numpy | `a consumer` |
-| [`stats`](#stats-shared-underneath) | how far should a sparse estimate shrink, is the model telling the truth, and did the sampler mix? | `priors`, `shares`, `checks`, `nuts`, `diagnostics` | numpy | all of the above, and `a consumer` |
+| [`design`](#design-what-to-measure-next-and-when-to-stop) | which action is worth its cost, how to fill parallel capacity, when to stop, and what can be claimed afterwards? | `decide`, `calibrate`, `adaptive` | numpy | `a consumer` |
+| [`stats`](#stats-shared-underneath) | how far should a sparse estimate shrink, is the model telling the truth, and did the sampler mix? | `priors`, `shares`, `checks`, `nuts`, `diagnostics`, `belief` | numpy | all of the above, and `a consumer` |
 
 ## Install and use
 
@@ -264,10 +264,8 @@ A scheduler deciding which run to continue, which judgment to buy or which audit
 whose final values are uncertain, actions that reduce the uncertainty at a cost, and a decision that reads a few
 functionals of the units (`docs/superpowers/specs/2026-10-11-decision-layer-design.md`).
 
-- **`belief`.** `LinearGaussian` is a belief over $n$ latent units read through $m$ *potential* measurements, all
-  declared up front: each one's row, its value once taken, and one joint noise covariance. An action makes more of
-  them present; it never withdraws one. `revise(b, present_after, functionals)` is the Gaussian revision of any
-  linear functionals: their centre and covariance now and after, and the covariance of the shift between them.
+- **The belief** is any `epistemetry.stats.belief.Belief` (below, in `stats`): `decide` reads a belief only through
+  that protocol, so the same targets, policies and stopping rules serve every belief that meets it.
 - **`decide`.** A target is a risk on joint draws of the functionals a decision reads: `BestArm`,
   `ThreeWay(margin)` (better, worse or within the margin), `LevelSet(threshold)`. An action's `value` is the risk
   now minus the expected risk after it. `kg_star` picks the action with the most value per unit cost over a menu
@@ -307,8 +305,8 @@ functionals of the units (`docs/superpowers/specs/2026-10-11-decision-layer-desi
   fixed design has 0.71, so a campaign uses this layer to decide what to run, and states its arm-level claims from
   fixed confirmatory designs on fresh seeds.
 
-Not built yet: the pairwise model behind the same belief protocol (gated by numerical equivalence with consumer's
-results), for which `Belief` moves into `stats`.
+Not built yet: the pairwise model behind the `Belief` protocol (gated by numerical equivalence with consumer's
+results).
 
 ---
 
@@ -321,10 +319,20 @@ results), for which `Belief` moves into `stats`.
 | `checks` | is the model telling the truth? | `calibration`, `log_score`, `stable_across_starts`, `pit`, `pit_shares`, `held_out_folds` |
 | `nuts` | a no-U-turn sampler in numpy, with Stan's windowed adaptation | `run_chain` |
 | `diagnostics` | did the chains mix? rank-normalized split R-hat, bulk and tail ESS, and a gate | `r_hat`, `effective_sample_size`, `diagnose`, `Gate` |
+| `belief` | the protocol every belief the decision layer reads meets, and its Gaussian core | `Belief`, `LinearGaussian`, `GaussianRevision` |
 
 `checks` is shared by every consumer: consumer runs `calibration` on its audit picks, a consumer on held-out claims, and
 consumer's scheduler checks its forecasts with `pit` over `held_out_folds`, which never split a group's units (their
 errors are correlated, so row-level splits overstate calibration).
+
+`belief` sits here, under every part, so that `ratings` can implement it for the pairwise model without importing
+`design`. A `Belief` gives the functionals' moments now (`moments`), says whether an action measures anything new
+(`adds`), revises functionals for an action (`revise`: their centre and covariance now and after, and the covariance
+of the shift between them), and believes an action taken at its predictive mean (`believe`, the kriging believer
+behind `greedy_batch`). `LinearGaussian` is the reference implementation: a belief over $n$ latent units read through
+$m$ *potential* measurements, all declared up front with each one's row, its value once taken, the measurement that
+must precede it, and one joint noise covariance. Its action is the measurements to take, so information only
+accumulates.
 
 ---
 

@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 from scipy.stats import norm
 
-from epistemetry.design.belief import GaussianRevision, LinearGaussian
+from epistemetry.stats.belief import GaussianRevision, LinearGaussian
 from epistemetry.design.decide import (
     Action,
     AtLevel,
@@ -18,7 +18,6 @@ from epistemetry.design.decide import (
     Evidence,
     LevelSet,
     Observed,
-    Precedence,
     StandardErrors,
     ThreeWay,
     Valuation,
@@ -88,22 +87,23 @@ def test_an_action_that_adds_nothing_is_worth_nothing() -> None:
     assert abs(v) < 4 * se + 1e-9
 
 
-def _belief() -> tuple[LinearGaussian, Precedence]:
+def _belief() -> LinearGaussian:
     """Two units, two forecasts each (now, later; the later one's error nested in the earlier one's), the later
     forecasts not yet taken; the later forecast of each unit requires its earlier one."""
     rows = np.vstack([np.eye(2), np.eye(2)])
     A = np.array([[1.0, 0.0, 0.8, 0.0], [0.0, 1.0, 0.0, 0.8], [0.0, 0.0, 0.8, 0.0], [0.0, 0.0, 0.0, 0.8]]) * 0.5
     present = np.array([True, True, False, False])
     b = LinearGaussian(prior_mean=np.zeros(2), prior_cov=np.eye(2), rows=rows,
-                       values=np.array([0.2, 0.0, np.nan, np.nan]), noise_cov=A @ A.T, present=present)
-    return b, Precedence(predecessor=np.array([-1, -1, 0, 1]))
+                       values=np.array([0.2, 0.0, np.nan, np.nan]), noise_cov=A @ A.T, present=present,
+                       predecessor=np.array([-1, -1, 0, 1]))
+    return b
 
 
 def test_kg_star_picks_the_best_value_per_cost_and_reports_every_action() -> None:
-    b, prec = _belief()
-    cheap = Action(label="unit0", present_after=np.array([True, True, True, False]), cost=1.0)
-    dear = Action(label="unit1", present_after=np.array([True, True, False, True]), cost=50.0)
-    pick, vals = kg_star(b, np.eye(2), BestArm(), [cheap, dear], prec, rng=np.random.default_rng(4), outer=2000,
+    b = _belief()
+    cheap = Action(label="unit0", take=np.array([False, False, True, False]), cost=1.0)
+    dear = Action(label="unit1", take=np.array([False, False, False, True]), cost=50.0)
+    pick, vals = kg_star(b, np.eye(2), BestArm(), [cheap, dear], rng=np.random.default_rng(4), outer=2000,
                          inner=200, blocks=20)
     assert pick.label == "unit0"
     assert {v.label for v in vals} == {"unit0", "unit1"}
@@ -111,13 +111,13 @@ def test_kg_star_picks_the_best_value_per_cost_and_reports_every_action() -> Non
 
 
 def test_precedence_refuses_a_measurement_before_its_predecessor() -> None:
-    b, prec = _belief()
+    b = _belief()
     b0 = LinearGaussian(prior_mean=b.prior_mean, prior_cov=b.prior_cov, rows=b.rows,
                         values=np.array([0.2, np.nan, np.nan, np.nan]), noise_cov=b.noise_cov,
-                        present=np.array([True, False, False, False]))
-    jump = Action(label="unit1 later", present_after=np.array([True, False, False, True]), cost=1.0)
+                        present=np.array([True, False, False, False]), predecessor=b.predecessor)
+    jump = Action(label="unit1 later", take=np.array([False, False, False, True]), cost=1.0)
     with pytest.raises(ValueError, match="predecessor"):
-        kg_star(b0, np.eye(2), BestArm(), [jump], prec, rng=np.random.default_rng(5), outer=100, inner=20, blocks=4)
+        kg_star(b0, np.eye(2), BestArm(), [jump], rng=np.random.default_rng(5), outer=100, inner=20, blocks=4)
 
 
 def test_value_of_information_is_met_only_when_every_value_clears_the_margin() -> None:
@@ -147,7 +147,7 @@ def test_recorded_turns_non_finite_numbers_into_none() -> None:
     assert recorded({"a": 1.0, "b": math.inf, "c": math.nan}) == {"a": 1.0, "b": None, "c": None}
 
 
-def _three_units() -> tuple[LinearGaussian, Precedence, list[Action]]:
+def _three_units() -> tuple[LinearGaussian, list[Action[np.ndarray]]]:
     """Three independent units, each measured once now and with a later (nested) forecast to take; one action per
     unit, the first the cheapest."""
     rows = np.vstack([np.eye(3), np.eye(3)])
@@ -158,28 +158,28 @@ def _three_units() -> tuple[LinearGaussian, Precedence, list[Action]]:
         A[3 + u, 3 + u] = 0.6
     present = np.array([True] * 3 + [False] * 3)
     b = LinearGaussian(prior_mean=np.zeros(3), prior_cov=np.eye(3), rows=rows,
-                       values=np.array([0.3, 0.25, 0.2, np.nan, np.nan, np.nan]), noise_cov=A @ A.T, present=present)
-    acts = [Action(label=f"unit{u}", present_after=present | (np.arange(6) == 3 + u), cost=c)
-            for u, c in ((0, 1.0), (1, 1.5), (2, 2.0))]
-    return b, Precedence(predecessor=np.array([-1, -1, -1, 0, 1, 2])), acts
+                       values=np.array([0.3, 0.25, 0.2, np.nan, np.nan, np.nan]), noise_cov=A @ A.T, present=present,
+                       predecessor=np.array([-1, -1, -1, 0, 1, 2]))
+    acts = [Action(label=f"unit{u}", take=np.arange(6) == 3 + u, cost=c) for u, c in ((0, 1.0), (1, 1.5), (2, 2.0))]
+    return b, acts
 
 
 def test_greedy_batch_of_one_is_kg_star() -> None:
     from epistemetry.design.decide import greedy_batch
-    b, prec, acts = _three_units()
+    b, acts = _three_units()
     never = ValueOfInformation(price=1e-12, margin=StandardErrors(k=0.0))
-    single, _ = kg_star(b, np.eye(3), BestArm(), acts, prec, rng=np.random.default_rng(6), outer=2000, inner=200,
+    single, _ = kg_star(b, np.eye(3), BestArm(), acts, rng=np.random.default_rng(6), outer=2000, inner=200,
                         blocks=20)
-    batch = greedy_batch(b, np.eye(3), BestArm(), acts, prec, never, capacity=1, rng=np.random.default_rng(6),
+    batch = greedy_batch(b, np.eye(3), BestArm(), acts, never, capacity=1, rng=np.random.default_rng(6),
                          outer=2000, inner=200, blocks=20)
     assert [p.action.label for p in batch] == [single.label]
 
 
 def test_greedy_batch_fills_capacity_without_repeating_an_action() -> None:
     from epistemetry.design.decide import greedy_batch
-    b, prec, acts = _three_units()
+    b, acts = _three_units()
     never = ValueOfInformation(price=1e-12, margin=StandardErrors(k=0.0))
-    batch = greedy_batch(b, np.eye(3), BestArm(), acts, prec, never, capacity=3, rng=np.random.default_rng(7),
+    batch = greedy_batch(b, np.eye(3), BestArm(), acts, never, capacity=3, rng=np.random.default_rng(7),
                          outer=2000, inner=200, blocks=20)
     labels = [p.action.label for p in batch]
     assert len(labels) == 3 and len(set(labels)) == 3
@@ -187,17 +187,15 @@ def test_greedy_batch_fills_capacity_without_repeating_an_action() -> None:
 
 def test_greedy_batch_stops_filling_when_the_rule_is_met() -> None:
     from epistemetry.design.decide import greedy_batch
-    b, prec, acts = _three_units()
+    b, acts = _three_units()
     dear = ValueOfInformation(price=10.0, margin=StandardErrors(k=0.0))       # nothing is worth 10 per unit cost
-    assert greedy_batch(b, np.eye(3), BestArm(), acts, prec, dear, capacity=3, rng=np.random.default_rng(8),
+    assert greedy_batch(b, np.eye(3), BestArm(), acts, dear, capacity=3, rng=np.random.default_rng(8),
                         outer=500, inner=100, blocks=10) == []
 
 
 def test_believing_pending_measurements_keeps_the_mean_and_shrinks_the_covariance() -> None:
-    from epistemetry.design.belief import posterior
-    from epistemetry.design.decide import believe_pending
-    b, _, acts = _three_units()
-    nb = believe_pending(b, acts[0].present_after)
-    np.testing.assert_allclose(posterior(nb).mean, posterior(b).mean, atol=1e-12)
-    assert posterior(nb).cov[0, 0] < posterior(b).cov[0, 0]
-    np.testing.assert_allclose(posterior(nb).cov[1:, 1:], posterior(b).cov[1:, 1:], atol=1e-12)
+    b, acts = _three_units()
+    nb = b.believe(acts[0].take)
+    np.testing.assert_allclose(nb.posterior().mean, b.posterior().mean, atol=1e-12)
+    assert nb.posterior().cov[0, 0] < b.posterior().cov[0, 0]
+    np.testing.assert_allclose(nb.posterior().cov[1:, 1:], b.posterior().cov[1:, 1:], atol=1e-12)

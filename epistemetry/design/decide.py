@@ -12,8 +12,9 @@ enters now and after alike and cancels. The standard error is by batch means ove
 `selection.level_reading` does.
 
 `kg_star` values every candidate action from one set of standard draws (common random numbers across actions too),
-refuses an action that takes a measurement before its predecessor, and returns the best value per cost with every
-valuation, which is what a stopping rule reads and a ledger records.
+on any `epistemetry.stats.belief.Belief`, which refuses an action it cannot take (a `LinearGaussian`: a measurement
+before its predecessor), and returns the best value per cost with every valuation, which is what a stopping rule
+reads and a ledger records.
 
 STOPPING turns evidence into a flat READING and decides from the reading alone (a consumer's
 `consumer/stopping.py`, generalised from value per call to value per unit cost), so a live run and a replay of its
@@ -24,12 +25,15 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Any, Generic, Protocol, TypeVar
 
 import numpy as np
 
 from epistemetry._shape import Float
-from epistemetry.design.belief import GaussianRevision, LinearGaussian, revise
+from epistemetry.stats.belief import Belief, GaussianRevision
+
+#: An action's payload, in the belief's own terms.
+T = TypeVar("T")
 
 #: A reading as recorded: a non-finite number is `None`, and a rule reads `None` as "not met".
 Recorded = Mapping[str, float | None]
@@ -142,11 +146,11 @@ def gaussian_draws(rev: GaussianRevision, rng: np.random.Generator, *, outer: in
     return _draws_from(rev, rng.standard_normal((outer, p)), rng.standard_normal((inner, p)))
 
 
-def predictive_draws(b: LinearGaussian, functionals: Float[np.ndarray, "p n"], rng: np.random.Generator, *,
+def predictive_draws(b: Belief[Any], functionals: Float[np.ndarray, "p n"], rng: np.random.Generator, *,
                      draws: int) -> Float[np.ndarray, "d p"]:
     """Joint draws of the functionals under the posterior now: what a decision made now reads."""
-    rev = revise(b, b.present, functionals)
-    return np.asarray(rev.centre + rng.standard_normal((draws, len(rev.centre))) @ _psd_root(rev.cov_now).T)
+    centre, cov = b.moments(functionals)
+    return np.asarray(centre + rng.standard_normal((draws, len(centre))) @ _psd_root(cov).T)
 
 
 @dataclass(frozen=True)
@@ -180,25 +184,12 @@ def value(target: DrawTarget, centres: Float[np.ndarray, "o p"], scales: Float[n
 # ---- actions and the policy --------------------------------------------------------------------------------------
 
 @dataclass(frozen=True)
-class Precedence:
-    """`predecessor[i]` is the measurement that must be present before measurement i is taken (-1: none): a run's
-    later forecast needs its earlier one."""
-
-    predecessor: np.ndarray
-
-    def check(self, present_now: np.ndarray, present_after: np.ndarray) -> None:
-        for i in np.flatnonzero(present_after & ~present_now):
-            j = int(self.predecessor[i])
-            if j >= 0 and not present_after[j]:
-                raise ValueError(f"measurement {int(i)} is taken before its predecessor {j}")
-
-
-@dataclass(frozen=True)
-class Action:
-    """Take the measurements in `present_after` (a superset of those present), at `cost` in the caller's units."""
+class Action(Generic[T]):
+    """`take`, in the belief's own terms (a `LinearGaussian`: a boolean mask of the measurements to take), at `cost` in
+    the caller's units."""
 
     label: str
-    present_after: np.ndarray
+    take: T
     cost: float
 
     def __post_init__(self) -> None:
@@ -215,9 +206,8 @@ class Valuation:
     cost: float
 
 
-def kg_star(b: LinearGaussian, functionals: Float[np.ndarray, "p n"], target: DrawTarget,
-            actions: Sequence[Action], precedence: Precedence, *, rng: np.random.Generator, outer: int,
-            inner: int, blocks: int) -> tuple[Action, list[Valuation]]:
+def kg_star(b: Belief[T], functionals: Float[np.ndarray, "p n"], target: DrawTarget, actions: Sequence[Action[T]], *,
+            rng: np.random.Generator, outer: int, inner: int, blocks: int) -> tuple[Action[T], list[Valuation]]:
     """Every action valued from one set of standard draws; the best value per cost first. An action menu holding
     several horizons of one unit set (continue 10 steps, 40, to the end) is KG*: value of information is not concave
     in the measurements (Frazier & Powell 2010)."""
@@ -227,67 +217,39 @@ def kg_star(b: LinearGaussian, functionals: Float[np.ndarray, "p n"], target: Dr
     z_outer, z_inner = rng.standard_normal((outer, p)), rng.standard_normal((inner, p))
     vals = []
     for a in actions:
-        precedence.check(b.present, a.present_after)
-        centres, scales, inn = _draws_from(revise(b, a.present_after, functionals), z_outer, z_inner)
+        centres, scales, inn = _draws_from(b.revise(a.take, functionals), z_outer, z_inner)
         v = value(target, centres, scales, inn, blocks=blocks)
         vals.append(Valuation(label=a.label, value=v.value, se=v.se, cost=a.cost))
     best = max(range(len(actions)), key=lambda i: (vals[i].value / vals[i].cost, -i))
     return actions[best], vals
 
 
-def believe_pending(b: LinearGaussian, present_pending: np.ndarray) -> LinearGaussian:
-    """`b` with the pending measurements marked present at their predictive means given what is already present
-    (the kriging believer, Ginsbourger, Le Riche, Carraro 2010): the posterior mean is unchanged and the covariance
-    shrinks as if they had been taken. The predictive mean includes the noise correlation with present
-    measurements -- a run's later forecast shares its earlier forecast's error -- so it is not rows @ posterior
-    mean."""
-    if present_pending.shape != b.present.shape or present_pending.dtype != np.bool_:
-        raise ValueError("present_pending must be a boolean mask over the same potential measurements")
-    if np.any(b.present & ~present_pending):
-        raise ValueError("pending measurements cannot withdraw one already taken")
-    new = present_pending & ~b.present
-    if not new.any():
-        return b
-    values = b.values.copy()
-    p = b.present
-    values[new] = b.rows[new] @ b.prior_mean
-    if p.any():
-        H = b.rows[p]
-        S = H @ b.prior_cov @ H.T + b.noise_cov[np.ix_(p, p)]
-        C = b.rows[new] @ b.prior_cov @ H.T + b.noise_cov[np.ix_(new, p)]
-        values[new] += C @ np.linalg.solve(S, b.values[p] - H @ b.prior_mean)
-    return LinearGaussian(prior_mean=b.prior_mean, prior_cov=b.prior_cov, rows=b.rows, values=values,
-                          noise_cov=b.noise_cov, present=present_pending.copy())
-
-
 @dataclass(frozen=True)
 class Pick:
     """One action of a batch, with its valuation when it was picked."""
 
-    action: Action
+    action: Action[Any]
     valuation: Valuation
 
 
-def greedy_batch(b: LinearGaussian, functionals: Float[np.ndarray, "p n"], target: DrawTarget,
-                 actions: Sequence[Action], precedence: Precedence, stop: StopRule, *, capacity: int,
-                 rng: np.random.Generator, outer: int, inner: int, blocks: int) -> list[Pick]:
+def greedy_batch(b: Belief[T], functionals: Float[np.ndarray, "p n"], target: DrawTarget, actions: Sequence[Action[T]],
+                 stop: StopRule, *, capacity: int, rng: np.random.Generator, outer: int, inner: int,
+                 blocks: int) -> list[Pick]:
     """Fill up to `capacity` slots (free GPUs, say) greedily: each pick the best value per cost given the picks
-    before it as pending (`believe_pending`), until the capacity is full, nothing adds a measurement, or `stop` is
+    before it as pending (`Belief.believe`), until the capacity is full, nothing measures anything new, or `stop` is
     met on what remains. A Gaussian belief's covariance after a batch does not depend on its outcomes, so the
     approximation is only in valuing each pick by its own information rather than the batch's joint value."""
     if capacity < 1:
         raise ValueError(f"capacity must be at least 1, got {capacity}")
     picks: list[Pick] = []
-    pending = b.present.copy()
+    believed = b
     remaining = list(actions)
     for _ in range(capacity):
-        offered = [(i, Action(label=a.label, present_after=a.present_after | pending, cost=a.cost))
-                   for i, a in enumerate(remaining) if np.any(a.present_after & ~pending)]
+        offered = [(i, a) for i, a in enumerate(remaining) if believed.adds(a.take)]
         if not offered:
             break
-        believed = believe_pending(b, pending)
-        best, vals = kg_star(believed, functionals, target, [a for _, a in offered], precedence,
-                             rng=rng, outer=outer, inner=inner, blocks=blocks)
+        best, vals = kg_star(believed, functionals, target, [a for _, a in offered], rng=rng, outer=outer,
+                             inner=inner, blocks=blocks)
         evidence = Evidence(valuations=tuple(vals), level=math.nan, level_se=math.nan,
                             draws=predictive_draws(believed, functionals, rng, draws=inner))
         if stop.met_reading(recorded(stop.reading(evidence))):
@@ -295,7 +257,7 @@ def greedy_batch(b: LinearGaussian, functionals: Float[np.ndarray, "p n"], targe
         j = next(k for k, (_, a) in enumerate(offered) if a is best)
         chosen = remaining.pop(offered[j][0])
         picks.append(Pick(action=chosen, valuation=vals[j]))
-        pending = pending | chosen.present_after
+        believed = believed.believe(chosen.take)
     return picks
 
 

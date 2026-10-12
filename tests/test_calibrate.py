@@ -10,7 +10,7 @@ import math
 import numpy as np
 import pytest
 
-from epistemetry.design.belief import GaussianRevision
+from epistemetry.stats.belief import GaussianRevision
 from epistemetry.design.calibrate import ErrorPool, RevisionPool, recalibrated_draws
 from epistemetry.design.decide import ThreeWay, gaussian_draws, value
 from epistemetry.stats.checks import held_out_folds, pit, pit_shares
