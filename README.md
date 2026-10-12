@@ -280,8 +280,11 @@ functionals of the units (`docs/superpowers/specs/2026-10-11-decision-layer-desi
   `GittinsIndex` screens units by Weitzman's Pandora's-box index of each one's predictive draws.
 - **`calibrate`.** The structural core gives each functional a centre and a scale; its error *shape* comes from
   data. `ErrorPool` and `RevisionPool` hold standardized errors and revisions from held-out groups, keyed by an
-  opaque state with declared fallbacks, and `recalibrated_draws` feeds them to `value`. A pool too small for its key
-  follows the declared fallback; a gap no fallback covers raises, naming the key.
+  opaque state with declared fallbacks, and `recalibrated_draws` feeds them to `value`. Its errors come from an
+  `ErrorSource`: an `ErrorPool` draws each functional independently, and a `JointErrorPool` draws them coupled from
+  joint error records (one held-out group's errors at one state), which keeps a shared component such as arms
+  measured against one base. A pool too small for its key follows the declared fallback; a gap no fallback covers
+  raises, naming the key.
 - **`adaptive`.** Inference beside the decisions. `Decision` is the ledger record a campaign writes per decision.
   `active_inference_mean` is the augmented inverse-propensity estimate of a mean when only an audited share of units
   ran to the end (Zrnic and Candès, 2024), with two standard errors: the campaign's own mean and the population's.
@@ -304,9 +307,8 @@ functionals of the units (`docs/superpowers/specs/2026-10-11-decision-layer-desi
   fixed design has 0.71, so a campaign uses this layer to decide what to run, and states its arm-level claims from
   fixed confirmatory designs on fresh seeds.
 
-Not built yet: coupling between functionals in `recalibrated_draws`, which needs joint error records, and the
-pairwise model behind the same belief protocol (gated by consumer's bit-identity), for which `Belief` moves into
-`stats`.
+Not built yet: the pairwise model behind the same belief protocol (gated by numerical equivalence with consumer's
+results), for which `Belief` moves into `stats`.
 
 ---
 
