@@ -13,6 +13,10 @@ w (r Sigma x)^2 / (1 + w x Sigma x): a closed form, needing no refit, and indepe
 comparison's outcome. A whole batch is therefore chosen before any verdict arrives, greedily,
 with each pick's rank-one update applied before the next is scored.
 
+`PairwiseBelief` holds that model as an `epistemetry.stats.belief.Belief`, so the decision
+layer (`epistemetry.design.decide`: `kg_star`, `greedy_batch`, the stopping rules) reads it as
+it reads any belief; `level`, `score_after` and `choose` are its variance-reduction policy.
+
 Everything is read at the fit's most plausible quality spread (`theta`, `curvature`), not
 mixed over the grid.
 
@@ -34,16 +38,20 @@ from __future__ import annotations
 import itertools
 import math
 from collections.abc import Hashable, Mapping, Sequence
+import dataclasses
 from dataclasses import dataclass
 from typing import Generic, NamedTuple, Protocol, TypeVar, runtime_checkable
 
 import numpy as np
 import scipy.sparse as sp
+from scipy.linalg import solve_triangular
 from scipy.special import expit, ndtr
 
+from epistemetry._shape import Float
 from epistemetry.ratings.candidate import Candidate as Candidate
 from epistemetry.ratings.pairwise import BIAS_SD, SPREAD_START, Z95, PairwiseFit, one_blas_thread
 from epistemetry.ratings.posterior import Posterior
+from epistemetry.stats.belief import GaussianRevision
 from epistemetry.stats.diagnostics import Diagnostics, diagnose
 
 Item = TypeVar("Item", bound=Hashable)
@@ -737,35 +745,127 @@ class _Posterior:
                 + np.asarray(new.multiply(new) @ self.prior).ravel())
 
 
-class _State(NamedTuple):
-    means: np.ndarray            #: the target's functionals at the fit
-    variances: np.ndarray        #: and their posterior variances
-    rx: np.ndarray               #: R Sigma X^T, (functionals, candidates)
-    leverage: np.ndarray         #: x Sigma x^T per candidate
-    weight: np.ndarray           #: p (1 - p) per candidate
-    x: sp.csr_matrix
-    posterior: _Posterior
+@dataclass(frozen=True, eq=False)
+class PairwiseBelief(Generic[Item, Instrument]):
+    """The pairwise model as an `epistemetry.stats.belief.Belief`: the Laplace belief at a fit (its
+    mode and curvature, each new parameter at its prior; the module docstring) over a `Space` that
+    already holds a target's functionals and a pool of candidate comparisons, so its parameters are
+    fixed. An action is a boolean mask over the pool; a candidate is a measurement of its row x at
+    its Fisher weight w = p(1 - p) at the fit, read as sqrt(w) x with unit noise, so a candidate the
+    fit is certain of is a zero row rather than an infinite variance.
 
+    Its covariance is the fit's less a low-rank downdate U U^T for the candidates it has believed
+    taken, and it never forms a candidates-by-candidates matrix: the pool can hold every ordered pair
+    of a hundred items. For its own target it keeps the target-by-candidate products, so a pick costs
+    one solve, as `choose` always did. Not comparable with `==`: it holds arrays."""
 
-def _state(f: PairwiseFit[Item, Instrument], target: Target[Item, Instrument],
-           candidates: Sequence[Candidate[Item, Instrument]]) -> _State:
-    space = Space(f)
-    fun = target.functionals(f, space)
-    rows = [_row(space, c) for c in candidates]
-    r, x = _matrix(fun.rows, space.n), _matrix(rows, space.n)
-    post = _Posterior(space)
-    a = post.times(r)
-    theta = np.concatenate([f.theta, np.zeros(space.n - space.n_fit)])
-    p = expit(x @ theta)
-    return _State(fun.means, np.asarray(r.multiply(a.T).sum(axis=1)).ravel(),
-                  np.asarray(x @ a).T, post.leverages(x), p * (1 - p), x, post)
+    space: Space[Item, Instrument]
+    #: The target's functionals: rows over the space's columns, and their values at the fit.
+    target: Functionals
+    candidates: tuple[Candidate[Item, Instrument], ...]
+    #: The fit's mode over the space's columns, each new parameter at its prior mean, zero.
+    theta: np.ndarray
+    #: Which candidates are believed taken, (m,) bool.
+    present: np.ndarray
+    _base: _Posterior
+    _r: sp.csr_matrix                 #: the target's rows, (p, n)
+    _x: sp.csr_matrix                 #: the candidates' rows scaled by sqrt(w), (m, n)
+    _r_base: np.ndarray               #: diag(R Sigma0 R^T), (p,)
+    _xr_base: np.ndarray              #: X Sigma0 R^T, (m, p)
+    _lev_base: np.ndarray             #: diag(X Sigma0 X^T), (m,)
+    _u: np.ndarray                    #: the downdate U, (n, r)
+    _xu: np.ndarray                   #: X U, (m, r)
+    _ru: np.ndarray                   #: R U, (p, r)
+
+    @staticmethod
+    def of(f: PairwiseFit[Item, Instrument], target: Target[Item, Instrument],
+           candidates: Sequence[Candidate[Item, Instrument]]) -> PairwiseBelief[Item, Instrument]:
+        """The belief at `f`, with `target`'s functionals and `candidates`' parameters in its space."""
+        space = Space(f)
+        fun = target.functionals(f, space)
+        rows = [_row(space, c) for c in candidates]
+        r, x = _matrix(fun.rows, space.n), _matrix(rows, space.n)
+        base = _Posterior(space)
+        theta = np.concatenate([f.theta, np.zeros(space.n - space.n_fit)])
+        p = expit(x @ theta)
+        xs = sp.csr_matrix(x.multiply(np.sqrt(p * (1 - p))[:, None]))
+        a = base.times(r)
+        m, k, n = len(rows), r.shape[0], space.n
+        return PairwiseBelief(space, fun, tuple(candidates), theta, np.zeros(m, dtype=bool), base, r, xs,
+                              np.asarray(r.multiply(a.T).sum(axis=1)).ravel(), np.asarray(xs @ a),
+                              base.leverages(xs), np.zeros((n, 0)), np.zeros((m, 0)), np.zeros((k, 0)))
+
+    def _times(self, rows: sp.csr_matrix) -> np.ndarray:
+        """Sigma @ rows^T, (n, k): the fit's covariance less the downdate."""
+        out = self._base.times(rows)
+        if self._u.shape[1]:
+            out = out - self._u @ np.asarray(rows @ self._u).T
+        return out
+
+    def _check(self, action: np.ndarray) -> None:
+        if action.shape != self.present.shape or action.dtype != np.bool_:
+            raise ValueError("an action must be a boolean mask over the belief's candidates")
+
+    def moments(self, functionals: Float[np.ndarray, "p n"]) -> tuple[Float[np.ndarray, "p"],
+                                                                    Float[np.ndarray, "p p"]]:
+        F = sp.csr_matrix(functionals)
+        cov = np.asarray(F @ self._times(F))
+        return np.asarray(F @ self.theta), (cov + cov.T) / 2
+
+    def adds(self, action: np.ndarray) -> bool:
+        self._check(action)
+        return bool(np.any(action & ~self.present))
+
+    def revise(self, action: np.ndarray, functionals: Float[np.ndarray, "p n"]) -> GaussianRevision:
+        self._check(action)
+        F = sp.csr_matrix(functionals)
+        cov_now = np.asarray(F @ self._times(F))
+        cov_after = cov_now
+        new = np.flatnonzero(action & ~self.present)
+        if len(new):
+            xn = self._x[new]
+            a = self._times(xn)
+            c = np.asarray(F @ a)
+            cov_after = cov_now - c @ np.linalg.solve(np.asarray(xn @ a) + np.eye(len(new)), c.T)
+        cov_now, cov_after = (cov_now + cov_now.T) / 2, (cov_after + cov_after.T) / 2
+        return GaussianRevision(centre=np.asarray(F @ self.theta), cov_now=cov_now, cov_after=cov_after,
+                                shift_cov=cov_now - cov_after)
+
+    def believe(self, action: np.ndarray) -> PairwiseBelief[Item, Instrument]:
+        self._check(action)
+        new = np.flatnonzero(action & ~self.present)
+        if not len(new):
+            return self
+        xn = self._x[new]
+        a = self._times(xn)                                   # (n, k)
+        lower = np.linalg.cholesky(np.asarray(xn @ a) + np.eye(len(new)))
+        u = solve_triangular(lower, a.T, lower=True).T        # A L^-T: Sigma less u u^T is Sigma after
+        return dataclasses.replace(self, present=action | self.present, _u=np.hstack([self._u, u]),
+                                   _xu=np.hstack([self._xu, np.asarray(self._x @ u)]),
+                                   _ru=np.hstack([self._ru, np.asarray(self._r @ u)]))
+
+    def target_rows(self) -> np.ndarray:
+        """The target's functionals' rows, dense (p, n): what `moments` and `revise` take for them."""
+        return np.asarray(self._r.toarray())
+
+    def variances(self) -> np.ndarray:
+        """The target's functionals' variances now, (p,)."""
+        return np.asarray(self._r_base - np.sum(self._ru ** 2, axis=1))
+
+    def variance_drops(self) -> np.ndarray:
+        """How much each candidate alone would lower each of the target's functionals' variances,
+        (p, m): (r Sigma x)^2 / (1 + x Sigma x) on the scaled rows, which is
+        w (r Sigma x)^2 / (1 + w x Sigma x) on the fit's (Sherman-Morrison)."""
+        rx = (self._xr_base - self._xu @ self._ru.T).T
+        lev = self._lev_base - np.sum(self._xu ** 2, axis=1)
+        return np.asarray(rx ** 2 / (1.0 + lev))
 
 
 @one_blas_thread
 def level(f: PairwiseFit[Item, Instrument], target: Target[Item, Instrument]) -> float:
     """The target now, in its own units: what a stopping rule compares with its level."""
-    s = _state(f, target, ())
-    return target.level(s.means, s.variances)
+    b = PairwiseBelief.of(f, target, ())
+    return target.level(b.target.means, b.variances())
 
 
 @one_blas_thread
@@ -774,9 +874,8 @@ def score_after(f: PairwiseFit[Item, Instrument], target: Target[Item, Instrumen
     """The target's score after each candidate alone."""
     if not candidates:
         return np.empty(0)
-    s = _state(f, target, candidates)
-    drop = s.weight * s.rx ** 2 / (1.0 + s.weight * s.leverage)
-    return target.score(s.means, s.variances[:, None] - drop)
+    b = PairwiseBelief.of(f, target, candidates)
+    return target.score(b.target.means, b.variances()[:, None] - b.variance_drops())
 
 
 @one_blas_thread
@@ -784,30 +883,20 @@ def choose(f: PairwiseFit[Item, Instrument], target: Target[Item, Instrument],
            candidates: Sequence[Candidate[Item, Instrument]],
            k: int) -> tuple[Candidate[Item, Instrument], ...]:
     """Up to `k` candidates, greedily: each the one that lowers the target's score most given
-    the picks before it. Ties go to the earlier candidate, so the result is a function of the
-    candidates' order."""
+    the picks before it, each pick believed taken before the next is scored. Ties go to the
+    earlier candidate, so the result is a function of the candidates' order."""
     if k < 1:
         raise ValueError(f"choose needs k >= 1, got {k}")
     if not candidates:
         return ()
-    s = _state(f, target, candidates)
-    rx, lev, var = s.rx.copy(), s.leverage.copy(), s.variances.copy()
-    ux = np.zeros((len(candidates), 0))          # X u for each downdate u so far
+    b = PairwiseBelief.of(f, target, candidates)
     chosen: list[int] = []
     for _ in range(min(k, len(candidates))):
-        drop = s.weight * rx ** 2 / (1.0 + s.weight * lev)
-        after = target.score(s.means, var[:, None] - drop)
+        after = target.score(b.target.means, b.variances()[:, None] - b.variance_drops())
         after[chosen] = np.inf
         j = int(np.argmin(after))
         chosen.append(j)
-        # the pick's rank-one update: Sigma <- Sigma - u u^T, u = c Sigma x_j
-        c = float(np.sqrt(s.weight[j] / (1.0 + s.weight[j] * lev[j])))
-        xs = np.asarray(s.x @ s.posterior.times(s.x[j])).ravel() - ux @ ux[j]
-        ru, xu = c * rx[:, j], c * xs
-        var = var - ru ** 2
-        rx = rx - np.outer(ru, xu)
-        lev = lev - xu ** 2
-        ux = np.column_stack([ux, xu])
+        b = b.believe(np.arange(len(candidates)) == j)
     return tuple(candidates[j] for j in chosen)
 
 

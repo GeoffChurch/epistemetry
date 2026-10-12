@@ -252,7 +252,11 @@ name items, pairs or judges the fit has not seen: their parameters enter at thei
   factor with many levels counts as much as one with two.
 
 `level(fit, target)` is what a stopping rule compares, and `predict(fit, candidates)` gives each candidate's win
-probability. From a posterior, `value_of_calls` says what judging more of the candidates is expected to be worth per
+probability. `PairwiseBelief.of(fit, target, candidates)` is the same Laplace model as an
+`epistemetry.stats.belief.Belief`, an action a mask over the candidates, so `design.decide`'s `kg_star`,
+`greedy_batch` and stopping rules read it as they read any belief; `level`, `score_after` and `choose` are its
+variance-reduction policy. Its covariance is the fit's less a low-rank downdate, never a candidates-by-candidates
+matrix, so a pool of every ordered pair of 136 items (18,360 candidates) scores in about four seconds. From a posterior, `value_of_calls` says what judging more of the candidates is expected to be worth per
 call at each look-ahead horizon (`Lookahead`, `Horizon`), and `target_diagnostics` checks R-hat, effective sample
 size and divergences over exactly the draws the target reads.
 
@@ -305,8 +309,8 @@ functionals of the units (`docs/superpowers/specs/2026-10-11-decision-layer-desi
   fixed design has 0.71, so a campaign uses this layer to decide what to run, and states its arm-level claims from
   fixed confirmatory designs on fresh seeds.
 
-Not built yet: the pairwise model behind the `Belief` protocol (gated by numerical equivalence with consumer's
-results).
+Not built yet: `value_of_calls`' draw reweighting as a revision strategy (deferred: it would need weighted draws
+through `value` and every target).
 
 ---
 

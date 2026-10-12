@@ -17,6 +17,7 @@ from epistemetry.ratings.selection import (
     Candidate,
     Contrast,
     ContrastVariance,
+    PairwiseBelief,
     PercentileVariance,
     Reading,
     Space,
@@ -51,11 +52,9 @@ def _candidates(f: PairwiseFit[str, str]) -> list[Candidate[str, str]]:
 
 
 def _now(f: PairwiseFit[str, str], target: PercentileVariance[str, str]) -> tuple[np.ndarray, np.ndarray]:
-    """The target's means and variances now, from the module's own state (a private helper the
-    test reads to compare "after" with "before")."""
-    from epistemetry.ratings.selection import _state
-    s = _state(f, target, ())
-    return s.means, s.variances
+    """The target's means and variances now, from its belief (to compare "after" with "before")."""
+    b = PairwiseBelief.of(f, target, ())
+    return b.target.means, b.variances()
 
 
 def _dense(f: PairwiseFit[str, str]) -> np.ndarray:
