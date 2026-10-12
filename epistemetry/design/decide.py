@@ -383,3 +383,53 @@ class Observed:
 
     def record(self) -> dict[str, object]:
         return {"stop": "observed", "rules": [rule.record() for rule in self.rules]}
+
+
+# --- screening by Pandora's-box indices (the spec's GittinsIndex) ------------------------------------------------------
+
+def pandora_index(draws: Float[np.ndarray, "n d"], costs: Float[np.ndarray, "n"]) -> np.ndarray:
+    """Each unit's reservation value (Weitzman, Econometrica 1979): the sigma solving E[(X - sigma)^+] = cost, X the
+    unit's value under its predictive `draws` (one row per unit, equally weighted) and `cost` what learning X costs,
+    in the value's units. E[(X - sigma)^+] is piecewise linear between the sorted draws, so sigma is exact: with a
+    row's draws sorted descending, x_(1) >= ... >= x_(d), and S_k the sum of the first k, it is (S_k - d cost) / k
+    for the k whose interval [x_(k+1), x_(k)] holds it (x_(d+1) = -inf). A free unit's index is its best draw."""
+    x = np.asarray(draws, dtype=float)
+    c = np.asarray(costs, dtype=float)
+    if x.ndim != 2 or x.shape[1] == 0 or not np.all(np.isfinite(x)):
+        raise ValueError("draws must be a finite (units, draws) array with at least one draw")
+    if c.shape != (x.shape[0],):
+        raise ValueError(f"one cost per unit: {c.shape} costs for {x.shape[0]} units")
+    if not np.all(np.isfinite(c)) or np.any(c < 0):
+        raise ValueError("a cost must be finite and non-negative")
+    n, d = x.shape
+    s = -np.sort(-x, axis=1)
+    sigma = (np.cumsum(s, axis=1) - d * c[:, None]) / np.arange(1, d + 1)
+    lower = np.concatenate([s[:, 1:], np.full((n, 1), -np.inf)], axis=1)
+    tol = 1e-12 * (1.0 + np.abs(s).max(axis=1, keepdims=True))
+    holds = (sigma <= s + tol) & (sigma >= lower - tol)
+    return np.asarray(sigma[np.arange(n), np.argmax(holds, axis=1)])
+
+
+@dataclass(frozen=True)
+class GittinsIndex:
+    """Screening by Pandora's-box indices (the spec's §2): open the unit whose reservation value is highest while it
+    beats the best value found, and stop once the best found beats every unopened unit's index. For units whose
+    values are independent this order is optimal among adaptive searches (Weitzman 1979). `price` converts the
+    consumer's cost unit (consumer: a GPU-second) into the value's. Compared with `kg_star` in the consumer's replay
+    before either becomes its default."""
+
+    price: float
+
+    def __post_init__(self) -> None:
+        if not (math.isfinite(self.price) and self.price >= 0):
+            raise ValueError(f"price must be finite and non-negative, got {self.price}")
+
+    def indices(self, draws: Float[np.ndarray, "n d"], costs: Float[np.ndarray, "n"]) -> np.ndarray:
+        return pandora_index(draws, self.price * np.asarray(costs, dtype=float))
+
+    def choose(self, draws: Float[np.ndarray, "n d"], costs: Float[np.ndarray, "n"], *,
+               best_found: float) -> int | None:
+        """The row of `draws` (the unopened units) to open next, or None to stop."""
+        idx = self.indices(draws, costs)
+        i = int(np.argmax(idx))
+        return i if idx[i] > best_found else None
