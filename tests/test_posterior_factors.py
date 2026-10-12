@@ -3,14 +3,17 @@ from __future__ import annotations
 
 import itertools
 import json
+from collections.abc import Mapping
 from pathlib import Path
 
 import numpy as np
 import pytest
 from scipy.special import expit
 
-from epistemetry.ratings.posterior import Sampling, input_digest, sample
+import epistemetry.ratings.posterior as posterior
+from epistemetry.ratings.posterior import Posterior, Sampling, input_digest, sample, sample_gated
 from epistemetry.ratings.spread_priors import PENALIZED_COMPLEXITY
+from epistemetry.stats.diagnostics import Diagnostics, Gate, diagnose
 from tests.pairwise_sim import factor_store, reference_problem_factors
 
 SMALL = Sampling(chains=2, warmup=400, draws=400)
@@ -70,8 +73,12 @@ def test_the_shares_are_the_spreads_squared_over_the_total(factors_post) -> None
 
 
 def test_a_null_factor_takes_little_of_the_variance() -> None:
+    """Read off a fit whose chains mixed. One sampler seed in twenty left a chain stuck, diverging on 368 of its 400
+    transitions with the shares inverted (R-hat 2.23); the gate refuses that fit and the retry mixes. Over 40 seeds
+    the null factor's median share stayed below `a`'s by 0.18 at the least, and the retry mixed every first fit
+    the gate refused."""
     data, _ = factor_store(noise=True)
-    post = sample(data, SMALL)
+    post = sample_gated(data, sampling=SMALL, prior=PENALIZED_COMPLEXITY, gate=Gate(), check=Posterior.diagnostics)
     s = post.share_draws()
     names = data.factors.names
     assert np.median(s[:, 1 + names.index("noise")]) < np.median(s[:, 1 + names.index("a")])
@@ -143,7 +150,19 @@ def test_an_unknown_factor_is_named() -> None:
         post.effect_draws("nope")
 
 
-def test_the_diagnostics_read_the_shares_and_the_effects(factors_post) -> None:  # type: ignore[no-untyped-def]
-    _, _, post = factors_post
-    d = post.diagnostics()
-    assert d.divergences == 0 and d.r_hat_max < 1.1
+def test_the_diagnostics_read_the_shares_and_the_effects(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A factor model's gate reads its shares and its level effects beside what the model without factors has, so
+    a fit whose factor part did not mix is not stored. Checked on what `diagnostics` hands `diagnose`. It used to be
+    checked as one short run having mixed (no divergence, R-hat under 1.1), which tested chance rather than coverage:
+    it read one divergence on one sampler seed in twelve, and passed with the shares left out."""
+    data, _ = factor_store()
+    post = sample(data, Sampling(chains=1, warmup=20, draws=8))
+    read: list[set[str]] = []
+
+    def spy(quantities: Mapping[str, np.ndarray], divergences: int) -> Diagnostics:
+        read.append(set(quantities))
+        return diagnose(quantities, divergences)
+
+    monkeypatch.setattr(posterior, "diagnose", spy)
+    post.diagnostics()
+    assert {"total_spread", "sigma", "alpha", "shares", "beta"} <= read[0]

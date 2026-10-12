@@ -213,11 +213,12 @@ draws), **divergences** (the sampler did not fall off a cliff in the geometry), 
 near 0.95 means the data did not move it). `Gate` holds the first three to thresholds.
 
 ```python
-from epistemetry.ratings.posterior import Sampling, sample
+from epistemetry.ratings.posterior import Posterior, Sampling, sample_gated
+from epistemetry.ratings.spread_priors import PENALIZED_COMPLEXITY
 from epistemetry.stats.diagnostics import Gate
 
-post = sample(data, Sampling(chains=4, warmup=1000, draws=1000))
-assert not Gate().violations(post.diagnostics())      # else: longer chains, not a wider interval
+post = sample_gated(data, sampling=Sampling(chains=4, warmup=1000, draws=1000), prior=PENALIZED_COMPLEXITY,
+                    gate=Gate(), check=Posterior.diagnostics)   # retried once at twice the length, else NotMixed
 est = post.percentiles(0)                              # {item: Estimate(mean, 2.5%, 97.5%)}
 terms = post.terms(0)                                  # order advantage, bonus, four spreads
 post.spread_prior_mass(0)                              # near 0.95: the data did not move it

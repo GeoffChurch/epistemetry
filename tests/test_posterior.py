@@ -9,9 +9,10 @@ from scipy.special import expit
 
 from epistemetry.ratings.candidate import Candidate
 from epistemetry.ratings.pairwise import Comparison, ComparisonData, Estimate, fit
-from epistemetry.ratings.posterior import Posterior, Sampling, sample
+from epistemetry.ratings.posterior import NotMixed, Posterior, Sampling, sample, sample_gated
+from epistemetry.ratings.spread_priors import PENALIZED_COMPLEXITY
 from epistemetry.ratings.selection import PercentileVariance, Space
-from epistemetry.stats.diagnostics import Gate
+from epistemetry.stats.diagnostics import Diagnostics, Gate
 from tests.pairwise_sim import data_of, simulate, true_percentiles
 
 SMALL = Sampling(chains=2, warmup=300, draws=300)
@@ -71,16 +72,27 @@ def test_the_order_advantage_is_recovered_within_its_interval() -> None:
         assert sp.lo <= sp.value <= sp.hi
 
 
+def _mixed(data: ComparisonData[str, str]) -> Posterior[str, str]:
+    """`data`'s posterior as a consumer gets one: used only if its chains mixed (`sample_gated`)."""
+    return sample_gated(data, sampling=SMALL, prior=PENALIZED_COMPLEXITY, gate=Gate(), check=Posterior.diagnostics)
+
+
 def test_the_prior_mass_marks_a_spread_the_data_did_not_move() -> None:
-    """Every pair judged about once: nothing can be learned about a pair's own deviation. Large
-    true offsets seen by both instruments many times: the offsets' spread is pinned far from
-    where the prior puts its mass."""
+    """One spread, intransitivity (a pair's own deviation), unmoved and then moved. Every pair judged about once:
+    nothing can be learned about a pair's own deviation, and the spread's interval keeps the prior's mass (0.906 at
+    the least over 200 sampler seeds). Large deviations, each pair judged about a dozen times by each instrument: the
+    spread is pinned far from where the prior puts it (0.043 at 4 chains of 1000 draws; 0.042 median, 0.048 at most
+    over 100 seeds at SMALL).
+
+    The moved store used to be large quality offsets seen by two instruments, read at index 0, and that spread is
+    not pinned: the shared quality absorbs the instruments' mean offset and the data fix only the sum of their offset
+    variances (correlation -0.47 between the two), so instrument 0's interval reaches down to 0.12 and its prior
+    mass reads 0.69 at 8 chains of 1000 draws. It passed only where 2 chains of 300 draws never reached that tail,
+    which depends on the CPU's floating-point path: every CI run on one runner type read 0.7755."""
     cs, _ = simulate(np.random.default_rng(6), 12, ((0.0, 0.0, 9), (0.0, 0.0, 9)), 130)
-    sparse = sample(data_of(cs, 12, 2), SMALL)
-    assert sparse.spread_prior_mass(0)[2] > 0.8
-    cs, _ = simulate(np.random.default_rng(7), 8, ((0.0, 0.0, 9), (0.0, 0.0, 9)), 700, su=2.0)
-    rich_offsets = sample(data_of(cs, 8, 2), SMALL)
-    assert rich_offsets.spread_prior_mass(0)[0] < 0.5
+    assert _mixed(data_of(cs, 12, 2)).spread_prior_mass(0)[2] > 0.8
+    cs, _ = simulate(np.random.default_rng(7), 8, ((0.0, 0.0, 9), (0.0, 0.0, 9)), 700, sw=2.0)
+    assert _mixed(data_of(cs, 8, 2)).spread_prior_mass(0)[2] < 0.1
 
 
 def test_predict_draws_unseen_effects_from_their_prior(rich) -> None:  # type: ignore[no-untyped-def]
@@ -100,10 +112,14 @@ def test_predict_draws_unseen_effects_from_their_prior(rich) -> None:  # type: i
 
 
 def test_the_gate_refuses_an_under_run_chain_and_passes_an_adequate_one(rich) -> None:  # type: ignore[no-untyped-def]
-    data, post = rich
+    """Adequate is 2 chains of 1000 draws on the rich store: over 40 sampler seeds its worst effective sample size
+    was 268 (median 475) and the default gate passed every one. The fixture's 2 chains of 400 were not adequate on
+    every seed (one read an effective sample size of 32), so they are not what this checks."""
+    data, _ = rich
     short = sample(data, Sampling(chains=2, warmup=20, draws=8))
     assert Gate().violations(short.diagnostics())
-    assert Gate(r_hat_max=1.1, ess_min=50.0).violations(post.diagnostics()) == []
+    adequate = sample(data, Sampling(chains=2, warmup=1000, draws=1000))
+    assert Gate().violations(adequate.diagnostics()) == []
 
 
 def test_a_percentile_needs_two_items_and_they_must_be_rated(rich) -> None:  # type: ignore[no-untyped-def]
@@ -227,3 +243,34 @@ def test_a_percentile_needs_two_rated_items_and_names_the_instrument() -> None:
     post = sample(data_of(cs, 2, 2), SMALL)
     with pytest.raises(ValueError, match="instrument1"):
         post.percentiles(1)
+
+
+# --- sample_gated: a fit is used only if its chains mixed ---------------------------------------
+TINY = Sampling(chains=1, warmup=20, draws=8)
+
+
+def _tiny_data() -> ComparisonData[str, str]:
+    return data_of([Comparison(0, 0, 1, 1.0, 0.0, 0.0)], 2, 1)
+
+
+def _diagnosed(r_hat: float) -> Diagnostics:
+    return Diagnostics(r_hat_max=r_hat, r_hat_worst="sigma[0]", ess_min=1e9, ess_worst="sigma[0]", divergences=0)
+
+
+def test_a_fit_that_passes_its_gate_is_returned_as_sampled() -> None:
+    post = sample_gated(_tiny_data(), sampling=TINY, prior=PENALIZED_COMPLEXITY, gate=Gate(),
+                        check=lambda p: _diagnosed(1.0))
+    assert post.sampling == TINY
+
+
+def test_a_fit_that_fails_its_gate_is_sampled_again_at_twice_the_length() -> None:
+    post = sample_gated(_tiny_data(), sampling=TINY, prior=PENALIZED_COMPLEXITY, gate=Gate(),
+                        check=lambda p: _diagnosed(2.0 if p.sampling == TINY else 1.0))
+    assert post.sampling == TINY.longer()
+
+
+def test_a_fit_that_fails_twice_is_refused_naming_what_failed() -> None:
+    with pytest.raises(NotMixed, match=r"R-hat 2\.000 exceeds 1\.05 \(sigma\[0\]\)") as refused:
+        sample_gated(_tiny_data(), sampling=TINY, prior=PENALIZED_COMPLEXITY, gate=Gate(),
+                     check=lambda p: _diagnosed(2.0))
+    assert refused.value.violations == ("R-hat 2.000 exceeds 1.05 (sigma[0])",)

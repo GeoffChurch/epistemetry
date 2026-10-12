@@ -27,7 +27,7 @@ from __future__ import annotations
 import hashlib
 import math
 import multiprocessing as mp
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, replace
 from typing import Generic
 
@@ -50,7 +50,7 @@ from epistemetry.ratings.pairwise import (
 )
 from epistemetry.ratings.spread_priors import PENALIZED_COMPLEXITY, SpreadPrior
 from epistemetry.stats import shares
-from epistemetry.stats.diagnostics import Diagnostics, diagnose
+from epistemetry.stats.diagnostics import Diagnostics, Gate, diagnose
 from epistemetry.stats.nuts import ChainResult, run_chain
 
 
@@ -184,6 +184,36 @@ def sample(data: ComparisonData[Item, Instrument], sampling: Sampling = Sampling
     return Posterior(data, design, prior, sampling, digest, np.stack([r.draws for r in results]),
                      results)
 
+
+
+class NotMixed(ValueError):
+    """The chains did not mix, even after one retry at twice the length. Nothing is returned: a wider interval is
+    not a substitute for chains that explored the posterior."""
+
+    def __init__(self, violations: Sequence[str]) -> None:
+        super().__init__("the chains did not mix, after one retry with twice the length: " + "; ".join(violations))
+        self.violations = tuple(violations)
+
+
+def sample_gated(data: ComparisonData[Item, Instrument], *, sampling: Sampling, prior: SpreadPrior, gate: Gate,
+                 check: Callable[[Posterior[Item, Instrument]], Diagnostics]) -> Posterior[Item, Instrument]:
+    """The posterior of `data`, used only if its chains mixed: `check`'s diagnostics of it must pass `gate`. One that
+    fails is sampled again with `sampling.longer()`, twice the warmup and twice the draws; if that fails too,
+    `NotMixed` names what did. `check` says which diagnostics the use reads: `Posterior.diagnostics` for everything
+    a stored rating reads, `selection.target_diagnostics` for what one decision reads.
+
+    A statistic read off chains that did not mix is chain noise. Where the data are rich, the non-centered geometry
+    (module docstring) mixes a spread slowly: at 2 chains of 300 draws, a store with large offsets judged 700 times
+    failed the default gate for 165 of 200 seeds, and an interval read off those fits wandered with the seed
+    (tests/test_posterior.py, `test_the_prior_mass_marks_a_spread_the_data_did_not_move`)."""
+    post = sample(data, sampling, prior)
+    if not gate.violations(check(post)):
+        return post
+    post = sample(data, sampling.longer(), prior)
+    bad = gate.violations(check(post))
+    if bad:
+        raise NotMixed(bad)
+    return post
 
 def _estimate(x: np.ndarray) -> Estimate:
     lo, hi = np.percentile(x, [2.5, 97.5])

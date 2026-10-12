@@ -20,6 +20,10 @@ jobs:
       - run: pip install -e '.[shapecheck,dev]'
       - name: shape checking must be available, or the suite proves nothing
         run: python -c "import jaxtyping, beartype; print(jaxtyping.__version__, beartype.__version__)"
+      - name: the platform, because a sampled posterior agrees across CPUs only statistically
+        run: |
+          grep -m1 'model name' /proc/cpuinfo
+          python -c "import numpy; numpy.show_runtime()"
       - name: the annotations py.typed publishes are checked
         run: mypy
       - run: pytest -q -rs
