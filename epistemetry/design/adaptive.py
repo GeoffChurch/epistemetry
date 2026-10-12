@@ -113,3 +113,114 @@ class Decision:
                                                    se=float(v["se"]), cost=float(v["cost"]))
                                          for v in d["valuations"]),
                         reading={str(k): (None if v is None else float(v)) for k, v in d["reading"].items()})
+
+
+# --- anytime-valid confidence sequences --------------------------------------------------------------------------------
+# For campaign-wide quantities a scheduler watches as data arrive (the spec's §4). A sequence's bounds hold at every
+# time at once, so it may be read after every decision without the inflation repeated looks give a fixed interval.
+# Claims about arms stay with fixed confirmatory designs (the module docstring).
+
+def _check_alpha(alpha: float) -> None:
+    if not (0 < alpha < 1):
+        raise ValueError(f"alpha must be in (0, 1), got {alpha}")
+
+
+def _series(x: np.ndarray) -> np.ndarray:
+    a = np.asarray(x, dtype=float)
+    if a.ndim != 1 or a.size == 0 or not np.all(np.isfinite(a)):
+        raise ValueError("observations must be a non-empty finite 1-D array")
+    return a
+
+
+def normal_mixture_cs(x: Float[np.ndarray, "t"], *, sigma: float, rho: float,
+                      alpha: float) -> tuple[np.ndarray, np.ndarray]:
+    """Running (lower, upper) bounds on the mean of `x`, holding at every time at once with probability at least
+    1 - alpha when each observation's deviation from the mean is sigma-sub-Gaussian (Robbins' normal mixture;
+    Howard, Ramdas, McAuliffe and Sekhon, Ann. Statist. 2021). Mixing exp(lambda S_t - lambda^2 V_t / 2) over
+    lambda ~ N(0, 1/rho), with S_t the sum of deviations and V_t = t sigma^2, gives a nonnegative supermartingale,
+    and by Ville's inequality it crosses 1/alpha only where |S_t| >= sqrt((V_t + rho) log((V_t + rho) / (rho alpha^2))).
+    The bounds are the running mean less and plus that over t, intersected over time. `rho` sets where they are
+    narrowest (`normal_mixture_rho`)."""
+    _check_alpha(alpha)
+    if not (math.isfinite(sigma) and sigma > 0):
+        raise ValueError(f"sigma must be finite and positive, got {sigma}")
+    if not (math.isfinite(rho) and rho > 0):
+        raise ValueError(f"rho must be finite and positive, got {rho}")
+    a = _series(x)
+    t = np.arange(1, a.size + 1, dtype=float)
+    v = t * sigma ** 2
+    radius = np.sqrt((v + rho) * np.log((v + rho) / (rho * alpha ** 2))) / t
+    mean = np.cumsum(a) / t
+    return np.maximum.accumulate(mean - radius), np.minimum.accumulate(mean + radius)
+
+
+def normal_mixture_rho(*, t_star: float, sigma: float, alpha: float) -> float:
+    """The mixture precision that makes `normal_mixture_cs` narrowest after `t_star` observations: the minimiser of
+    (V + rho) log((V + rho) / (rho alpha^2)) at V = t_star sigma^2, unimodal in log rho, by golden-section search."""
+    _check_alpha(alpha)
+    if not (math.isfinite(t_star) and t_star > 0):
+        raise ValueError(f"t_star must be finite and positive, got {t_star}")
+    if not (math.isfinite(sigma) and sigma > 0):
+        raise ValueError(f"sigma must be finite and positive, got {sigma}")
+    v = t_star * sigma ** 2
+
+    def boundary(log_rho: float) -> float:
+        rho = math.exp(log_rho)
+        return (v + rho) * math.log((v + rho) / (rho * alpha ** 2))
+
+    lo, hi = math.log(v) - 30.0, math.log(v) + 30.0
+    ratio = (math.sqrt(5.0) - 1.0) / 2.0
+    for _ in range(200):
+        a, b = hi - ratio * (hi - lo), lo + ratio * (hi - lo)
+        if boundary(a) <= boundary(b):
+            hi = b
+        else:
+            lo = a
+    return math.exp((lo + hi) / 2.0)
+
+
+def betting_cs(x: Float[np.ndarray, "t"], *, alpha: float, grid: int,
+               truncation: float) -> tuple[np.ndarray, np.ndarray]:
+    """Running (lower, upper) bounds on the mean of observations in [0, 1], holding at every time at once with
+    probability at least 1 - alpha whatever their distribution: the hedged capital process with predictable plug-in
+    bets of Waudby-Smith and Ramdas (JRSS-B 2024). For a candidate mean m, a bettor stakes lambda_i (x_i - m) on each
+    side, lambda_i = sqrt(2 log(2/alpha) / (s^2_{i-1} i log(1 + i))) from the observations before i (prior mean 1/2,
+    variance 1/4), capped at `truncation`/m and `truncation`/(1 - m); m leaves the sequence once the two sides'
+    averaged wealth reaches 1/alpha (Ville's inequality). Candidates are a `grid` of points on [0, 1], once left
+    never readmitted; each bound is widened by one grid step, so a mean between grid points is never excluded by
+    the grid's resolution alone."""
+    _check_alpha(alpha)
+    if not (0 < truncation < 1):
+        raise ValueError(f"truncation must be in (0, 1), got {truncation}")
+    if grid < 2:
+        raise ValueError(f"grid must have at least 2 points, got {grid}")
+    a = _series(x)
+    if a.min() < 0.0 or a.max() > 1.0:
+        raise ValueError("betting_cs bounds means of observations in [0, 1]")
+    n = a.size
+    i = np.arange(1, n + 1, dtype=float)
+    mu_hat = (0.5 + np.cumsum(a)) / (i + 1.0)                                  # after observation i
+    prev_mu = np.concatenate([[0.5], mu_hat[:-1]])
+    var_hat = (0.25 + np.cumsum((a - prev_mu) ** 2)) / (i + 1.0)
+    prev_var = np.concatenate([[0.25], var_hat[:-1]])
+    lam = np.sqrt(2.0 * math.log(2.0 / alpha) / (prev_var * i * np.log1p(i)))   # predictable: before observation i
+    m = np.linspace(0.0, 1.0, grid)
+    with np.errstate(divide="ignore"):
+        cap_up, cap_down = truncation / m, truncation / (1.0 - m)
+    lam_up = np.minimum(lam[:, None], cap_up[None, :])
+    lam_down = np.minimum(lam[:, None], cap_down[None, :])
+    dev = a[:, None] - m[None, :]
+    log_up = np.cumsum(np.log1p(lam_up * dev), axis=0)
+    log_down = np.cumsum(np.log1p(-lam_down * dev), axis=0)
+    log_wealth = np.logaddexp(log_up, log_down) - math.log(2.0)
+    alive = np.logical_and.accumulate(log_wealth < math.log(1.0 / alpha), axis=0)
+    step = 1.0 / (grid - 1)
+    lower, upper = np.empty(n), np.empty(n)
+    for t in range(n):
+        idx = np.flatnonzero(alive[t])
+        if idx.size == 0:
+            lower[t:], upper[t:] = np.nan, np.nan
+            break
+        lower[t] = max(0.0, m[idx[0]] - step)
+        upper[t] = min(1.0, m[idx[-1]] + step)
+    return np.maximum.accumulate(lower), np.minimum.accumulate(upper)

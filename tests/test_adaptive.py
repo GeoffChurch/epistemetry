@@ -8,7 +8,8 @@ import math
 import numpy as np
 import pytest
 
-from epistemetry.design.adaptive import Decision, active_inference_mean, audit_probability, audit_share_for_information
+from epistemetry.design.adaptive import (Decision, active_inference_mean, audit_probability, audit_share_for_information,
+                                         betting_cs, normal_mixture_cs, normal_mixture_rho)
 from epistemetry.design.decide import Valuation
 
 
@@ -89,3 +90,62 @@ def test_a_decision_round_trips_through_json() -> None:
     assert Decision.from_json(d.to_json()) == d
     import json
     json.dumps(d.to_json())                                       # JSON-native
+
+
+# --- anytime-valid confidence sequences -------------------------------------------------------------------------------
+def _ever_misses(lower: np.ndarray, upper: np.ndarray, mean: float) -> bool:
+    return bool(np.any((lower > mean) | (upper < mean)))
+
+
+def test_the_normal_mixture_sequence_covers_the_mean_at_every_time_at_once() -> None:
+    """Time-uniform: the share of sequences that EVER exclude the mean stays under alpha (Ville's inequality)."""
+    rng = np.random.default_rng(0)
+    alpha, n, reps = 0.1, 400, 600
+    rho = normal_mixture_rho(t_star=100, sigma=1.0, alpha=alpha)
+    misses = sum(_ever_misses(*normal_mixture_cs(rng.normal(0.3, 1.0, n), sigma=1.0, rho=rho, alpha=alpha), 0.3)
+                 for _ in range(reps))
+    assert misses / reps <= alpha + 3 * math.sqrt(alpha * (1 - alpha) / reps)
+
+
+def test_the_normal_mixture_sequence_is_nested_and_narrows() -> None:
+    x = np.random.default_rng(1).normal(0.0, 1.0, 2000)
+    lo, hi = normal_mixture_cs(x, sigma=1.0, rho=normal_mixture_rho(t_star=100, sigma=1.0, alpha=0.05), alpha=0.05)
+    assert np.all(np.diff(lo) >= 0) and np.all(np.diff(hi) <= 0)
+    assert hi[1999] - lo[1999] < 0.5 * (hi[99] - lo[99])
+    assert lo[1999] <= x.mean() <= hi[1999]
+
+
+def test_the_mixture_scale_is_narrowest_where_it_was_tuned() -> None:
+    def width(rho: float) -> float:
+        lo, hi = normal_mixture_cs(np.zeros(100), sigma=1.0, rho=rho, alpha=0.05)
+        return float(hi[99] - lo[99])
+    rho = normal_mixture_rho(t_star=100, sigma=1.0, alpha=0.05)
+    assert width(rho) <= min(width(rho / 4), width(rho * 4))
+
+
+def test_the_betting_sequence_covers_bounded_means_at_every_time_at_once() -> None:
+    rng = np.random.default_rng(2)
+    alpha, n, reps = 0.1, 200, 300
+    for draw, mean in ((lambda: rng.binomial(1, 0.2, n).astype(float), 0.2),
+                       (lambda: rng.beta(2.0, 5.0, n), 2.0 / 7.0)):
+        misses = sum(_ever_misses(*betting_cs(draw(), alpha=alpha, grid=400, truncation=0.5), mean)
+                     for _ in range(reps))
+        assert misses / reps <= alpha + 3 * math.sqrt(alpha * (1 - alpha) / reps)
+
+
+def test_the_betting_sequence_is_nested_inside_the_unit_interval_and_narrows() -> None:
+    x = np.random.default_rng(3).beta(2.0, 5.0, 1000)
+    lo, hi = betting_cs(x, alpha=0.05, grid=400, truncation=0.5)
+    assert 0.0 <= lo.min() and hi.max() <= 1.0
+    assert np.all(np.diff(lo) >= 0) and np.all(np.diff(hi) <= 0)
+    assert hi[999] - lo[999] < 0.5 * (hi[49] - lo[49])
+    assert lo[999] <= x.mean() <= hi[999]
+
+
+def test_the_sequences_refuse_what_they_cannot_cover() -> None:
+    with pytest.raises(ValueError, match="alpha"):
+        normal_mixture_cs(np.zeros(3), sigma=1.0, rho=1.0, alpha=1.5)
+    with pytest.raises(ValueError, match="sigma"):
+        normal_mixture_cs(np.zeros(3), sigma=0.0, rho=1.0, alpha=0.05)
+    with pytest.raises(ValueError, match=r"\[0, 1\]"):
+        betting_cs(np.array([0.2, 1.4]), alpha=0.05, grid=100, truncation=0.5)
