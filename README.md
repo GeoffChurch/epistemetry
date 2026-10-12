@@ -273,8 +273,11 @@ functionals of the units (`docs/superpowers/specs/2026-10-11-decision-layer-desi
   now minus the expected risk after it. `kg_star` picks the action with the most value per unit cost over a menu
   that includes several horizons per unit, under `Precedence`. `greedy_batch` fills parallel capacity, treating
   pending measurements as taken at their predictive mean (the kriging believer, with the noise correlation in that
-  mean). Stopping is a replayable `StopRule`: `ValueOfInformation(price, margin)`, `AtLevel(level, margin)`, or
-  `Observed(rules)` around either, each judged from recorded `Evidence`.
+  mean). Stopping is a replayable `StopRule`, judged from recorded `Evidence`: `ValueOfInformation(price, margin)`
+  (no action is worth its cost), `AtLevel(level, margin)`, `ProbabilisticRegret(target, epsilon, delta, margin)`
+  (Wilson's rule: the decision's regret exceeds epsilon with probability at most delta, over the joint draws
+  `Evidence` carries; every target's risk is the mean of its `regret`), or `Observed(rules)` around any of them.
+  `GittinsIndex` screens units by Weitzman's Pandora's-box index of each one's predictive draws.
 - **`calibrate`.** The structural core gives each functional a centre and a scale; its error *shape* comes from
   data. `ErrorPool` and `RevisionPool` hold standardized errors and revisions from held-out groups, keyed by an
   opaque state with declared fallbacks, and `recalibrated_draws` feeds them to `value`. A pool too small for its key
@@ -282,7 +285,8 @@ functionals of the units (`docs/superpowers/specs/2026-10-11-decision-layer-desi
 - **`adaptive`.** Inference beside the decisions. `Decision` is the ledger record a campaign writes per decision.
   `active_inference_mean` is the augmented inverse-propensity estimate of a mean when only an audited share of units
   ran to the end (Zrnic and Candès, 2024), with two standard errors: the campaign's own mean and the population's.
-  `audit_share_for_information` and `audit_probability` size the audit.
+  `audit_share_for_information` and `audit_probability` size the audit. `normal_mixture_cs` and `betting_cs` are
+  anytime-valid confidence sequences for a running mean (Howard et al. 2021; Waudby-Smith and Ramdas 2024).
 
 **What shaped it, measured on `a consumer`'s learning curves:**
 
@@ -300,9 +304,9 @@ functionals of the units (`docs/superpowers/specs/2026-10-11-decision-layer-desi
   fixed design has 0.71, so a campaign uses this layer to decide what to run, and states its arm-level claims from
   fixed confirmatory designs on fresh seeds.
 
-Not built yet: a Gittins-index screening policy, the probabilistic-regret margin, coupling between functionals in
-`recalibrated_draws`, confidence sequences, and the pairwise model behind the same belief protocol (gated by
-consumer's bit-identity).
+Not built yet: coupling between functionals in `recalibrated_draws`, which needs joint error records, and the
+pairwise model behind the same belief protocol (gated by consumer's bit-identity), for which `Belief` moves into
+`stats`.
 
 ---
 

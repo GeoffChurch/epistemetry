@@ -67,6 +67,7 @@ files = [
     "tests/test_value.py",
     "tests/test_layout.py",
     "tests/test_gittins.py",
+    "tests/test_probabilistic_regret.py",
 ]
 
 [[tool.mypy.overrides]]

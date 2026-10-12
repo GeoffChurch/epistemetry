@@ -125,7 +125,7 @@ def test_value_of_information_is_met_only_when_every_value_clears_the_margin() -
     low = [Valuation(label="a", value=0.002, se=0.001, cost=1.0), Valuation(label="b", value=0.0, se=0.0, cost=2.0)]
     near = [Valuation(label="a", value=0.008, se=0.002, cost=1.0)]
     def ev(vals: list[Valuation]) -> Evidence:
-        return Evidence(valuations=tuple(vals), level=math.nan, level_se=math.nan)
+        return Evidence(valuations=tuple(vals), level=math.nan, level_se=math.nan, draws=np.zeros((4, 2)))
     assert rule.met_reading(recorded(rule.reading(ev(low))))
     assert not rule.met_reading(recorded(rule.reading(ev(near))))       # 0.008 + 2 * 0.002 is not below 0.01
     assert not rule.met_reading(recorded(rule.reading(ev([]))))         # nothing valued: nothing to conclude
@@ -134,7 +134,8 @@ def test_value_of_information_is_met_only_when_every_value_clears_the_margin() -
 
 def test_at_level_and_observed() -> None:
     at = AtLevel(level=0.05, margin=StandardErrors(k=2.0))
-    assert at.reading(Evidence(valuations=(), level=0.02, level_se=0.01)) == {"level": 0.02, "level_se": 0.01}
+    ev = Evidence(valuations=(), level=0.02, level_se=0.01, draws=np.zeros((4, 2)))
+    assert at.reading(ev) == {"level": 0.02, "level_se": 0.01}
     assert at.met_reading(recorded({"level": 0.02, "level_se": 0.01}))
     assert not at.met_reading(recorded({"level": 0.04, "level_se": 0.01}))
     obs = Observed(rules=(at, ValueOfInformation(price=0.01, margin=StandardErrors(k=2.0))))

@@ -41,7 +41,11 @@ class DrawTarget(Protocol):
     """A decision on functionals, judged by a risk computed from joint draws."""
 
     def risk(self, draws: np.ndarray) -> np.ndarray:
-        """(..., d, p) draws of p functionals -> (...) risks."""
+        """(..., d, p) draws of p functionals -> (...) risks: the mean of `regret`."""
+        ...
+
+    def regret(self, draws: np.ndarray) -> np.ndarray:
+        """(..., d, p) draws -> (..., d): each draw's loss from the decision the draws imply."""
         ...
 
     def decide(self, draws: np.ndarray) -> np.ndarray:
@@ -56,6 +60,10 @@ class BestArm:
 
     def risk(self, draws: np.ndarray) -> np.ndarray:
         return np.asarray(draws.max(-1).mean(-1) - draws.mean(-2).max(-1))
+
+    def regret(self, draws: np.ndarray) -> np.ndarray:
+        chosen = draws.mean(-2).argmax(-1)[..., None, None]                    # (..., 1, 1)
+        return np.asarray(draws.max(-1) - np.take_along_axis(draws, chosen, -1)[..., 0])
 
     def decide(self, draws: np.ndarray) -> np.ndarray:
         return np.array([int(np.argmax(draws.mean(0)))])
@@ -79,6 +87,11 @@ class ThreeWay:
     def risk(self, draws: np.ndarray) -> np.ndarray:
         return np.asarray((1 - self._fractions(draws).max(-1)).sum(-1))
 
+    def regret(self, draws: np.ndarray) -> np.ndarray:
+        decided = self._fractions(draws).argmax(-1) - 1                        # (..., p)
+        classed = (draws >= self.margin).astype(int) - (draws <= -self.margin).astype(int)
+        return np.asarray((classed != decided[..., None, :]).sum(-1))
+
     def decide(self, draws: np.ndarray) -> np.ndarray:
         return np.asarray(self._fractions(draws).argmax(-1) - 1)
 
@@ -96,6 +109,11 @@ class LevelSet:
     def risk(self, draws: np.ndarray) -> np.ndarray:
         above = (draws > self.threshold).mean(-2)
         return np.asarray(np.minimum(above, 1 - above).sum(-1))
+
+    def regret(self, draws: np.ndarray) -> np.ndarray:
+        above = draws > self.threshold
+        decided = above.mean(-2) > 0.5                                         # (..., p)
+        return np.asarray((above != decided[..., None, :]).sum(-1))
 
     def decide(self, draws: np.ndarray) -> np.ndarray:
         return np.asarray((draws > self.threshold).mean(0) > 0.5)
@@ -122,6 +140,13 @@ def gaussian_draws(rev: GaussianRevision, rng: np.random.Generator, *, outer: in
     carry the covariance after themselves), and one shared set of inner draws of the remaining error."""
     p = len(rev.centre)
     return _draws_from(rev, rng.standard_normal((outer, p)), rng.standard_normal((inner, p)))
+
+
+def predictive_draws(b: LinearGaussian, functionals: Float[np.ndarray, "p n"], rng: np.random.Generator, *,
+                     draws: int) -> Float[np.ndarray, "d p"]:
+    """Joint draws of the functionals under the posterior now: what a decision made now reads."""
+    rev = revise(b, b.present, functionals)
+    return np.asarray(rev.centre + rng.standard_normal((draws, len(rev.centre))) @ _psd_root(rev.cov_now).T)
 
 
 @dataclass(frozen=True)
@@ -260,9 +285,11 @@ def greedy_batch(b: LinearGaussian, functionals: Float[np.ndarray, "p n"], targe
                    for i, a in enumerate(remaining) if np.any(a.present_after & ~pending)]
         if not offered:
             break
-        best, vals = kg_star(believe_pending(b, pending), functionals, target, [a for _, a in offered], precedence,
+        believed = believe_pending(b, pending)
+        best, vals = kg_star(believed, functionals, target, [a for _, a in offered], precedence,
                              rng=rng, outer=outer, inner=inner, blocks=blocks)
-        evidence = Evidence(valuations=tuple(vals), level=math.nan, level_se=math.nan)
+        evidence = Evidence(valuations=tuple(vals), level=math.nan, level_se=math.nan,
+                            draws=predictive_draws(believed, functionals, rng, draws=inner))
         if stop.met_reading(recorded(stop.reading(evidence))):
             break
         j = next(k for k, (_, a) in enumerate(offered) if a is best)
@@ -284,14 +311,16 @@ def recorded(reading: Mapping[str, float]) -> dict[str, float | None]:
     return {k: (v if math.isfinite(v) else None) for k, v in reading.items()}
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class Evidence:
-    """What a rule reads at one decision point: the actions' valuations and the target's level (NaN when not
-    computed)."""
+    """What a rule reads at one decision point: the actions' valuations, the target's level (NaN when not
+    computed), and the decision's joint draws now, d draws of the p functionals it reads (`predictive_draws` for a
+    Gaussian belief). Not comparable with `==`: it holds an array."""
 
     valuations: tuple[Valuation, ...]
     level: float
     level_se: float
+    draws: Float[np.ndarray, "d p"]
 
 
 @dataclass(frozen=True)
@@ -364,6 +393,41 @@ class AtLevel:
 
     def record(self) -> dict[str, object]:
         return {"stop": "at_level", "level": self.level, "margin_k": self.margin.k}
+
+
+@dataclass(frozen=True)
+class ProbabilisticRegret:
+    """Wilson's rule (NeurIPS 2024): met when the posterior probability that the decision's regret exceeds `epsilon`
+    is at most `delta`, estimated over the evidence's joint draws, which must be independent. The estimate must
+    clear `delta` by the margin's standard errors, the standard error taken at `delta` itself (the score interval of
+    a proportion), so zero exceedances among d draws bound the probability only to about k^2 / d rather than to 0.
+    Its own price-free rule, not a margin of `ValueOfInformation`: it asks whether the decision is good enough, not
+    whether more information is worth its cost."""
+
+    target: DrawTarget
+    epsilon: float
+    delta: float
+    margin: StandardErrors
+
+    def __post_init__(self) -> None:
+        if not (math.isfinite(self.epsilon) and self.epsilon >= 0.0):
+            raise ValueError(f"epsilon must be finite and non-negative, got {self.epsilon}")
+        if not 0.0 < self.delta < 1.0:
+            raise ValueError(f"delta must lie strictly between 0 and 1, got {self.delta}")
+
+    def reading(self, e: Evidence) -> dict[str, float]:
+        regret = self.target.regret(e.draws)
+        return {"regret_exceedance": float((regret > self.epsilon).mean()), "regret_draws": float(len(regret))}
+
+    def met_reading(self, r: Recorded) -> bool:
+        p, d = r["regret_exceedance"], r["regret_draws"]
+        if p is None or d is None:
+            return False
+        return p <= self.delta and (self.delta - p) ** 2 >= self.margin.k ** 2 * self.delta * (1 - self.delta) / d
+
+    def record(self) -> dict[str, object]:
+        return {"stop": "probabilistic_regret", "target": repr(self.target), "epsilon": self.epsilon,
+                "delta": self.delta, "margin_k": self.margin.k}
 
 
 @dataclass(frozen=True)
