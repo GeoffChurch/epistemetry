@@ -1,4 +1,4 @@
-"""Tests for kernelcore.coherence -- GENERATOR 3 (telephone retention/dispersion/half-life +
+"""Tests for kernelcore.panel.coherence -- GENERATOR 3 (telephone retention/dispersion/half-life +
 collision/fidelity), relocated VERBATIM from two consumer repo sources (Task 1.6 of
 a consumer's docs/superpowers/specs/2026-07-04-kernelcore-refactor-design.md, in the consumer repo):
 
@@ -9,7 +9,7 @@ a consumer's docs/superpowers/specs/2026-07-04-kernelcore-refactor-design.md, in
     left-behind symbol is referenced by the three relocated functions (verified by reading the
     whole file), so telephone.py's original `from consumer.estimator import
     CollisionFidelityEstimator` and `from consumer.frame import draw_order, load_flores` import
-    lines are both correctly absent from kernelcore.coherence.
+    lines are both correctly absent from kernelcore.panel.coherence.
   - consumer/estimator.py (ALL of it, ~1-89): `Fidelity` and `CollisionFidelityEstimator`.
     stdlib-only (`dataclasses`, `math.comb`), copied whole.
 
@@ -68,7 +68,7 @@ on the same numpy version/hardware (already validated in-repo by Tasks 1.4/1.5),
 a byte-identical copy shows up immediately.
 
 NOTE on cross-module dataclass equality (same issue as Task 1.5's spectral.py): comparing
-`kernelcore.coherence.Fidelity` instances directly against `consumer.estimator.Fidelity`
+`kernelcore.panel.coherence.Fidelity` instances directly against `consumer.estimator.Fidelity`
 instances would NOT work even for identical field values -- the generated `__eq__` short-circuits
 on `other.__class__ is self.__class__`, False for two independently-defined dataclasses of the
 same shape -- so every cross-module comparison below goes through `dataclasses.asdict()` first.
@@ -81,7 +81,7 @@ import math
 import numpy as np
 import pytest
 
-from kernelcore.coherence import (
+from kernelcore.panel.coherence import (
     CollisionFidelityEstimator,
     Fidelity,
     half_life,

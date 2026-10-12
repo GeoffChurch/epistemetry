@@ -29,7 +29,7 @@ from typing import Protocol
 import numpy as np
 
 from kernelcore._shape import Float
-from kernelcore.belief import GaussianRevision, LinearGaussian, revise
+from kernelcore.design.belief import GaussianRevision, LinearGaussian, revise
 
 #: A reading as recorded: a non-finite number is `None`, and a rule reads `None` as "not met".
 Recorded = Mapping[str, float | None]

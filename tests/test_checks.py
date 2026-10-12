@@ -1,5 +1,6 @@
-"""The model checks (kernelcore.checks): calibration on a calibrated and a miscalibrated
-simulation, the log score's closed forms, and stability on a convex and a bimodal problem."""
+"""The model checks (kernelcore.stats.checks): calibration on a calibrated and a miscalibrated
+simulation, the log score's closed forms, stability on a convex and a bimodal problem, the PIT
+and its shares, and grouped held-out folds."""
 from __future__ import annotations
 
 import math
@@ -10,7 +11,8 @@ import pytest
 from scipy.optimize import OptimizeResult, minimize
 from scipy.special import expit, logit
 
-from kernelcore.checks import LOG_SCORE_CLIP, calibration, log_score, stable_across_starts
+from kernelcore.stats.checks import (LOG_SCORE_CLIP, calibration, held_out_folds, log_score, pit, pit_shares,
+                                     stable_across_starts)
 
 
 def _draw(p: np.ndarray, seed: int) -> np.ndarray:
@@ -97,3 +99,16 @@ def test_a_nan_summary_never_agrees() -> None:
 def test_one_start_is_not_a_check() -> None:
     with pytest.raises(ValueError):
         stable_across_starts(lambda k: k, [1.0], lambda v: v, 1.0)
+
+
+def test_held_out_folds_keep_a_group_together_and_are_seeded() -> None:
+    groups = [f"g{i % 37}" for i in range(500)]
+    folds = held_out_folds(groups, k=5, seed=7)
+    assert set(folds) == set(groups) and set(folds.values()) == set(range(5))
+    assert folds == held_out_folds(list(reversed(groups)), k=5, seed=7)
+    assert folds != held_out_folds(groups, k=5, seed=8)
+
+
+def test_pit_and_its_shares() -> None:
+    assert pit(np.array([0.0, 1.0, 2.0, 3.0]), 2.5) == 0.75
+    np.testing.assert_allclose(pit_shares(np.array([0.1, 0.3, 0.5, 0.7, 0.9]), bins=5), 0.2)

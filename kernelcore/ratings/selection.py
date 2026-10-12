@@ -41,10 +41,10 @@ import numpy as np
 import scipy.sparse as sp
 from scipy.special import expit, ndtr
 
-from kernelcore.candidate import Candidate as Candidate
-from kernelcore.diagnostics import Diagnostics, diagnose
-from kernelcore.pairwise import BIAS_SD, SPREAD_START, Z95, PairwiseFit, one_blas_thread
-from kernelcore.posterior import Posterior
+from kernelcore.ratings.candidate import Candidate as Candidate
+from kernelcore.ratings.pairwise import BIAS_SD, SPREAD_START, Z95, PairwiseFit, one_blas_thread
+from kernelcore.ratings.posterior import Posterior
+from kernelcore.stats.diagnostics import Diagnostics, diagnose
 
 Item = TypeVar("Item", bound=Hashable)
 Instrument = TypeVar("Instrument", bound=Hashable)

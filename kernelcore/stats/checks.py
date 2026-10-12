@@ -1,4 +1,4 @@
-"""Is the model telling the truth? Three checks both consumers run on their estimates.
+"""Is the model telling the truth? Checks a caller runs on its estimates.
 
 docs/superpowers/specs/2026-09-25-pairwise-priors-checks-design.md §3. a consumer runs
 `calibration` on its audit picks and a consumer on held-out claims; `log_score` scores
@@ -9,7 +9,7 @@ Each takes arrays or callables a caller supplies and knows nothing about what wa
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Hashable, Iterable, Sequence
 from typing import Any, NamedTuple, TypeVar
 
 import numpy as np
@@ -92,3 +92,24 @@ def stable_across_starts(fit_from: Callable[[Start], Fitted], starts: Iterable[S
     values = np.asarray([np.asarray(v, dtype=float) for v in summaries])
     spread = float(np.max(values.max(axis=0) - values.min(axis=0)))
     return Stability(agreed=bool(spread <= tolerance), spread=spread, summaries=summaries)
+
+
+def pit(draws: Float[np.ndarray, "d"], truth: float) -> float:
+    """The probability integral transform of `truth` under the predictive `draws`: uniform when calibrated."""
+    return float(np.mean(draws < truth))
+
+
+def pit_shares(pits: Float[np.ndarray, "n"], *, bins: int) -> np.ndarray:
+    """The share of PITs in each of `bins` equal bins: 1 / bins each when calibrated."""
+    counts, _ = np.histogram(pits, bins=bins, range=(0.0, 1.0))
+    return np.asarray(counts / len(pits))
+
+
+def held_out_folds(groups: Sequence[Hashable], *, k: int, seed: int) -> dict[Hashable, int]:
+    """Assign each distinct group to one of `k` folds, a seeded permutation of the groups in a canonical order, so a
+    group's units are never split (their errors are correlated, and row-level splits overstate calibration)."""
+    distinct = sorted(set(groups), key=repr)
+    if len(distinct) < k:
+        raise ValueError(f"{len(distinct)} groups cannot fill {k} folds")
+    order = np.random.default_rng(seed).permutation(len(distinct))
+    return {distinct[i]: int(rank % k) for rank, i in enumerate(order)}

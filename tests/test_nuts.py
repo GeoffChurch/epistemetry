@@ -4,7 +4,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from kernelcore.nuts import run_chain
+from kernelcore.stats.nuts import run_chain
 
 SDS = np.array([0.1, 1.0, 10.0, 3.0, 0.5])
 # a correlation of 0.6 between the second and third coordinates

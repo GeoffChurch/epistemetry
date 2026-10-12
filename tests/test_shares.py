@@ -4,7 +4,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from kernelcore import shares
+from kernelcore.stats import shares
 
 
 @pytest.mark.parametrize("k", [0, 1, 3])

@@ -1,4 +1,4 @@
-"""The effective-frame count and the two fixes that produced it (kernelcore.redundancy).
+"""The effective-frame count and the two fixes that produced it (kernelcore.panel.redundancy).
 
 The properties pinned here are the ones the three probes in a consumer measured --
 `experiments/decorr_common_factor_probe-results.md` and
@@ -11,8 +11,8 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from kernelcore import Consensus, Opinion, consensus_anomaly, merge, verdict
-from kernelcore.redundancy import (
+from kernelcore.panel import Consensus, Opinion, consensus_anomaly, merge, verdict
+from kernelcore.panel.redundancy import (
     clip_bias,
     debias_multiplicity,
     estimate_multiplicity,
@@ -106,7 +106,7 @@ def test_n_eff_of_independent_frames_approaches_F_as_cells_grow(cells, floor):
     of a noisy correlation, so independent frames' incidental correlations (order 1/sqrt(cells))
     survive one-sided and bias `r_i` up, `n_eff` down. The bias shrinks with cells and always errs
     toward UNDER-crediting evidence, which is the safe direction for a confidence readout. The
-    measured table lives in `kernelcore/redundancy.py`'s docstring and is NOT repeated here -- two
+    measured table lives in `kernelcore/panel/redundancy.py`'s docstring and is NOT repeated here -- two
     copies of an empirical table drift, and this one did (it carried pre-2026-09-16 numbers from a
     different replication count while the module's were corrected). The floors below are what this
     test pins; the module says what was measured and at which cell counts.
@@ -132,7 +132,7 @@ def test_inserting_a_duplicate_does_not_move_n_eff_on_average():
     correlation structure. Pinned-grid subsets read -0.077 to +0.029 across F=4..14, while
     a consumer's real 5-frame MT-quality panel reads +0.167 with an interval excluding
     zero. So this test pins the null behaviour, NOT a universal property, and a consumer owes its
-    own panel this measurement -- see `kernelcore/redundancy.py`'s COMPOSITION PRECISION paragraph
+    own panel this measurement -- see `kernelcore/panel/redundancy.py`'s COMPOSITION PRECISION paragraph
     for the error budget that follows (+-0.5 spread, +-0.2 panel bias).
 
     Fixed seeds, and the bound is loose against the measured value (|mean| ~ 0.04 at these
@@ -267,7 +267,7 @@ def test_default_consensus_leaves_confidence_as_sigma_w():
 def test_multiplicity_is_validated_at_construction_not_trusted():
     """The Opinion validates what it CAN -- shape and the >=1 floor. It cannot validate provenance
     (was this r estimated from discrepancies or from scores?), which is the one thing the caller
-    must get right; see kernelcore.redundancy's docstring."""
+    must get right; see kernelcore.panel.redundancy's docstring."""
     F, N, C = 4, 3, 20
     vals, w = list(_indep(F, N, C)), _w(F, N)
     with pytest.raises(ValueError, match=">= 1"):

@@ -1,0 +1,80 @@
+"""The package is four parts, and only these import edges are allowed between them.
+
+- `stats`: priors, the variance-share prior, model checks, a NUTS sampler and its diagnostics.
+- `panel`: many disagreeing instruments over shared items -> score, confidence, conflict.
+- `ratings`: the pairwise rating model, its posterior and comparison selection.
+- `design`: a belief over units, what to measure next and when to stop, inference afterwards.
+
+`stats` sits under the other three, and they never import each other. A boundary that is only
+documented erodes one convenient import at a time, and each erosion makes a later split of the
+package into separate distributions a refactor instead of a move.
+"""
+from __future__ import annotations
+
+import ast
+import subprocess
+import sys
+from pathlib import Path
+
+import kernelcore
+
+ROOT = Path(kernelcore.__file__).parent
+PARTS = ("stats", "panel", "ratings", "design")
+# A part may import from itself, from these parts, and from the package root's private helpers.
+ALLOWED = {
+    "stats": set(),
+    "panel": {"stats"},
+    "ratings": {"stats"},
+    "design": {"stats"},
+}
+ROOT_HELPERS = {"_shape"}
+
+
+def _imported_kernelcore_modules(path: Path) -> set[str]:
+    """Every `kernelcore...` module a file imports, at module level or inside a function."""
+    out = set()
+    for node in ast.walk(ast.parse(path.read_text())):
+        if isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+            if node.module.split(".")[0] == "kernelcore":
+                out.add(node.module)
+        elif isinstance(node, ast.Import):
+            out |= {a.name for a in node.names if a.name.split(".")[0] == "kernelcore"}
+        elif isinstance(node, ast.ImportFrom) and node.level > 0:
+            raise AssertionError(f"{path}: relative import; write the absolute module path")
+    return out
+
+
+def test_every_module_belongs_to_a_part() -> None:
+    loose = sorted(p.name for p in ROOT.glob("*.py") if p.stem not in ROOT_HELPERS | {"__init__"})
+    assert loose == []
+    assert sorted(p.name for p in ROOT.iterdir() if p.is_dir() and p.name != "__pycache__") == sorted(PARTS)
+
+
+def test_parts_import_only_what_the_layering_allows() -> None:
+    bad = []
+    for part in PARTS:
+        for path in sorted((ROOT / part).glob("*.py")):
+            for module in _imported_kernelcore_modules(path):
+                names = module.split(".")
+                if len(names) == 1:
+                    bad.append(f"{part}/{path.name} imports the package root")
+                elif names[1] in ROOT_HELPERS:
+                    continue
+                elif names[1] != part and names[1] not in ALLOWED[part]:
+                    bad.append(f"{part}/{path.name} imports {module}")
+    assert bad == []
+
+
+def _scipy_after(statement: str) -> list[str]:
+    out = subprocess.run([sys.executable, "-c", f"{statement}; import sys; "
+                          "print(' '.join(m for m in sys.modules if m.startswith('scipy')))"],
+                         capture_output=True, text=True, check=True)
+    return out.stdout.split()
+
+
+def test_the_numpy_only_parts_import_without_scipy() -> None:
+    """`ratings` needs scipy (sparse Cholesky, L-BFGS-B); importing anything else must not load it.
+    a consumer imports `stats` on every command, where scipy would cost a second."""
+    modules = [f"kernelcore.{part}.{p.stem}" for part in ("stats", "panel", "design")
+               for p in sorted((ROOT / part).glob("*.py")) if p.stem != "__init__"]
+    assert _scipy_after("import " + ", ".join(modules)) == []

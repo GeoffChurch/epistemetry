@@ -6,8 +6,14 @@ from statistics import NormalDist
 import numpy as np
 import pytest
 
-from kernelcore.diagnostics import (
-    Diagnostics, Gate, _normal_quantile, _ranks, _split_r_hat, diagnose, effective_sample_size,
+from kernelcore.stats.diagnostics import (
+    Diagnostics,
+    Gate,
+    _normal_quantile,
+    _ranks,
+    _split_r_hat,
+    diagnose,
+    effective_sample_size,
     r_hat,
 )
 

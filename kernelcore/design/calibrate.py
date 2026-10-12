@@ -1,5 +1,5 @@
-"""The recalibration layer and the calibration utilities (docs/superpowers/specs/2026-10-11-decision-layer-design.md
-§1, §3).
+"""The recalibration layer (docs/superpowers/specs/2026-10-11-decision-layer-design.md §1, §3). Its calibration
+utilities, `pit`, `pit_shares` and `held_out_folds`, are model checks and live in `kernelcore.stats.checks`.
 
 A structural core gives each decision functional a centre and a scale; its ERROR SHAPE comes from data. An
 `ErrorPool` holds standardized errors (truth - centre) / scale from held-out groups, keyed by an opaque state (for
@@ -9,7 +9,7 @@ is calibrated regression (Kuleshov, Fenner, Ermon 2018) at the quantity a decisi
 Gaussian with the right variance is still miscalibrated when errors are spike-and-slab and shared by a group's
 units (measured on consumer's learning curves; reproduced synthetically in tests/test_calibrate.py).
 
-`recalibrated_draws` produces the (centres, scales, inner) triple `kernelcore.decide.value` reads, functionals
+`recalibrated_draws` produces the (centres, scales, inner) triple `kernelcore.design.decide.value` reads, functionals
 drawn independently of each other.
 
 A pool below `min_count` follows the caller's declared `fallback` to a coarser key; a key with no pool that
@@ -111,24 +111,3 @@ def recalibrated_draws(centre: Float[np.ndarray, "p"], scale: Float[np.ndarray, 
         scales[:, j] = scale[j] * ratio
         inn[:, j] = errors.draws(error_keys[j], rng, inner)
     return centres, scales, inn
-
-
-def pit(draws: Float[np.ndarray, "d"], truth: float) -> float:
-    """The probability integral transform of `truth` under the predictive `draws`: uniform when calibrated."""
-    return float(np.mean(draws < truth))
-
-
-def pit_shares(pits: Float[np.ndarray, "n"], *, bins: int) -> np.ndarray:
-    """The share of PITs in each of `bins` equal bins: 1 / bins each when calibrated."""
-    counts, _ = np.histogram(pits, bins=bins, range=(0.0, 1.0))
-    return np.asarray(counts / len(pits))
-
-
-def held_out_folds(groups: Sequence[Hashable], *, k: int, seed: int) -> dict[Hashable, int]:
-    """Assign each distinct group to one of `k` folds, a seeded permutation of the groups in a canonical order, so a
-    group's units are never split (their errors are correlated, and row-level splits overstate calibration)."""
-    distinct = sorted(set(groups), key=repr)
-    if len(distinct) < k:
-        raise ValueError(f"{len(distinct)} groups cannot fill {k} folds")
-    order = np.random.default_rng(seed).permutation(len(distinct))
-    return {distinct[i]: int(rank % k) for rank, i in enumerate(order)}

@@ -1,4 +1,4 @@
-"""Tests for kernelcore.aggregate -- the Aggregator ABC + the moment (collapsing) family (Task 1) +
+"""Tests for kernelcore.panel.aggregate -- the Aggregator ABC + the moment (collapsing) family (Task 1) +
 the fiber (retaining) family (Task 2) (design doc
 docs/superpowers/specs/2026-07-18-aggregator-monoid-generalization-design.md, plan
 docs/superpowers/plans/2026-07-18-aggregator-monoid-generalization.md).
@@ -9,10 +9,10 @@ an aggregator returns IS its retention policy. Section 1-2 below cover the momen
 mean/variance/confidence are functions of a finite sufficient statistic (Σw, Σw·x, Σw·x²), so the
 monoid combines in O(1) and never retains the per-frame fiber (`values`/`weights`). Section 3 covers
 the fiber (RETAINING) family (`WeightedMedian`, `WeightedIQR`, `Consensus`), whose accumulator is
-`kernelcore.opinion.Opinion` itself -- kept because the median/IQR order statistics are not exactly
+`kernelcore.panel.opinion.Opinion` itself -- kept because the median/IQR order statistics are not exactly
 mergeable in fixed dimension (`opinion.py`'s own docstring), unlike the moment family. `Consensus`
 is the `ConsensusResult` triple (score=median, confidence=Σw, conflict=IQR) as ONE aggregator over
-that shared fiber accumulator, and its `present` must reproduce `kernelcore.verdict.verdict`
+that shared fiber accumulator, and its `present` must reproduce `kernelcore.panel.verdict.verdict`
 bit-identically (atol=0) -- that reproduction is the hard gate this section pins. `prepare` is
 called ONCE on the full (F,N,C) stack over the frame axis (bulk numpy, vectorized) -- never a scalar
 prepare + Python fold over frames, for either family.
@@ -22,18 +22,12 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from kernelcore.redundancy import effective_weight
-from kernelcore.aggregate import (
-    Confidence,
-    Consensus,
-    WeightedIQR,
-    WeightedMean,
-    WeightedMedian,
-    moment_prior,
-)
-from kernelcore.moments import frame_reliability
-from kernelcore.opinion import EMPTY_MOMENT, MomentAcc, Opinion, merge_moment
-from kernelcore.verdict import ConsensusResult, consensus_anomaly, verdict
+from kernelcore.panel.aggregate import (Confidence, Consensus, ConsensusResult, WeightedIQR, WeightedMean,
+                                       WeightedMedian, moment_prior)
+from kernelcore.panel.moments import frame_reliability
+from kernelcore.panel.opinion import EMPTY_MOMENT, MomentAcc, Opinion, merge_moment
+from kernelcore.panel.redundancy import effective_weight
+from kernelcore.panel.verdict import consensus_anomaly, verdict
 
 # -------------------------------------------------------------------------------------------
 # 1. WeightedMean / Confidence collapse + match a hand-written reference reduction
@@ -156,8 +150,8 @@ def test_moment_acc_eq_detects_differences():
 
 # -------------------------------------------------------------------------------------------
 # 3. The fiber (retaining) family -- WeightedMedian / WeightedIQR / Consensus. Accumulator is
-#    kernelcore.opinion.Opinion (the exact per-frame fiber), because median/IQR are not exactly
-#    mergeable in fixed dimension. `Consensus.present` must reproduce `kernelcore.verdict.verdict`
+#    kernelcore.panel.opinion.Opinion (the exact per-frame fiber), because median/IQR are not exactly
+#    mergeable in fixed dimension. `Consensus.present` must reproduce `kernelcore.panel.verdict.verdict`
 #    (equivalently `consensus_anomaly`) bit-identically (atol=0) -- the hard migration gate.
 # -------------------------------------------------------------------------------------------
 
@@ -427,7 +421,7 @@ def test_moment_prior_merge_is_associative_and_order_independent():
 
 # -------------------------------------------------------------------------------------------
 # 6. Direct-construction validation -- MomentAcc.__post_init__ shape checks (mirroring
-#    Opinion.__post_init__ in kernelcore/opinion.py). MomentAcc is publicly exported
+#    Opinion.__post_init__ in kernelcore/panel/opinion.py). MomentAcc is publicly exported
 #    (`from kernelcore import MomentAcc`) but until now did no shape checking of its own, unlike
 #    Opinion; a bad direct construction (e.g. from a hand-built dict, or any future caller that
 #    bypasses _moment_prepare/moment_prior) should fail loud, not silently corrupt.

@@ -1,4 +1,4 @@
-"""Tests for kernelcore.residual -- GENERATOR 1 (the residual field + its functionals), relocated
+"""Tests for kernelcore.panel.residual -- GENERATOR 1 (the residual field + its functionals), relocated
 VERBATIM from two consumer repo sources (Task 1.4 of
 a consumer's docs/superpowers/specs/2026-07-04-kernelcore-refactor-design.md, in the consumer repo):
 consumer/scorer.py (EmbedderScorer, AnomalyResult, stack_matrices, row_discrepancy,
@@ -65,7 +65,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from kernelcore.residual import (
+from kernelcore.panel.residual import (
     loo_median,
     row_discrepancy_loo,
     AnomalyResult,
@@ -419,7 +419,7 @@ def test_embedder_scorer_rejects_non_2d():
 
 # -------------------------------------------------------------------------------------------
 # `==` must be content equality (P2.2 ndarray-dataclass eq footgun): the dataclass-DEFAULT
-# field-tuple `==` raises on the ndarray `emb` field. Mirrors kernelcore.opinion.Opinion.__eq__
+# field-tuple `==` raises on the ndarray `emb` field. Mirrors kernelcore.panel.opinion.Opinion.__eq__
 # (isinstance guard + np.array_equal per ndarray field, plain `==` per scalar field). Compatible
 # with EmbedderScorer's `slots=True` -- a custom __eq__ is just another class-body method.
 # -------------------------------------------------------------------------------------------
@@ -484,7 +484,7 @@ def test_anomaly_result_post_init_validates_shapes(field, bad_value):
 # -------------------------------------------------------------------------------------------
 # `==` must be content equality (P2.2 ndarray-dataclass eq footgun): the dataclass-DEFAULT
 # field-tuple `==` raises on AnomalyResult's ndarray fields. Mirrors
-# kernelcore.opinion.Opinion.__eq__ (isinstance guard + np.array_equal per field).
+# kernelcore.panel.opinion.Opinion.__eq__ (isinstance guard + np.array_equal per field).
 # -------------------------------------------------------------------------------------------
 
 _AR_KWARGS = dict(

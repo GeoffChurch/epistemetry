@@ -1,4 +1,4 @@
-"""Tests for kernelcore.moments -- shared numeric primitives relocated VERBATIM from
+"""Tests for kernelcore.panel.moments -- shared numeric primitives relocated VERBATIM from
 consumer/relational.py (consumer repo, lines ~23-70; Task 1.2 of
 a consumer's docs/superpowers/specs/2026-07-04-kernelcore-refactor-design.md, in the consumer repo).
 
@@ -17,7 +17,7 @@ the SOURCE OF TRUTH -- on the exact fixed inputs given in the same test, e.g.:
     "
 
 Every other fixture/expected pair below was produced the same way (see the per-test comment). This
-makes the test prove the copy in kernelcore.moments is faithful to consumer.relational, without
+makes the test prove the copy in kernelcore.panel.moments is faithful to consumer.relational, without
 the test itself ever depending on `consumer` being installed. Comparisons are exact
 (np.testing.assert_array_equal, atol=0): identical numpy ops on identical inputs are bit-reproducible
 on the same numpy version/hardware, so any drift from a byte-identical copy shows up immediately.
@@ -27,12 +27,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from kernelcore.moments import (
-    frame_reliability,
-    robust_z,
-    weighted_median,
-    weighted_quantile,
-)
+from kernelcore.panel.moments import frame_reliability, robust_z, weighted_median, weighted_quantile
 
 # ---------------------------------------------------------------------------------------------
 # robust_z

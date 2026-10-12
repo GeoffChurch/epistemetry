@@ -8,12 +8,20 @@ import math
 import numpy as np
 import pytest
 
-from kernelcore.candidate import Candidate
-from kernelcore.pairwise import Comparison, ComparisonData
-from kernelcore.posterior import Posterior, Sampling, sample
-from kernelcore.selection import (
-    COLLAPSE, Contrast, ContrastVariance, Lookahead, PercentileVariance, Target, TopKMisorder,
-    _blocks, _effective_share, value_of_calls,
+from kernelcore.ratings.candidate import Candidate
+from kernelcore.ratings.pairwise import Comparison, ComparisonData
+from kernelcore.ratings.posterior import Posterior, Sampling, sample
+from kernelcore.ratings.selection import (
+    COLLAPSE,
+    Contrast,
+    ContrastVariance,
+    Lookahead,
+    PercentileVariance,
+    Target,
+    TopKMisorder,
+    _blocks,
+    _effective_share,
+    value_of_calls,
 )
 from tests.pairwise_sim import data_of, factor_store, simulate
 

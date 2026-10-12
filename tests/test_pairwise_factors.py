@@ -8,9 +8,18 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from kernelcore.pairwise import (
-    Comparison, ComparisonData, Design, FactorDesign, _Hyper, _penalized_ml, _start_theta, _unpack,
-    fit, fit_map, refit_parameters,
+from kernelcore.ratings.pairwise import (
+    Comparison,
+    ComparisonData,
+    Design,
+    FactorDesign,
+    _Hyper,
+    _penalized_ml,
+    _start_theta,
+    _unpack,
+    fit,
+    fit_map,
+    refit_parameters,
 )
 from tests.pairwise_sim import data_of, factor_store, simulate
 

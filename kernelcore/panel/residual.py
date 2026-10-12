@@ -20,10 +20,10 @@ VERBATIM from two consumer repo sources (Task 1.4):
     to this module (intra-module helpers; no longer imported from a shared relational module).
 
 `frame_reliability` and `robust_z` (used by relational_anomaly/coembedding_em and two_way_spike
-respectively) now come from kernelcore.moments (Task 1.2), resolving frame_reliability's former
+respectively) now come from kernelcore.panel.moments (Task 1.2), resolving frame_reliability's former
 dual-home. `weighted_quantile` is NOT imported here: reading every relocated function confirms
 none of them call it (only consensus_anomaly does, which stays in verdict.py). Only numpy +
-kernelcore.moments + stdlib dataclasses are imported here.
+kernelcore.panel.moments + stdlib dataclasses are imported here.
 
 Post-relocation, the relational generator was further made rank-polymorphic over LEADING (batch)
 axes, mirroring P2.1's precedent for the reduction generator (moments.py/verdict.py's last-axis
@@ -44,7 +44,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from kernelcore.moments import frame_reliability, robust_z
+from kernelcore.panel.moments import frame_reliability, robust_z
 
 
 # ---------------------------------------------------------------------------------------------
@@ -56,7 +56,7 @@ def weighted_pearson_rows(Dr: np.ndarray, db: np.ndarray, w: np.ndarray) -> np.n
     """Per-frame weighted Pearson corr of each row Dr[...,l,:] against the consensus profile db,
     weighted by w (consensus similarity -> emphasise the near-cluster). Dr:(...,N,M) db,w:(...,M);
     leading axes are batch/panel axes, kept intact (rank-polymorphic, P2.1-style -- mirrors
-    kernelcore.moments.weighted_quantile's own last-axis convention). `w`/`db` are reduced over
+    kernelcore.panel.moments.weighted_quantile's own last-axis convention). `w`/`db` are reduced over
     their own last axis (M) with an explicit inserted row-axis (`w[..., None, :]`) rather than bare
     numpy broadcasting: bare `Dr * w` would (for batched input) align `w`'s BATCH axes against
     Dr's row axis N instead of against Dr's matching batch axes -- silently wrong, or a shape error
@@ -115,7 +115,7 @@ class EmbedderScorer:
         """Content equality, exact (atol=0) -- NOT the dataclass-default field-tuple `==`, which
         raises on the ndarray `emb` field (comparing two unequal-identity ndarrays via `==` yields
         an array, and tuple equality then tries to `bool()` it, ambiguous for >1 element). Mirrors
-        kernelcore.opinion.Opinion.__eq__; compatible with `slots=True` (a custom __eq__ is just
+        kernelcore.panel.opinion.Opinion.__eq__; compatible with `slots=True` (a custom __eq__ is just
         another class-body method, not an instance attribute)."""
         if not isinstance(other, EmbedderScorer):
             return NotImplemented
@@ -177,7 +177,7 @@ class AnomalyResult:
         """Content equality, exact (atol=0) -- NOT the dataclass-default field-tuple `==`, which
         raises on ndarray fields (comparing two unequal-identity ndarrays via `==` yields an
         array, and tuple equality then tries to `bool()` it, ambiguous for >1 element). Mirrors
-        kernelcore.opinion.Opinion.__eq__."""
+        kernelcore.panel.opinion.Opinion.__eq__."""
         if not isinstance(other, AnomalyResult):
             return NotImplemented
         return (

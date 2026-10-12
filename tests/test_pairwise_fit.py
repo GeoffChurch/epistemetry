@@ -10,9 +10,21 @@ import numpy as np
 import pytest
 import threadpoolctl
 
-from kernelcore.pairwise import (SPREAD_START, ComparisonData, Curvature, Design, PairwiseFit,
-                                 QualityScales, _Hyper, _penalized_ml, _start_theta, _unpack, fit,
-                                 fit_map, refit_parameters)
+from kernelcore.ratings.pairwise import (
+    SPREAD_START,
+    ComparisonData,
+    Curvature,
+    Design,
+    PairwiseFit,
+    QualityScales,
+    _Hyper,
+    _penalized_ml,
+    _start_theta,
+    _unpack,
+    fit,
+    fit_map,
+    refit_parameters,
+)
 from tests.pairwise_sim import data_of, simulate
 
 

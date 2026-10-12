@@ -1,4 +1,4 @@
-"""Shrinkage, against its closed forms (kernelcore.priors)."""
+"""Shrinkage, against its closed forms (kernelcore.stats.priors)."""
 from __future__ import annotations
 
 import math
@@ -6,7 +6,7 @@ import math
 import numpy as np
 import pytest
 
-from kernelcore.priors import PC_RATE, beta_shrink, pc_rate, shrink, shrink_chain
+from kernelcore.stats.priors import PC_RATE, beta_shrink, pc_rate, shrink, shrink_chain
 
 
 @pytest.mark.parametrize("u, alpha", [(1.0, 0.05), (0.5, 0.01), (3.0, 0.5)])

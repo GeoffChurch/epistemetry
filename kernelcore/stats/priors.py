@@ -2,7 +2,7 @@
 
 Three consumers need the same few lines (docs/superpowers/specs/2026-09-25-pairwise-priors-checks-
 design.md §2): a consumer's grader profiles, the random-effect spreads of
-`kernelcore.pairwise` (and through it a consumer's joint rating model), and this
+`kernelcore.ratings.pairwise` (and through it a consumer's joint rating model), and this
 package's own reliability weight, which the README lists as unvalidated -- a plug-in estimated
 without shrinkage.
 

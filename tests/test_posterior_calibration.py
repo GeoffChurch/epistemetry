@@ -14,7 +14,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from kernelcore.posterior import Sampling, sample
+from kernelcore.ratings.posterior import Sampling, sample
 from tests.pairwise_sim import (
     data_of,
     simulate_factors_from_prior,

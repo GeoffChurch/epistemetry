@@ -1,4 +1,4 @@
-"""The posterior of `kernelcore.pairwise`'s model, sampled.
+"""The posterior of `kernelcore.ratings.pairwise`'s model, sampled.
 
 a consumer's docs/specs/2026-09-22-benchmark-design.md §5 (amended
 2026-09-28) says why. `PairwiseFit` plugs the four random-effect spreads in at their mode, and
@@ -11,7 +11,7 @@ The model is `pairwise`'s, exactly. For a comparison by instrument s with item a
 eta = J theta, with theta = scale * z. Each item's quality is its residual plus its levels'
 effects, q_t = epsilon_t + sum over factors f of beta_f[level_f(t)] (spec §5, decisions 28-36):
 epsilon is N(0, sigma_epsilon^2) and each factor's level effects N(0, sigma_f^2), with those
-spreads the division of one total W^2 by `kernelcore.shares`, and W ~ Gamma(2) with its mode at
+spreads the division of one total W^2 by `kernelcore.stats.shares`, and W ~ Gamma(2) with its mode at
 QUALITY_SPREAD_MODE. The order advantage and the affinity bonus are N(0, BIAS_SD^2); each random
 effect is N(0, spread^2) with its spread drawn from a `SpreadPrior`. The random effects are
 NON-CENTERED (z standard normal, the spread a factor), which is the right geometry exactly where
@@ -34,11 +34,8 @@ from typing import Generic
 import numpy as np
 from scipy.special import expit
 
-from kernelcore import shares
-from kernelcore.candidate import Candidate
-from kernelcore.diagnostics import Diagnostics, diagnose
-from kernelcore.nuts import ChainResult, run_chain
-from kernelcore.pairwise import (
+from kernelcore.ratings.candidate import Candidate
+from kernelcore.ratings.pairwise import (
     BIAS_SD,
     QUALITY_SPREAD_MODE,
     QUALITY_SPREAD_START,
@@ -51,7 +48,10 @@ from kernelcore.pairwise import (
     Spread,
     Spreads,
 )
-from kernelcore.spread_priors import PENALIZED_COMPLEXITY, SpreadPrior
+from kernelcore.ratings.spread_priors import PENALIZED_COMPLEXITY, SpreadPrior
+from kernelcore.stats import shares
+from kernelcore.stats.diagnostics import Diagnostics, diagnose
+from kernelcore.stats.nuts import ChainResult, run_chain
 
 
 class Model:

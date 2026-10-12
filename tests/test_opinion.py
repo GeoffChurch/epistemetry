@@ -1,4 +1,4 @@
-"""Tests for kernelcore.opinion -- the mergeable Opinion object (BUILD-NEW: the per-cell
+"""Tests for kernelcore.panel.opinion -- the mergeable Opinion object (BUILD-NEW: the per-cell
 facet-fiber that consumer.scorer.consensus_anomaly builds transiently and discards becomes a
 stored, mergeable Opinion). Design doc: docs/superpowers/specs/2026-07-04-kernelcore-refactor-
 design.md §2 opinion.py / neural-free-mt.md §12.3 (both in the consumer repo).
@@ -43,12 +43,12 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from kernelcore.moments import frame_reliability, weighted_quantile
-from kernelcore.opinion import EMPTY, Opinion, merge
+from kernelcore.panel.moments import frame_reliability, weighted_quantile
+from kernelcore.panel.opinion import EMPTY, Opinion, merge
 
 # -------------------------------------------------------------------------------------------
 # 1. Reproduction -- the hard gate: Opinion's stored fiber must reproduce consensus_anomaly's
-#    (score, confidence, conflict) exactly (atol=0), via kernelcore.moments primitives applied
+#    (score, confidence, conflict) exactly (atol=0), via kernelcore.panel.moments primitives applied
 #    inline (the verdict()-style reduction itself is Task 1.8's job, not opinion.py's).
 # -------------------------------------------------------------------------------------------
 
@@ -75,7 +75,7 @@ _NOISE_FLOORS = np.array(
 
 def _reduce_like_consensus_anomaly(opinion: Opinion):
     """Re-derives consensus_anomaly's per-language reduction (weighted-median score / IQR
-    conflict / Σw confidence) from a stored Opinion via kernelcore.moments. This inline
+    conflict / Σw confidence) from a stored Opinion via kernelcore.panel.moments. This inline
     reduction is what Task 1.8's verdict.py will own permanently; it is reproduced here only to
     prove Opinion's stored fiber is sufficient, not to pre-build verdict.py."""
     _, N, _ = opinion.values.shape
@@ -96,7 +96,7 @@ def test_opinion_from_fiber_reproduces_consensus_anomaly():
     expected_confidence = np.array([4.0, 4.0, 0.0])
     expected_conflict = np.array([[8.0, 80.0], [0.0, 0.0], [np.nan, np.nan]])
 
-    # kernelcore.moments.frame_reliability, NOT the consumer's -- Task 1.2 proved them byte-
+    # kernelcore.panel.moments.frame_reliability, NOT the consumer's -- Task 1.2 proved them byte-
     # identical, and this committed test must not import consumer.
     weights = frame_reliability(_NOISE_FLOORS)
     opinion = Opinion.from_fiber(_SCORES, weights)
@@ -107,7 +107,7 @@ def test_opinion_from_fiber_reproduces_consensus_anomaly():
     np.testing.assert_array_equal(confidence, expected_confidence)
     np.testing.assert_array_equal(conflict, expected_conflict)
     # confidence is ALSO available for free as the cached sufficient stat, without touching
-    # kernelcore.moments at all -- this is the "cheap confidence" the design calls for.
+    # kernelcore.panel.moments at all -- this is the "cheap confidence" the design calls for.
     np.testing.assert_array_equal(opinion.sum_w, expected_confidence)
 
 

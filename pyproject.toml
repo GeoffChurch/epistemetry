@@ -1,15 +1,15 @@
 [project]
 name = "kernelcore"
 version = "0.0.3"
-description = "Panel measurement layer: many disagreeing instruments over shared items -> (score, confidence, conflict)."
+description = "Measurement under disagreement and uncertainty: panels of instruments, pairwise ratings, sequential experiment design."
 requires-python = ">=3.12"
 dependencies = ["numpy", "scipy", "threadpoolctl"]
 
 # No DATA optional-dependency groups: this package is data-AGNOSTIC. Corpus / run-artifact loaders
 # are consumer-specific (they encode each consumer's own data layout) and live in the consumer repo,
 # not here — see README "Boundaries". numpy and scipy are today's runtime dependencies (scipy for
-# kernelcore.pairwise's sparse Cholesky and L-BFGS-B); threadpoolctl pins BLAS to one thread around
-# the pairwise fit (see `kernelcore.pairwise.one_blas_thread`); the groups below are development
+# kernelcore.ratings.pairwise's sparse Cholesky and L-BFGS-B); threadpoolctl pins BLAS to one thread
+# around the pairwise fit (see `kernelcore.ratings.pairwise.one_blas_thread`); the groups below are development
 # tooling and are never needed to consume the package.
 
 [project.optional-dependencies]
@@ -22,8 +22,8 @@ dev = ["pytest", "mypy", "scipy-stubs"]
 requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
-[tool.setuptools]
-packages = ["kernelcore"]
+[tool.setuptools.packages.find]
+include = ["kernelcore", "kernelcore.*"]
 
 [tool.setuptools.package-data]
 # The marker that tells a consumer's type checker to read these annotations (PEP 561).
@@ -65,6 +65,7 @@ files = [
     "tests/test_posterior_factors.py",
     "tests/test_posterior_calibration.py",
     "tests/test_value.py",
+    "tests/test_layout.py",
 ]
 
 [[tool.mypy.overrides]]

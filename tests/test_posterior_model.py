@@ -9,10 +9,10 @@ import numpy as np
 from scipy import stats
 from scipy.special import expit
 
-from kernelcore.pairwise import BIAS_SD, QUALITY_SPREAD_MODE, Design
-from kernelcore.posterior import Model
-from kernelcore.priors import PC_RATE
-from kernelcore.spread_priors import PENALIZED_COMPLEXITY
+from kernelcore.ratings.pairwise import BIAS_SD, QUALITY_SPREAD_MODE, Design
+from kernelcore.ratings.posterior import Model
+from kernelcore.ratings.spread_priors import PENALIZED_COMPLEXITY
+from kernelcore.stats.priors import PC_RATE
 from tests.pairwise_sim import data_of, reference_problem, simulate
 
 REFERENCE = Path(__file__).parent / "data" / "autodiff_gradient.json"

@@ -1,4 +1,4 @@
-"""Tests for kernelcore.anchor -- THE ANCHOR AXIS, BUILD-NEW (docs/superpowers/specs/
+"""Tests for kernelcore.panel.anchor -- THE ANCHOR AXIS, BUILD-NEW (docs/superpowers/specs/
 2026-07-04-kernelcore-refactor-design.md, in the consumer repo, §2 anchor.py + §1 red-team
 Option-B correction; Task 1.7). Unlike residual.py/spectral.py/coherence.py (verbatim relocations
 of already-named functions), `forward_accuracy` and `anchored_confirm` do not exist as named,
@@ -56,9 +56,9 @@ from __future__ import annotations
 
 import numpy as np
 
-from kernelcore.anchor import anchored_confirm, forward_accuracy
-from kernelcore.moments import frame_reliability
-from kernelcore.residual import two_way_spike
+from kernelcore.panel.anchor import anchored_confirm, forward_accuracy
+from kernelcore.panel.moments import frame_reliability
+from kernelcore.panel.residual import two_way_spike
 
 # ---------------------------------------------------------------------------------------------
 # forward_accuracy -- the ABS location (concept_space.py:21)

@@ -1,7 +1,8 @@
 """The recalibration layer (docs/superpowers/specs/2026-10-11-decision-layer-design.md §1 and §3, step 3): pools of
-standardized errors and revisions from held-out groups, recalibrated draws, and the calibration utilities. The
-synthetic generator reproduces the failure measured on a consumer's learning curves: spike-and-slab errors
-shared by the units of one arm, against which a Gaussian predictive with the right variance is still miscalibrated."""
+standardized errors and revisions from held-out groups, and recalibrated draws (the PIT and the grouped folds it
+uses are model checks, tested in test_checks.py). The synthetic generator reproduces the failure measured on
+a consumer's learning curves: spike-and-slab errors shared by the units of one arm, against which a Gaussian
+predictive with the right variance is still miscalibrated."""
 from __future__ import annotations
 
 import math
@@ -9,9 +10,10 @@ import math
 import numpy as np
 import pytest
 
-from kernelcore.belief import GaussianRevision
-from kernelcore.calibrate import ErrorPool, RevisionPool, held_out_folds, pit, pit_shares, recalibrated_draws
-from kernelcore.decide import ThreeWay, gaussian_draws, value
+from kernelcore.design.belief import GaussianRevision
+from kernelcore.design.calibrate import ErrorPool, RevisionPool, recalibrated_draws
+from kernelcore.design.decide import ThreeWay, gaussian_draws, value
+from kernelcore.stats.checks import held_out_folds, pit, pit_shares
 
 SPIKE_SD, SLAB_P = 0.3, 0.1
 SLAB_SD = math.sqrt((1 - (1 - SLAB_P) * SPIKE_SD ** 2) / SLAB_P)      # unit variance overall
@@ -91,16 +93,3 @@ def test_a_standard_normal_pool_reproduces_the_gaussian_value() -> None:
     gc, gs, gi = gaussian_draws(rev, np.random.default_rng(4), outer=4000, inner=400)
     v_gauss = value(target, gc, gs, gi, blocks=20)
     assert abs(v_recal.value - v_gauss.value) < 4 * math.hypot(v_recal.se, v_gauss.se) + 3e-3
-
-
-def test_held_out_folds_keep_a_group_together_and_are_seeded() -> None:
-    groups = [f"g{i % 37}" for i in range(500)]
-    folds = held_out_folds(groups, k=5, seed=7)
-    assert set(folds) == set(groups) and set(folds.values()) == set(range(5))
-    assert folds == held_out_folds(list(reversed(groups)), k=5, seed=7)
-    assert folds != held_out_folds(groups, k=5, seed=8)
-
-
-def test_pit_and_its_shares() -> None:
-    assert pit(np.array([0.0, 1.0, 2.0, 3.0]), 2.5) == 0.75
-    np.testing.assert_allclose(pit_shares(np.array([0.1, 0.3, 0.5, 0.7, 0.9]), bins=5), 0.2)

@@ -1,4 +1,4 @@
-"""Tests for kernelcore.spectral -- GENERATOR 2 (the difference-spectrum affine-fit + SVD read),
+"""Tests for kernelcore.panel.spectral -- GENERATOR 2 (the difference-spectrum affine-fit + SVD read),
 relocated 1:1 VERBATIM from consumer/geometry.py (Task 1.5 of
 a consumer's docs/superpowers/specs/2026-07-04-kernelcore-refactor-design.md, in the consumer repo). Unlike
 residual.py (Task 1.4, which combined two source files and so earned a new provenance docstring),
@@ -68,7 +68,7 @@ Comparisons are exact equality on `dataclasses.asdict(result)` dicts (atol=0): i
 on identical inputs are bit-reproducible on the same numpy version/hardware (already validated
 in-repo by Task 1.4's coembedding_em test, which pins raw np.linalg.eigh output the same way), so
 any drift from a byte-identical copy shows up immediately. NOTE: comparing DATACLASS INSTANCES
-directly across the two modules (kernelcore.spectral.DifferenceSpectrum vs
+directly across the two modules (kernelcore.panel.spectral.DifferenceSpectrum vs
 consumer.geometry.DifferenceSpectrum) would NOT work even for identical field values -- the
 generated `__eq__` short-circuits on `other.__class__ is self.__class__`, which is False for two
 independently-defined dataclasses of the same shape -- so every comparison below goes through
@@ -81,7 +81,7 @@ import dataclasses
 import numpy as np
 import pytest
 
-from kernelcore.spectral import DifferenceSpectrum, _participation_ratio, difference_spectrum
+from kernelcore.panel.spectral import DifferenceSpectrum, _participation_ratio, difference_spectrum
 
 from tests._frozen import assert_frozen
 

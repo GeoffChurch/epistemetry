@@ -26,7 +26,7 @@ from typing import Any
 import numpy as np
 
 from kernelcore._shape import Float
-from kernelcore.decide import Valuation
+from kernelcore.design.decide import Valuation
 
 
 def audit_share_for_information(rho: float, *, keep: float) -> float:
