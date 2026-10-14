@@ -7,7 +7,8 @@ instead: after each result they read it against the belief held just before it, 
 campaign and a replay of its recorded readings cannot disagree about when it asked.
 
     unexpected   `Surprise` (a result's standardized predictive error past a bound), `CalibrationDrift` (the recent
-                 errors' root mean square outside a band around 1: the belief is too sure, or too unsure)
+                 errors' root mean square too far above 1, the belief too sure, or too far below, too unsure; each
+                 side its own tolerance)
     significant  `SettledFlip` (a call that was settled before this result, by the share of draws agreeing with
                  it, changed with it), `DecisionChange` (any call changed: chatty while a belief is wide),
                  `LevelShift` (one result moved the target's level by more than a fraction)
@@ -147,16 +148,22 @@ class LevelShift:
 
 @dataclass(frozen=True)
 class CalibrationDrift:
-    """Met when the root mean square of the last `window` standardized errors lies more than `band` from 1 (a
-    calibrated belief's): above, the belief is too sure; below, too unsure. Not met before the window is full."""
+    """Met when the root mean square of the last `window` standardized errors lies more than `too_sure` above 1 (a
+    calibrated belief's: the belief is too sure, and calls settle early) or more than `too_unsure` below it (too unsure:
+    runs spent where they teach little). The sides are separate because they cost differently: a campaign that keeps
+    its prior wide on purpose loosens the second without loosening the first. `too_unsure` is at most 1, where the
+    lower side can never be met. Not met before the window is full."""
 
     window: int
-    band: float
+    too_sure: float
+    too_unsure: float
 
     def __post_init__(self) -> None:
         if self.window < 1:
             raise ValueError(f"window must be at least 1, got {self.window}")
-        _positive("band", self.band)
+        _positive("too_sure", self.too_sure)
+        if not 0.0 < self.too_unsure <= 1.0:
+            raise ValueError(f"too_unsure must be in (0, 1], got {self.too_unsure}")
 
     def reading(self, o: Outcome) -> dict[str, float]:
         recent = o.recent_z[-self.window:]
@@ -165,10 +172,12 @@ class CalibrationDrift:
 
     def met_reading(self, r: Recorded) -> bool:
         rms, n = r["rms_recent_z"], r["n_recent"]
-        return rms is not None and n is not None and n >= self.window and abs(rms - 1.0) > self.band
+        return (rms is not None and n is not None and n >= self.window
+                and (rms > 1.0 + self.too_sure or rms < 1.0 - self.too_unsure))
 
     def record(self) -> dict[str, object]:
-        return {"escalate": "calibration_drift", "window": self.window, "band": self.band}
+        return {"escalate": "calibration_drift", "window": self.window, "too_sure": self.too_sure,
+                "too_unsure": self.too_unsure}
 
 
 @dataclass(frozen=True)

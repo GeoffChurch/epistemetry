@@ -42,12 +42,23 @@ def test_a_level_shift_is_met_when_one_result_moves_the_objective_by_more_than_t
 
 
 def test_calibration_drift_needs_a_full_window_and_reads_the_rms_of_recent_standardized_errors() -> None:
-    rule = CalibrationDrift(window=4, band=0.5)
+    rule = CalibrationDrift(window=4, too_sure=0.5, too_unsure=0.5)
     assert not rule.met_reading(recorded(rule.reading(_outcome([0.0], recent=(3.0, 3.0, 3.0)))))   # window not full
     assert not rule.met_reading(recorded(rule.reading(_outcome([0.0], recent=(1.0, -1.0, 1.2, -0.8)))))
     r = rule.reading(_outcome([0.0], recent=(2.0, -2.0, 2.0, -2.0)))
     assert r["rms_recent_z"] == pytest.approx(2.0) and rule.met_reading(recorded(r))
-    assert rule.met_reading(recorded(rule.reading(_outcome([0.0], recent=(0.1, -0.1, 0.1, 0.0)))))  # too narrow
+    assert rule.met_reading(recorded(rule.reading(_outcome([0.0], recent=(0.1, -0.1, 0.1, 0.0)))))  # too unsure
+
+
+def test_calibration_drift_has_a_tolerance_on_each_side() -> None:
+    """Too sure is a danger (calls settle early), too unsure a cost (runs spent where they teach little), so a campaign
+    keeping its prior wide on purpose loosens the second side without loosening the first."""
+    rule = CalibrationDrift(window=4, too_sure=0.5, too_unsure=0.9)
+    assert rule.met_reading(recorded(rule.reading(_outcome([0.0], recent=(2.0, -2.0, 2.0, -2.0)))))        # 2 > 1.5
+    assert not rule.met_reading(recorded(rule.reading(_outcome([0.0], recent=(1.4, -1.4, 1.4, -1.4)))))
+    assert not rule.met_reading(recorded(rule.reading(_outcome([0.0], recent=(0.3, -0.3, 0.3, -0.3)))))    # 0.3 > 0.1
+    assert rule.met_reading(recorded(rule.reading(_outcome([0.0], recent=(0.05, -0.05, 0.05, 0.0)))))      # < 0.1
+    assert rule.record() == {"escalate": "calibration_drift", "window": 4, "too_sure": 0.5, "too_unsure": 0.9}
 
 
 def test_any_of_records_every_rule_s_reading_and_is_met_when_one_is() -> None:
@@ -62,8 +73,10 @@ def test_a_reading_that_could_not_be_computed_never_escalates() -> None:
 
 
 @pytest.mark.parametrize("make", [lambda: Surprise(bound=0.0), lambda: LevelShift(fraction=math.inf),
-                                  lambda: CalibrationDrift(window=0, band=0.5),
-                                  lambda: CalibrationDrift(window=3, band=-1.0)])
+                                  lambda: CalibrationDrift(window=0, too_sure=0.5, too_unsure=0.5),
+                                  lambda: CalibrationDrift(window=3, too_sure=-1.0, too_unsure=0.5),
+                                  lambda: CalibrationDrift(window=3, too_sure=0.5, too_unsure=0.0),
+                                  lambda: CalibrationDrift(window=3, too_sure=0.5, too_unsure=1.5)])
 def test_every_bound_is_required_and_checked(make) -> None:
     with pytest.raises(ValueError):
         make()
