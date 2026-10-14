@@ -18,7 +18,7 @@ from epistemetry.stats.belief import LinearGaussian
 def _outcome(z, *, before=(0,), after=(0,), level_before=1.0, level_after=1.0, recent=()) -> Outcome:
     return Outcome(label="m", z=np.array(z, dtype=float), decided_before=np.array(before),
                    decided_after=np.array(after), level_before=level_before, level_after=level_after,
-                   recent_z=np.array(recent, dtype=float))
+                   recent_z=np.array(recent, dtype=float), confidence_before=np.ones(len(before)))
 
 
 def test_surprise_is_met_when_a_result_is_further_than_its_bound_from_what_the_belief_expected() -> None:
@@ -87,3 +87,32 @@ def test_an_outcome_standardizes_each_result_by_the_belief_before_it_and_compare
     assert o.level_after < o.level_before
     assert o.recent_z.tolist() == pytest.approx([0.3, 4.0])           # this result joins the recent window
     assert Surprise(bound=3.0).met_reading(recorded(Surprise(bound=3.0).reading(o)))
+
+
+def test_a_settled_flip_needs_a_call_that_was_confident_before_and_changed() -> None:
+    from epistemetry.design.escalate import SettledFlip
+    rule = SettledFlip(confidence=0.9)
+    o = Outcome(label="m", z=np.array([0.0]), decided_before=np.array([1, 0, -1]), decided_after=np.array([1, 1, 1]),
+                level_before=1.0, level_after=1.0, recent_z=np.array([0.0]),
+                confidence_before=np.array([0.99, 0.95, 0.6]))
+    r = rule.reading(o)
+    assert r == {"settled_flips": 1.0} and rule.met_reading(recorded(r))     # call 1 flipped at 0.95; call 2 was open
+    calm = Outcome(label="m", z=np.array([0.0]), decided_before=np.array([1, 0]), decided_after=np.array([1, 1]),
+                   level_before=1.0, level_after=1.0, recent_z=np.array([0.0]), confidence_before=np.array([0.99, 0.7]))
+    assert not rule.met_reading(recorded(rule.reading(calm)))
+
+
+def test_an_outcome_records_each_call_s_confidence_before_the_result() -> None:
+    """The share of the draws before the result whose own decision is the decided one: one unit N(0, 4) against the
+    level 1 is decided `not above` with probability P(X <= 1) = 0.69."""
+    before, after = _one_unit(np.nan, present=False), _one_unit(8.0, present=True)
+    o = outcome(before, after, np.array([True]), target=LevelSet(threshold=1.0), functionals=np.eye(1),
+                rng=np.random.default_rng(0), draws=20000, recent_z=np.array([]), label="u")
+    assert o.confidence_before.tolist() == pytest.approx([0.6915], abs=0.01)
+
+
+def test_a_settled_flip_s_confidence_is_a_probability() -> None:
+    from epistemetry.design.escalate import SettledFlip
+    for bad in (0.0, 1.5):
+        with pytest.raises(ValueError):
+            SettledFlip(confidence=bad)

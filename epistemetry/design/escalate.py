@@ -8,8 +8,9 @@ campaign and a replay of its recorded readings cannot disagree about when it ask
 
     unexpected   `Surprise` (a result's standardized predictive error past a bound), `CalibrationDrift` (the recent
                  errors' root mean square outside a band around 1: the belief is too sure, or too unsure)
-    significant  `DecisionChange` (a call the target makes changed with this result), `LevelShift` (one result moved
-                 the target's level by more than a fraction)
+    significant  `SettledFlip` (a call that was settled before this result, by the share of draws agreeing with
+                 it, changed with it), `DecisionChange` (any call changed: chatty while a belief is wide),
+                 `LevelShift` (one result moved the target's level by more than a fraction)
 
 `AnyOf` combines them and records every reading. `outcome` builds what they read from the beliefs before and after a
 measurement. Every bound is required."""
@@ -38,8 +39,9 @@ def _positive(name: str, x: float) -> None:
 @dataclass(frozen=True, eq=False)
 class Outcome:
     """One result read against the belief before it: each new measurement's standardized predictive error `z`, the
-    target's decisions and level before and after, and the recent standardized errors this one ends (the window a
-    drift rule reads). Not comparable with `==`: it holds arrays."""
+    target's decisions and level before and after, each call's confidence before (the share of the draws whose own
+    decision is the decided one), and the recent standardized errors this one ends (the window a drift rule reads).
+    Not comparable with `==`: it holds arrays."""
 
     label: str
     z: Float[np.ndarray, "k"]
@@ -48,6 +50,7 @@ class Outcome:
     level_before: float
     level_after: float
     recent_z: Float[np.ndarray, "r"]
+    confidence_before: Float[np.ndarray, "q"]
 
 
 class EscalateRule(Protocol):
@@ -95,6 +98,29 @@ class DecisionChange:
 
     def record(self) -> dict[str, object]:
         return {"escalate": "decision_change"}
+
+
+@dataclass(frozen=True)
+class SettledFlip:
+    """Met when a call whose decision had at least `confidence` of the draws behind it before the result changed with
+    it: a finding, where `DecisionChange` also counts the open calls a wide belief keeps reshuffling."""
+
+    confidence: float
+
+    def __post_init__(self) -> None:
+        if not 0.0 < self.confidence <= 1.0:
+            raise ValueError(f"confidence is a probability in (0, 1], got {self.confidence}")
+
+    def reading(self, o: Outcome) -> dict[str, float]:
+        settled = o.confidence_before >= self.confidence
+        return {"settled_flips": float((settled & (o.decided_before != o.decided_after)).sum())}
+
+    def met_reading(self, r: Recorded) -> bool:
+        n = r["settled_flips"]
+        return n is not None and n >= 1
+
+    def record(self) -> dict[str, object]:
+        return {"escalate": "settled_flip", "confidence": self.confidence}
 
 
 @dataclass(frozen=True)
@@ -177,6 +203,11 @@ def outcome(before: LinearGaussian, after: LinearGaussian, take: np.ndarray, *, 
     z = (after.values[new] - mean) / np.sqrt(np.diag(cov))
     d_before = predictive_draws(before, functionals, rng, draws=draws)
     d_after = predictive_draws(after, functionals, rng, draws=draws)
-    return Outcome(label=label, z=z, decided_before=target.decide(d_before), decided_after=target.decide(d_after),
+    decided = target.decide(d_before)
+    # Each draw decided on its own, one at a time (a target's `decide` reads its draws on axis 0 or -2, so a batch of
+    # one-draw sets is not portable across targets): the share agreeing with the decision.
+    per_draw = np.stack([np.asarray(target.decide(d_before[i:i + 1])) for i in range(len(d_before))])
+    return Outcome(label=label, z=z, decided_before=decided, decided_after=target.decide(d_after),
                    level_before=float(target.risk(d_before)), level_after=float(target.risk(d_after)),
-                   recent_z=np.concatenate([recent_z, z]))
+                   recent_z=np.concatenate([recent_z, z]),
+                   confidence_before=np.asarray((per_draw == decided).mean(axis=0), dtype=float))
