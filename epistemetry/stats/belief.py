@@ -175,6 +175,25 @@ class LinearGaussian:
         return GaussianRevision(centre=F @ now.mean, cov_now=(cov_now + cov_now.T) / 2,
                                 cov_after=(cov_after + cov_after.T) / 2, shift_cov=(shift + shift.T) / 2)
 
+    def predictive(self, action: np.ndarray) -> tuple[Float[np.ndarray, "k"], Float[np.ndarray, "k k"]]:
+        """The joint predictive of the measurements `action` adds, given those present: the conditional of the
+        joint Gaussian of every measurement (y = rows @ units + noise), noise correlations with present measurements
+        included. What a result is standardized against when it arrives (`epistemetry.design.escalate`). Refuses a
+        measurement before its predecessor, as `revise` does."""
+        after = self._after(action)
+        new = after & ~self.present
+        p = self.present
+        Hn = self.rows[new]
+        mean = Hn @ self.prior_mean
+        cov = Hn @ self.prior_cov @ Hn.T + self.noise_cov[np.ix_(new, new)]
+        if p.any():
+            H = self.rows[p]
+            S = H @ self.prior_cov @ H.T + self.noise_cov[np.ix_(p, p)]
+            C = Hn @ self.prior_cov @ H.T + self.noise_cov[np.ix_(new, p)]
+            mean = mean + C @ np.linalg.solve(S, self.values[p] - H @ self.prior_mean)
+            cov = cov - C @ np.linalg.solve(S, C.T)
+        return mean, (cov + cov.T) / 2
+
     def believe(self, action: np.ndarray) -> LinearGaussian:
         """The predictive mean of a measurement taken here includes its noise correlation with present measurements
         (a run's later forecast shares its earlier forecast's error), so it is not rows @ posterior mean."""

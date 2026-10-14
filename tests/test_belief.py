@@ -175,3 +175,39 @@ def test_covariances_must_be_positive_semidefinite() -> None:
     with pytest.raises(ValueError, match="positive semidefinite"):
         LinearGaussian(prior_mean=np.zeros(4), prior_cov=np.eye(4), rows=ROWS, values=np.zeros(8),
                        noise_cov=-(A @ A.T), present=NOW, predecessor=PREDECESSOR)
+
+
+def test_the_predictive_of_new_measurements_is_their_joint_gaussian_conditional() -> None:
+    """What a measurement not yet taken is expected to read, given those taken: the conditional of the joint
+    Gaussian of every measurement (y = H x + e), against which an escalation rule standardizes the result."""
+    A = _noise_map(11)
+    b = _belief(np.random.default_rng(11).normal(size=8), NOW, A)
+    take = np.zeros(8, dtype=bool)
+    take[[4, 6, 7]] = True
+    mean, cov = b.predictive(take)
+    full = b.rows @ b.prior_cov @ b.rows.T + b.noise_cov
+    mu = b.rows @ b.prior_mean
+    p, t = b.present, take & ~b.present
+    s_tp, s_pp = full[np.ix_(t, p)], full[np.ix_(p, p)]
+    np.testing.assert_allclose(mean, mu[t] + s_tp @ np.linalg.solve(s_pp, b.values[p] - mu[p]), atol=1e-10)
+    np.testing.assert_allclose(cov, full[np.ix_(t, t)] - s_tp @ np.linalg.solve(s_pp, s_tp.T), atol=1e-10)
+
+
+def test_with_nothing_taken_the_predictive_is_the_prior_predictive() -> None:
+    A = _noise_map(12)
+    b = _belief(np.zeros(8), np.zeros(8, dtype=bool), A)
+    take = np.zeros(8, dtype=bool)
+    take[[0, 7]] = True
+    mean, cov = b.predictive(take)
+    np.testing.assert_allclose(mean, (b.rows @ b.prior_mean)[take], atol=1e-12)
+    full = b.rows @ b.prior_cov @ b.rows.T + b.noise_cov
+    np.testing.assert_allclose(cov, full[np.ix_(take, take)], atol=1e-12)
+
+
+def test_the_predictive_refuses_a_measurement_before_its_predecessor() -> None:
+    A = _noise_map(13)
+    b = _belief(np.zeros(8), np.zeros(8, dtype=bool), A)
+    take = np.zeros(8, dtype=bool)
+    take[4] = True
+    with pytest.raises(ValueError, match="predecessor"):
+        b.predictive(take)

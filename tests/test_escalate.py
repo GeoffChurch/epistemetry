@@ -1,0 +1,89 @@
+"""Escalation (`epistemetry.design.escalate`): when an adaptive campaign should stop deciding for itself and ask. A
+belief cannot value repairing itself, so asking is not an action the decision layer can price; these rules are model
+criticism, reading each result against the belief held just before it, in the stopping rules' shape: a flat reading
+(recorded in a ledger), and a decision from the reading alone."""
+from __future__ import annotations
+
+import math
+
+import numpy as np
+import pytest
+
+from epistemetry.design.decide import LevelSet, recorded
+from epistemetry.design.escalate import (AnyOf, CalibrationDrift, DecisionChange, LevelShift, Outcome, Surprise,
+                                         outcome)
+from epistemetry.stats.belief import LinearGaussian
+
+
+def _outcome(z, *, before=(0,), after=(0,), level_before=1.0, level_after=1.0, recent=()) -> Outcome:
+    return Outcome(label="m", z=np.array(z, dtype=float), decided_before=np.array(before),
+                   decided_after=np.array(after), level_before=level_before, level_after=level_after,
+                   recent_z=np.array(recent, dtype=float))
+
+
+def test_surprise_is_met_when_a_result_is_further_than_its_bound_from_what_the_belief_expected() -> None:
+    rule = Surprise(bound=3.0)
+    assert not rule.met_reading(recorded(rule.reading(_outcome([0.5, -2.9]))))
+    assert rule.met_reading(recorded(rule.reading(_outcome([0.5, -3.1]))))
+    assert rule.reading(_outcome([0.5, -3.1])) == {"max_abs_z": pytest.approx(3.1)}
+
+
+def test_a_decision_change_is_met_when_any_call_differs_after_the_result() -> None:
+    rule = DecisionChange()
+    assert not rule.met_reading(recorded(rule.reading(_outcome([0.0], before=(1, 0, -1), after=(1, 0, -1)))))
+    r = rule.reading(_outcome([0.0], before=(1, 0, -1), after=(1, 1, -1)))
+    assert r == {"decisions_changed": 1.0} and rule.met_reading(recorded(r))
+
+
+def test_a_level_shift_is_met_when_one_result_moves_the_objective_by_more_than_the_fraction() -> None:
+    rule = LevelShift(fraction=0.2)
+    assert not rule.met_reading(recorded(rule.reading(_outcome([0.0], level_before=10.0, level_after=9.0))))
+    assert rule.met_reading(recorded(rule.reading(_outcome([0.0], level_before=10.0, level_after=7.5))))
+
+
+def test_calibration_drift_needs_a_full_window_and_reads_the_rms_of_recent_standardized_errors() -> None:
+    rule = CalibrationDrift(window=4, band=0.5)
+    assert not rule.met_reading(recorded(rule.reading(_outcome([0.0], recent=(3.0, 3.0, 3.0)))))   # window not full
+    assert not rule.met_reading(recorded(rule.reading(_outcome([0.0], recent=(1.0, -1.0, 1.2, -0.8)))))
+    r = rule.reading(_outcome([0.0], recent=(2.0, -2.0, 2.0, -2.0)))
+    assert r["rms_recent_z"] == pytest.approx(2.0) and rule.met_reading(recorded(r))
+    assert rule.met_reading(recorded(rule.reading(_outcome([0.0], recent=(0.1, -0.1, 0.1, 0.0)))))  # too narrow
+
+
+def test_any_of_records_every_rule_s_reading_and_is_met_when_one_is() -> None:
+    rule = AnyOf(rules=(Surprise(bound=3.0), DecisionChange()))
+    r = rule.reading(_outcome([0.2], before=(0,), after=(1,)))
+    assert set(r) == {"max_abs_z", "decisions_changed"} and rule.met_reading(recorded(r))
+    assert [x["escalate"] for x in rule.record()["rules"]] == ["surprise", "decision_change"]
+
+
+def test_a_reading_that_could_not_be_computed_never_escalates() -> None:
+    assert not Surprise(bound=3.0).met_reading({"max_abs_z": None})
+
+
+@pytest.mark.parametrize("make", [lambda: Surprise(bound=0.0), lambda: LevelShift(fraction=math.inf),
+                                  lambda: CalibrationDrift(window=0, band=0.5),
+                                  lambda: CalibrationDrift(window=3, band=-1.0)])
+def test_every_bound_is_required_and_checked(make) -> None:
+    with pytest.raises(ValueError):
+        make()
+
+
+def _one_unit(value: float, *, present: bool) -> LinearGaussian:
+    return LinearGaussian(prior_mean=np.array([0.0]), prior_cov=np.array([[4.0]]), rows=np.array([[1.0]]),
+                          values=np.array([value if present else np.nan]), noise_cov=np.array([[0.0]]),
+                          present=np.array([present]), predecessor=np.array([-1]))
+
+
+def test_an_outcome_standardizes_each_result_by_the_belief_before_it_and_compares_the_decisions() -> None:
+    """One unit with prior N(0, 4), read exactly: a reading of 8 is 4 sd out; the call `above 1` flips from no to
+    yes; the level (the call's risk) falls."""
+    before, after = _one_unit(np.nan, present=False), _one_unit(8.0, present=True)
+    take = np.array([True])
+    o = outcome(before, after, take, target=LevelSet(threshold=1.0), functionals=np.eye(1),
+                rng=np.random.default_rng(0), draws=4000, recent_z=np.array([0.3]), label="unit 0")
+    assert o.z.tolist() == pytest.approx([4.0])
+    assert o.decided_before.tolist() == [False] and o.decided_after.tolist() == [True]
+    assert o.level_after < o.level_before
+    assert o.recent_z.tolist() == pytest.approx([0.3, 4.0])           # this result joins the recent window
+    assert Surprise(bound=3.0).met_reading(recorded(Surprise(bound=3.0).reading(o)))
