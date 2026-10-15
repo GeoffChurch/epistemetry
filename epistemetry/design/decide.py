@@ -124,6 +124,53 @@ class LevelSet:
         return np.asarray((draws > self.threshold).mean(0) > 0.5)
 
 
+#: `AdoptKeepAsk`'s calls, ordered as `ThreeWay`'s worse, within and better.
+KEEP, ASK, ADOPT = -1, 0, 1
+
+
+@dataclass(frozen=True)
+class AdoptKeepAsk:
+    """Adopt an arm over the base when its gain is worth its extra cost at every rate in [low, high], keep the base
+    when it is worth it at none, and ask when the call turns on the rate: a question for the owner in units they can
+    judge, this much gain for this much more cost (GeoffChurch/REU_Slum_Optimization's seqscreen, whose rate in
+    quality per GPU-second is known only within a bracket). The functionals are the arms' gains, then their extra
+    costs in the same order: 2m of them for m arms. Arm j is worth adopting at rate r when g_j > r c_j, which is
+    linear in r, so it holds at every rate in the bracket exactly when it holds at both ends; a cheaper arm (c_j < 0)
+    may be adopted at a small loss. Each arm's decision is its likeliest call (`KEEP`, `ASK`, `ADOPT`), and the risk
+    the sum over arms of the probability of the other calls, as `ThreeWay`'s."""
+
+    low: float
+    high: float
+
+    def __post_init__(self) -> None:
+        if not (math.isfinite(self.low) and math.isfinite(self.high) and 0.0 <= self.low < self.high):
+            raise ValueError(f"the rate bracket must be finite, with 0 <= low < high; got [{self.low}, {self.high}]")
+
+    def _calls(self, draws: np.ndarray) -> np.ndarray:
+        """(..., d, 2m) draws -> (..., d, m): each draw's call per arm."""
+        p = draws.shape[-1]
+        if p % 2:
+            raise ValueError(f"the functionals are the arms' gains, then their extra costs: an even number, got {p}")
+        g, c = draws[..., :p // 2], draws[..., p // 2:]
+        at_low, at_high = g - self.low * c, g - self.high * c
+        return np.where(np.minimum(at_low, at_high) > 0, ADOPT,
+                        np.where(np.maximum(at_low, at_high) < 0, KEEP, ASK))
+
+    def _fractions(self, draws: np.ndarray) -> np.ndarray:
+        calls = self._calls(draws)
+        return np.stack([(calls == KEEP).mean(-2), (calls == ASK).mean(-2), (calls == ADOPT).mean(-2)], -1)
+
+    def risk(self, draws: np.ndarray) -> np.ndarray:
+        return np.asarray((1 - self._fractions(draws).max(-1)).sum(-1))
+
+    def regret(self, draws: np.ndarray) -> np.ndarray:
+        decided = self._fractions(draws).argmax(-1) - 1                        # (..., m)
+        return np.asarray((self._calls(draws) != decided[..., None, :]).sum(-1))
+
+    def decide(self, draws: np.ndarray) -> np.ndarray:
+        return np.asarray(self._fractions(draws).argmax(-1) - 1)
+
+
 # ---- values --------------------------------------------------------------------------------------------------------
 
 def location_scale(centres: Float[np.ndarray, "o p"], scales: Float[np.ndarray, "o p"],

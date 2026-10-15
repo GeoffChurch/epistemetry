@@ -10,13 +10,10 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from tests.conftest import SHAPE_CHECKING_ACTIVE
+from tests import conftest
 from epistemetry.panel.redundancy import frame_gram
 
-pytestmark = pytest.mark.skipif(
-    not SHAPE_CHECKING_ACTIVE,
-    reason="shape checking needs the optional extra: pip install -e '.[shapecheck]'",
-)
+pytestmark = pytest.mark.skipif(conftest.SHAPE_CHECKING_OFF is not None, reason=str(conftest.SHAPE_CHECKING_OFF))
 
 
 def test_inconsistent_named_dimension_is_caught():

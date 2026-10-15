@@ -3,8 +3,9 @@
 A finished design holds every unit's outcome under every arm (a city block's gain under each variant; a seed's final
 score) and what observing each unit cost. Its own calls, made on all of it, are the truth a policy's calls are judged
 against. `replay` runs a policy over many orders of the units: in each, the policy sees units in that order and says
-how many more to observe, until it stops; it is charged what those units cost and its calls are compared with the
-calls it makes on the whole design. Two policies replayed on the same orders are compared order by order, which is
+how many more to observe, until it stops; it is charged what those units cost and its calls are scored against the
+calls it makes on the whole design (`Scoring`: `Exact`, or `AsksApart` for a target that can ask the owner, such as
+`epistemetry.design.decide.AdoptKeepAsk`, whose asks are questions rather than errors). Two policies replayed on the same orders are compared order by order, which is
 what an adoption test reads ("does the new policy beat the one in use, at what cost").
 
 `ValueOfMoreUnits` is the decision layer's own policy: after a floor of units, it values observing the next h units
@@ -64,15 +65,43 @@ class Policy(Protocol):
         ...
 
 
+class Scoring(Protocol):
+    def score(self, calls: np.ndarray, full: np.ndarray) -> tuple[int, int]:
+        """A run's calls against the whole design's: (wrong calls, asks)."""
+        ...
+
+
+@dataclass(frozen=True)
+class Exact:
+    """Every call that differs from the whole design's is wrong; nothing is an ask."""
+
+    def score(self, calls: np.ndarray, full: np.ndarray) -> tuple[int, int]:
+        return int(np.sum(calls != full)), 0
+
+
+@dataclass(frozen=True)
+class AsksApart:
+    """A call of `ask` (`epistemetry.design.decide.ASK`, say) is a question for the owner, counted apart and never
+    wrong; a definite call is wrong when it differs from the whole design's, including where the whole design asks
+    (it answered a question that turns on what only the owner knows)."""
+
+    ask: int
+
+    def score(self, calls: np.ndarray, full: np.ndarray) -> tuple[int, int]:
+        asked = calls == self.ask
+        return int(np.sum(~asked & (calls != full))), int(np.sum(asked))
+
+
 @dataclass(frozen=True, eq=False)
 class Run:
-    """One order's replay: how many units the policy observed, what they cost, its calls, and how many of them differ
-    from its calls on the whole design."""
+    """One order's replay: how many units the policy observed, what they cost, its calls, how many of them are wrong
+    against its calls on the whole design, and how many ask the owner (`Scoring`)."""
 
     units: int
     cost: float
     calls: np.ndarray
     wrong: int
+    asks: int
 
 
 @dataclass(frozen=True, eq=False)
@@ -98,10 +127,16 @@ class Replay:
         """The share of runs with at least one wrong call."""
         return float(np.mean([r.wrong > 0 for r in self.runs]))
 
+    @property
+    def asks(self) -> float:
+        """The mean number of questions a run put to the owner."""
+        return float(np.mean([r.asks for r in self.runs]))
 
-def replay(design: Design, policy: Policy, *, orders: Sequence[np.ndarray], rng: np.random.Generator) -> Replay:
-    """`policy` over each order of `design`'s units (each order its own stream of `rng`), judged against its calls on
-    the whole design."""
+
+def replay(design: Design, policy: Policy, *, orders: Sequence[np.ndarray], rng: np.random.Generator,
+           scoring: Scoring) -> Replay:
+    """`policy` over each order of `design`'s units (each order its own stream of `rng`), its calls scored against
+    its calls on the whole design by `scoring`."""
     u = len(design.outcomes)
     if not orders:
         raise ValueError("replay needs at least one order")
@@ -120,8 +155,8 @@ def replay(design: Design, policy: Policy, *, orders: Sequence[np.ndarray], rng:
                 raise ValueError(f"a policy observes between 1 and the {u - n} units left, or stops; got {k}")
             n += k
         calls = np.asarray(policy.calls(design.outcomes[order[:n]], population=u, rng=r))
-        runs.append(Run(units=n, cost=float(design.costs[order[:n]].sum()), calls=calls,
-                        wrong=int(np.sum(calls != full))))
+        wrong, asks = scoring.score(calls, full)
+        runs.append(Run(units=n, cost=float(design.costs[order[:n]].sum()), calls=calls, wrong=wrong, asks=asks))
     return Replay(full_calls=full, total_cost=float(design.costs.sum()), runs=tuple(runs))
 
 

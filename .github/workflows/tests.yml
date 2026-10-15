@@ -26,4 +26,4 @@ jobs:
           python -c "import numpy; numpy.show_runtime()"
       - name: the annotations py.typed publishes are checked
         run: mypy
-      - run: pytest -q -rs
+      - run: pytest -q -rs --shapecheck

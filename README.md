@@ -22,6 +22,8 @@ refactor.
 
 Consumers pin a commit: `epistemetry @ git+https://github.com/GeoffChurch/epistemetry@<sha>`. For development,
 `pip install -e '.[shapecheck,dev]'` (or `uv sync --all-extras`), then `pytest` and `mypy`, which CI runs too.
+`pytest --shapecheck` also enforces the shape annotations at runtime, as CI does; it is off by default because it
+slows the suite from about 4.5 minutes to 10.
 
 `panel` re-exports its public names, so `from epistemetry.panel import Consensus` works whichever module defines
 `Consensus`. The other parts are imported by module: `from epistemetry.ratings.pairwise import fit`,
@@ -271,7 +273,9 @@ functionals of the units (`docs/superpowers/specs/2026-10-11-decision-layer-desi
 - **The belief** is any `epistemetry.stats.belief.Belief` (below, in `stats`): `decide` reads a belief only through
   that protocol, so the same targets, policies and stopping rules serve every belief that meets it.
 - **`decide`.** A target is a risk on joint draws of the functionals a decision reads: `BestArm`,
-  `ThreeWay(margin)` (better, worse or within the margin), `LevelSet(threshold)`. An action's `value` is the risk
+  `ThreeWay(margin)` (better, worse or within the margin), `LevelSet(threshold)`, `AdoptKeepAsk(low, high)` (adopt
+  an arm whose gain is worth its extra cost at every rate in a bracket, keep the base at none, ask the owner when the
+  call turns on the rate). An action's `value` is the risk
   now minus the expected risk after it. `kg_star` picks the action with the most value per unit cost over a menu
   that includes several horizons per unit, under `Precedence`. `greedy_batch` fills parallel capacity, treating
   pending measurements as taken at their predictive mean (the kriging believer, with the noise correlation in that
@@ -290,7 +294,8 @@ functionals of the units (`docs/superpowers/specs/2026-10-11-decision-layer-desi
 - **`replay`.** The adoption test for a policy. A finished `Design` holds every unit's outcome under every arm and
   what each unit cost; `replay` runs a `Policy` over many orders of the units (`random_orders`), charges it what it
   observed and counts its calls that differ from its calls on the whole design. Two policies replayed on the same
-  orders are compared order by order. `ValueOfMoreUnits` is this layer's own policy: after a floor of units, KG*
+  orders are compared order by order. Calls are scored by a `Scoring`: `Exact`, or `AsksApart`, which counts a
+  call that asks the owner as a question rather than an error. `ValueOfMoreUnits` is this layer's own policy: after a floor of units, KG*
   over horizons of the next h units at a `CostModel`'s predicted cost (`MeanSoFar`), stopping by any `StopRule`, on
   a belief chosen as a Strategy (`Bootstrap`: the finite-population Bayesian bootstrap). A policy says how many more
   units to see, never which: the order is the replay's, so a belief that assumes exchangeable units stays honest.
@@ -369,8 +374,8 @@ anything undeclared fails there. That is a fact about today, not a design commit
 panel's batched reductions is a live option.
 
 **Typed.** The package ships `py.typed`, so a consumer's type checker reads its annotations, and CI runs
-`mypy --strict` over it first. The jaxtyping shape annotations are enforced at test time when the `shapecheck`
-extra is installed (`tests/conftest.py`).
+`mypy --strict` over it first. The jaxtyping shape annotations are enforced at test time under
+`pytest --shapecheck` with the `shapecheck` extra installed (`tests/conftest.py`), which CI runs.
 
 ## Design docs
 
