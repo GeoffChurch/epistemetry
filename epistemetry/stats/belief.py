@@ -1,11 +1,13 @@
 """Beliefs the decision layer reads (docs/superpowers/specs/2026-10-11-decision-layer-design.md §1, and step 7 of its
 order of work), and the Gaussian core.
 
-A `Belief` is a Gaussian belief over latent parameters, exact or approximate, read through linear functionals and
-changed by actions of its own kind. `epistemetry.design.decide` reads a belief only through the protocol: the
-functionals' moments now, whether an action measures anything new, the preposterior of an action, and the belief
-as if an action's measurements were taken at their predictive means. It lives here, under every part, so that
-`ratings` can implement it for the pairwise model without importing `design`.
+A `Belief` is a belief over latent parameters, read through linear functionals and changed by actions of its own
+kind. `epistemetry.design.decide` reads a belief only through the protocol: the functionals' moments and joint draws
+now, whether an action measures anything new, the preposterior of an action (a `Revision`: a sampler of the belief
+after it), and the belief as if an action's measurements were taken at their predictive means. Nothing in it is
+Gaussian: a Gaussian belief's revision samples a Gaussian (`GaussianRevision`), and `epistemetry.stats.urn`'s
+finite-population bootstrap samples a Polya urn. It lives here, under every part, so that `ratings` can implement
+it for the pairwise model without importing `design`.
 
 `LinearGaussian` is the reference implementation. A belief over n latent units (a run's final value, an item's
 quality) read through m POTENTIAL measurements, every one declared up front: its row (the linear functional of the
@@ -37,6 +39,31 @@ _PSD_TOL = 1e-9
 A = TypeVar("A", contravariant=True)
 
 
+def psd_root(cov: np.ndarray) -> np.ndarray:
+    """L with L L^T = cov: a symmetrised eigendecomposition with negative eigenvalues clipped, since a shift
+    covariance cov_now - cov_after is PSD in exact arithmetic but often low-rank."""
+    w, V = np.linalg.eigh((cov + cov.T) / 2)
+    return np.asarray(V * np.sqrt(np.clip(w, 0.0, None)))
+
+
+def gaussian_draw(centre: Float[np.ndarray, "p"], cov: Float[np.ndarray, "p p"], rng: np.random.Generator, *,
+                  draws: int) -> Float[np.ndarray, "d p"]:
+    """Joint draws of N(centre, cov)."""
+    return np.asarray(centre + rng.standard_normal((draws, len(centre))) @ psd_root(cov).T)
+
+
+class Revision(Protocol):
+    """The preposterior of an action on p functionals: a sampler of the belief after it."""
+
+    def draws(self, rng: np.random.Generator, *, outer: int, inner: int) -> Float[np.ndarray, "o d p"]:
+        """`outer` draws of what the action would find, each with `inner` draws of the functionals given it. Every
+        outer draw's inner draws come from one set of random numbers (common random numbers: drawn afresh per outer
+        draw, `BestArm`'s max of sample means valued a null action at +7 standard errors), and pooled over the outer
+        draws they are draws of the belief now, which is what `epistemetry.design.decide.value` reads the risk now
+        from."""
+        ...
+
+
 @dataclass(frozen=True)
 class GaussianRevision:
     """What an action does to functionals F of the units: their posterior mean now (`centre`), their covariance now
@@ -47,20 +74,32 @@ class GaussianRevision:
     cov_after: Float[np.ndarray, "p p"]
     shift_cov: Float[np.ndarray, "p p"]
 
+    def draws(self, rng: np.random.Generator, *, outer: int, inner: int) -> Float[np.ndarray, "o d p"]:
+        """The mean after moves by N(0, shift_cov), and the error left after is N(0, cov_after), whatever the move."""
+        p = len(self.centre)
+        z_outer, z_inner = rng.standard_normal((outer, p)), rng.standard_normal((inner, p))
+        centres = self.centre + z_outer @ psd_root(self.shift_cov).T
+        return np.asarray(centres[:, None, :] + (z_inner @ psd_root(self.cov_after).T)[None, :, :])
+
 
 class Belief(Protocol[A]):
-    """A Gaussian belief over latent parameters, read through linear functionals (p rows over its n parameters)."""
+    """A belief over latent parameters, read through linear functionals (p rows over its n parameters)."""
 
     def moments(self, functionals: Float[np.ndarray, "p n"]) -> tuple[Float[np.ndarray, "p"],
                                                                     Float[np.ndarray, "p p"]]:
         """The functionals' posterior mean and covariance now."""
         ...
 
+    def draw(self, functionals: Float[np.ndarray, "p n"], rng: np.random.Generator, *,
+             draws: int) -> Float[np.ndarray, "d p"]:
+        """Joint draws of the functionals under the belief now: what a decision made now reads."""
+        ...
+
     def adds(self, action: A) -> bool:
         """Whether `action` measures anything not measured yet."""
         ...
 
-    def revise(self, action: A, functionals: Float[np.ndarray, "p n"]) -> GaussianRevision:
+    def revise(self, action: A, functionals: Float[np.ndarray, "p n"]) -> Revision:
         """The preposterior of taking `action`; refuses an action the belief cannot take."""
         ...
 
@@ -157,6 +196,11 @@ class LinearGaussian:
         now = self.posterior()
         cov = functionals @ now.cov @ functionals.T
         return functionals @ now.mean, (cov + cov.T) / 2
+
+    def draw(self, functionals: Float[np.ndarray, "p n"], rng: np.random.Generator, *,
+             draws: int) -> Float[np.ndarray, "d p"]:
+        centre, cov = self.moments(functionals)
+        return gaussian_draw(centre, cov, rng, draws=draws)
 
     def adds(self, action: np.ndarray) -> bool:
         if action.shape != self.present.shape or action.dtype != np.bool_:

@@ -2,19 +2,19 @@
 
 TARGETS ARE RISKS ON JOINT DRAWS of the functionals a decision reads (an arm's realised mean, a contrast, a grid
 value), vectorized over leading axes: `risk(draws)` takes (..., d, p) and returns (...). An action's VALUE is the
-risk now minus the expected risk after it. For a Bayesian revision the predictive now is exactly the mixture of the
-predictives after, so `value` computes the risk now from the same pooled draws as the risks after: common random
-numbers by construction, which cancels the terms that dominate a naive estimate's noise (for `BestArm`, both
-E[max]). The inner draws (the error left after the action) are ONE set shared by every outer draw: drawn afresh per
-outer draw, a risk with a max of sample means (`BestArm`) is biased up by ~sigma / sqrt(d) after but not in the
-pooled now, and a measurement that adds nothing came out worth +7 standard errors (measured). Shared, the bias
-enters now and after alike and cancels. The standard error is by batch means over blocks of outer draws, as
-`selection.level_reading` does.
+risk now minus the expected risk after it, from its revision's draws (`epistemetry.stats.belief.Revision`). For a
+Bayesian revision the predictive now is exactly the mixture of the predictives after, so `value` computes the risk
+now from the same pooled draws as the risks after: common random numbers by construction, which cancels the terms
+that dominate a naive estimate's noise (for `BestArm`, both E[max]). The inner draws (what is left unknown after the
+action) come from ONE set of random numbers shared by every outer draw: drawn afresh per outer draw, a risk with a
+max of sample means (`BestArm`) is biased up by ~sigma / sqrt(d) after but not in the pooled now, and a measurement
+that adds nothing came out worth +7 standard errors (measured). Shared, the bias enters now and after alike and
+cancels. The standard error is by batch means over blocks of outer draws, as `selection.level_reading` does.
 
-`kg_star` values every candidate action from one set of standard draws (common random numbers across actions too),
-on any `epistemetry.stats.belief.Belief`, which refuses an action it cannot take (a `LinearGaussian`: a measurement
-before its predecessor), and returns the best value per cost with every valuation, which is what a stopping rule
-reads and a ledger records.
+`kg_star` values every candidate action on the same random numbers (common random numbers across actions too: each
+revision samples from a copy of one generator), on any `epistemetry.stats.belief.Belief`, which refuses an action it
+cannot take (a `LinearGaussian`: a measurement before its predecessor), and returns the best value per cost with
+every valuation, which is what a stopping rule reads and a ledger records.
 
 STOPPING turns evidence into a flat READING and decides from the reading alone (a consumer's
 `consumer/stopping.py`, generalised from value per call to value per unit cost), so a live run and a replay of its
@@ -22,6 +22,7 @@ recorded readings cannot disagree about a rule. Every result-affecting number (p
 """
 from __future__ import annotations
 
+import copy
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -30,7 +31,7 @@ from typing import Any, Generic, Protocol, TypeVar
 import numpy as np
 
 from epistemetry._shape import Float
-from epistemetry.stats.belief import Belief, GaussianRevision
+from epistemetry.stats.belief import Belief
 
 #: An action's payload, in the belief's own terms.
 T = TypeVar("T")
@@ -125,32 +126,13 @@ class LevelSet:
 
 # ---- values --------------------------------------------------------------------------------------------------------
 
-def _psd_root(cov: np.ndarray) -> np.ndarray:
-    """L with L L^T = cov: a symmetrised eigendecomposition with negative eigenvalues clipped, since a shift
-    covariance cov_now - cov_after is PSD in exact arithmetic but often low-rank."""
-    w, V = np.linalg.eigh((cov + cov.T) / 2)
-    return np.asarray(V * np.sqrt(np.clip(w, 0.0, None)))
-
-
-def _draws_from(rev: GaussianRevision, z_outer: np.ndarray,
-                z_inner: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    centres = rev.centre + z_outer @ _psd_root(rev.shift_cov).T
-    return centres, np.ones_like(centres), z_inner @ _psd_root(rev.cov_after).T
-
-
-def gaussian_draws(rev: GaussianRevision, rng: np.random.Generator, *, outer: int,
-                   inner: int) -> tuple[Float[np.ndarray, "o p"], Float[np.ndarray, "o p"], Float[np.ndarray, "d p"]]:
-    """Outer draws of the functionals' posterior mean after the action, their scales (1: the Gaussian inner draws
-    carry the covariance after themselves), and one shared set of inner draws of the remaining error."""
-    p = len(rev.centre)
-    return _draws_from(rev, rng.standard_normal((outer, p)), rng.standard_normal((inner, p)))
-
-
-def predictive_draws(b: Belief[Any], functionals: Float[np.ndarray, "p n"], rng: np.random.Generator, *,
-                     draws: int) -> Float[np.ndarray, "d p"]:
-    """Joint draws of the functionals under the posterior now: what a decision made now reads."""
-    centre, cov = b.moments(functionals)
-    return np.asarray(centre + rng.standard_normal((draws, len(centre))) @ _psd_root(cov).T)
+def location_scale(centres: Float[np.ndarray, "o p"], scales: Float[np.ndarray, "o p"],
+                   inner: Float[np.ndarray, "d p"]) -> Float[np.ndarray, "o d p"]:
+    """The draws after of a location-scale revision (`epistemetry.design.calibrate.recalibrated_draws`): outer draw o's
+    are centres[o] + scales[o] * inner, `inner` one set shared by every outer draw."""
+    if scales.shape != centres.shape:
+        raise ValueError(f"scales {scales.shape} must match centres {centres.shape}")
+    return np.asarray(centres[:, None, :] + scales[:, None, :] * inner[None, :, :])
 
 
 @dataclass(frozen=True)
@@ -159,17 +141,12 @@ class Value:
     se: float
 
 
-def value(target: DrawTarget, centres: Float[np.ndarray, "o p"], scales: Float[np.ndarray, "o p"],
-          inner: Float[np.ndarray, "d p"], *, blocks: int) -> Value:
-    """Risk now minus expected risk after, the draws after an outer draw o being centres[o] + scales[o] * inner. The
-    risk now is from the pooled after-draws of each block; the standard error by batch means over `blocks` blocks
-    of outer draws. `inner` is one set of draws shared by every outer draw."""
-    o = len(centres)
+def value(target: DrawTarget, after: Float[np.ndarray, "o d p"], *, blocks: int) -> Value:
+    """Risk now minus expected risk after, from a revision's draws after (`Revision.draws`). The risk now is from the
+    pooled after-draws of each block; the standard error by batch means over `blocks` blocks of outer draws."""
+    o = len(after)
     if blocks < 2 or o < 2 * blocks:
         raise ValueError(f"{o} outer draws cannot make {blocks} blocks of two or more")
-    if scales.shape != centres.shape:
-        raise ValueError(f"scales {scales.shape} must match centres {centres.shape}")
-    after = centres[:, None, :] + scales[:, None, :] * inner[None, :, :]     # (o, d, p)
     risk_after = target.risk(after)                           # (o,)
     size = o // blocks
     vals = []
@@ -213,13 +190,16 @@ def kg_star(b: Belief[T], functionals: Float[np.ndarray, "p n"], target: DrawTar
     in the measurements (Frazier & Powell 2010)."""
     if not actions:
         raise ValueError("kg_star needs at least one action")
-    p = functionals.shape[0]
-    z_outer, z_inner = rng.standard_normal((outer, p)), rng.standard_normal((inner, p))
     vals = []
     for a in actions:
-        centres, scales, inn = _draws_from(b.revise(a.take, functionals), z_outer, z_inner)
-        v = value(target, centres, scales, inn, blocks=blocks)
+        v = value(target, b.revise(a.take, functionals).draws(copy.deepcopy(rng), outer=outer, inner=inner),
+                  blocks=blocks)
         vals.append(Valuation(label=a.label, value=v.value, se=v.se, cost=a.cost))
+    # `rng` itself moves on by one set of standard normal draws, whatever the belief, so a caller's later draws do
+    # not depend on what was valued.
+    p = functionals.shape[0]
+    rng.standard_normal((outer, p))
+    rng.standard_normal((inner, p))
     best = max(range(len(actions)), key=lambda i: (vals[i].value / vals[i].cost, -i))
     return actions[best], vals
 
@@ -251,7 +231,7 @@ def greedy_batch(b: Belief[T], functionals: Float[np.ndarray, "p n"], target: Dr
         best, vals = kg_star(believed, functionals, target, [a for _, a in offered], rng=rng, outer=outer,
                              inner=inner, blocks=blocks)
         evidence = Evidence(valuations=tuple(vals), level=math.nan, level_se=math.nan,
-                            draws=predictive_draws(believed, functionals, rng, draws=inner))
+                            draws=believed.draw(functionals, rng, draws=inner))
         if stop.met_reading(recorded(stop.reading(evidence))):
             break
         j = next(k for k, (_, a) in enumerate(offered) if a is best)
@@ -276,8 +256,8 @@ def recorded(reading: Mapping[str, float]) -> dict[str, float | None]:
 @dataclass(frozen=True, eq=False)
 class Evidence:
     """What a rule reads at one decision point: the actions' valuations, the target's level (NaN when not
-    computed), and the decision's joint draws now, d draws of the p functionals it reads (`predictive_draws` for a
-    Gaussian belief). Not comparable with `==`: it holds an array."""
+    computed), and the decision's joint draws now, d draws of the p functionals it reads (`Belief.draw`). Not
+    comparable with `==`: it holds an array."""
 
     valuations: tuple[Valuation, ...]
     level: float

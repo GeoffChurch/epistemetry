@@ -16,7 +16,6 @@ from epistemetry.design.decide import (
     ProbabilisticRegret,
     StandardErrors,
     ThreeWay,
-    predictive_draws,
     recorded,
 )
 
@@ -100,11 +99,11 @@ def test_the_rule_refuses_impossible_parameters_and_records_itself() -> None:
                              "delta": 0.05, "margin_k": 2.0}
 
 
-def test_predictive_draws_read_the_posterior_now() -> None:
+def test_a_belief_s_draws_read_the_posterior_now() -> None:
     b = LinearGaussian(prior_mean=np.zeros(2), prior_cov=np.eye(2), rows=np.eye(2), values=np.array([1.0, np.nan]),
                        noise_cov=np.eye(2), present=np.array([True, False]), predecessor=np.array([-1, -1]))
     F = np.array([[1.0, 0.0], [1.0, 1.0]])
-    d = predictive_draws(b, F, np.random.default_rng(2), draws=200_000)
+    d = b.draw(F, np.random.default_rng(2), draws=200_000)
     # unit 0's posterior is N(0.5, 0.5) and unit 1's N(0, 1): F reads unit 0 and the sum
     np.testing.assert_allclose(d.mean(0), [0.5, 0.5], atol=0.01)
     np.testing.assert_allclose(np.cov(d.T), [[0.5, 0.5], [0.5, 1.5]], atol=0.02)

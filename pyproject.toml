@@ -55,6 +55,8 @@ files = [
     "tests/test_selection.py",
     "tests/test_belief.py",
     "tests/test_decide.py",
+    "tests/test_urn.py",
+    "tests/test_replay.py",
     "tests/test_calibrate.py",
     "tests/test_adaptive.py",
     "tests/test_nuts.py",

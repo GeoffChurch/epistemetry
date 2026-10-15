@@ -9,7 +9,7 @@ import itertools
 import numpy as np
 from scipy.special import expit
 
-from epistemetry.design.decide import Action, BestArm, kg_star
+from epistemetry.design.decide import Action, LevelSet, kg_star
 from epistemetry.ratings.pairwise import Comparison, ComparisonData, Design, PairwiseFit, fit
 from epistemetry.ratings.selection import Candidate, PairwiseBelief, PercentileVariance
 from tests.pairwise_sim import data_of, simulate
@@ -96,14 +96,29 @@ def test_variance_drops_are_each_candidate_alone_on_the_targets_functionals() ->
 
 
 def test_kg_star_values_comparisons_on_the_pairwise_belief() -> None:
-    """The decision layer reads the pairwise model through the protocol: a cheaper copy of one comparison wins."""
+    """The decision layer reads the pairwise model through the protocol: a cheaper copy of one comparison wins. The
+    call is whether the first item is above the second, its threshold at their contrast's mean, so the comparison of
+    the two is worth something (under `BestArm` one of the two led in every draw, its value was 0 up to rounding, and
+    which copy won was the sign of -1.4e-15)."""
     f, b, _, scaled = _setup()
     space_cols = [b.space.quality(t) for t in f.data.items[:2]]
     F = np.zeros((2, f.design.n))
     for i, row in enumerate(space_cols):
         for col, c in row.items():
             F[i, col] = c
-    one = np.arange(len(scaled)) == 0
+    contrast = F[:1] - F[1:]
+    centre, _ = b.moments(contrast)
+    one = np.arange(len(scaled)) == 0                      # the first candidate compares the first two items
     acts = [Action(label="dear", take=one, cost=2.0), Action(label="cheap", take=one, cost=1.0)]
-    pick, vals = kg_star(b, F, BestArm(), acts, rng=np.random.default_rng(3), outer=400, inner=200, blocks=10)
-    assert pick.label == "cheap" and all(np.isfinite(v.value) for v in vals)
+    pick, vals = kg_star(b, contrast, LevelSet(threshold=float(centre[0])), acts, rng=np.random.default_rng(3),
+                         outer=400, inner=200, blocks=10)
+    assert pick.label == "cheap" and vals[1].value > 4 * vals[1].se
+
+
+def test_draws_are_the_laplace_belief_s_gaussian() -> None:
+    f, b, _, _ = _setup()
+    F = np.random.default_rng(5).normal(size=(2, f.design.n))
+    centre, cov = b.moments(F)
+    d = b.draw(F, np.random.default_rng(6), draws=200_000)
+    np.testing.assert_allclose(d.mean(0), centre, atol=4 * np.sqrt(np.diag(cov) / 200_000).max())
+    np.testing.assert_allclose(np.cov(d.T), cov, rtol=0.02, atol=1e-6)

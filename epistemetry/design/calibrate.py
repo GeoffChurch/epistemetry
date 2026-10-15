@@ -9,7 +9,8 @@ is calibrated regression (Kuleshov, Fenner, Ermon 2018) at the quantity a decisi
 Gaussian with the right variance is still miscalibrated when errors are spike-and-slab and shared by a group's
 units (measured on consumer's learning curves; reproduced synthetically in tests/test_calibrate.py).
 
-`recalibrated_draws` produces the (centres, scales, inner) triple `epistemetry.design.decide.value` reads. Its inner
+`recalibrated_draws` produces a location-scale revision's (centres, scales, inner), which
+`epistemetry.design.decide.location_scale` turns into the draws `epistemetry.design.decide.value` reads. Its inner
 errors come from an `ErrorSource`, a Strategy chosen by the caller: an `ErrorPool` draws each functional's errors
 independently, and a `JointErrorPool` draws them coupled, from joint error records (one held-out group's
 standardized errors at one state, its members exchangeable: arms against one base at one rung). The revisions are

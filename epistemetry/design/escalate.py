@@ -25,7 +25,7 @@ from typing import Protocol
 import numpy as np
 
 from epistemetry._shape import Float
-from epistemetry.design.decide import DrawTarget, predictive_draws
+from epistemetry.design.decide import DrawTarget
 from epistemetry.stats.belief import LinearGaussian
 
 #: A reading as recorded: a non-finite number is `None`, and a rule reads `None` as "not met".
@@ -210,8 +210,8 @@ def outcome(before: LinearGaussian, after: LinearGaussian, take: np.ndarray, *, 
         raise ValueError("every measurement of the outcome must be present after it")
     mean, cov = before.predictive(take)
     z = (after.values[new] - mean) / np.sqrt(np.diag(cov))
-    d_before = predictive_draws(before, functionals, rng, draws=draws)
-    d_after = predictive_draws(after, functionals, rng, draws=draws)
+    d_before = before.draw(functionals, rng, draws=draws)
+    d_after = after.draw(functionals, rng, draws=draws)
     decided = target.decide(d_before)
     # Each draw decided on its own, one at a time (a target's `decide` reads its draws on axis 0 or -2, so a batch of
     # one-draw sets is not portable across targets): the share agreeing with the decision.

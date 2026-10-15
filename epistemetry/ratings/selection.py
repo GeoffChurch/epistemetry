@@ -51,7 +51,7 @@ from epistemetry._shape import Float
 from epistemetry.ratings.candidate import Candidate as Candidate
 from epistemetry.ratings.pairwise import BIAS_SD, SPREAD_START, Z95, PairwiseFit, one_blas_thread
 from epistemetry.ratings.posterior import Posterior
-from epistemetry.stats.belief import GaussianRevision
+from epistemetry.stats.belief import GaussianRevision, gaussian_draw
 from epistemetry.stats.diagnostics import Diagnostics, diagnose
 
 Item = TypeVar("Item", bound=Hashable)
@@ -811,6 +811,11 @@ class PairwiseBelief(Generic[Item, Instrument]):
         F = sp.csr_matrix(functionals)
         cov = np.asarray(F @ self._times(F))
         return np.asarray(F @ self.theta), (cov + cov.T) / 2
+
+    def draw(self, functionals: Float[np.ndarray, "p n"], rng: np.random.Generator, *,
+             draws: int) -> Float[np.ndarray, "d p"]:
+        centre, cov = self.moments(functionals)
+        return gaussian_draw(centre, cov, rng, draws=draws)
 
     def adds(self, action: np.ndarray) -> bool:
         self._check(action)

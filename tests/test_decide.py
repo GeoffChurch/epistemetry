@@ -22,7 +22,6 @@ from epistemetry.design.decide import (
     ThreeWay,
     Valuation,
     ValueOfInformation,
-    gaussian_draws,
     kg_star,
     recorded,
     value,
@@ -39,9 +38,7 @@ def _rev(centre: list[float], var_now: list[float], var_after: list[float]) -> G
 
 
 def _value(target: DrawTarget, rev: GaussianRevision, seed: int) -> tuple[float, float]:
-    rng = np.random.default_rng(seed)
-    centres, scales, inner = gaussian_draws(rev, rng, outer=4000, inner=400)
-    v = value(target, centres, scales, inner, blocks=20)
+    v = value(target, rev.draws(np.random.default_rng(seed), outer=4000, inner=400), blocks=20)
     return v.value, v.se
 
 
@@ -199,3 +196,50 @@ def test_believing_pending_measurements_keeps_the_mean_and_shrinks_the_covarianc
     np.testing.assert_allclose(nb.posterior().mean, b.posterior().mean, atol=1e-12)
     assert nb.posterior().cov[0, 0] < b.posterior().cov[0, 0]
     np.testing.assert_allclose(nb.posterior().cov[1:, 1:], b.posterior().cov[1:, 1:], atol=1e-12)
+
+
+def test_a_gaussian_belief_s_values_and_draws_are_unchanged_by_the_revision_protocol() -> None:
+    """Recorded before revisions became samplers (2026-10-14): `kg_star`, `greedy_batch` and the predictive draws of
+    a Gaussian belief read the same random numbers in the same order, and leave the generator where they did."""
+    from epistemetry.design.decide import greedy_batch
+    b, acts = _three_units()
+    rng = np.random.default_rng(11)
+    pick, vals = kg_star(b, np.eye(3), BestArm(), acts, rng=rng, outer=64, inner=32, blocks=4)
+    assert pick.label == "unit0"
+    np.testing.assert_allclose([(v.value, v.se) for v in vals],
+                               [(0.0486102499447716, 0.0056041340688919574),
+                                (0.0693270816129058, 0.006230131680626833),
+                                (0.069327081612906, 0.006230131680626692)], rtol=1e-12)
+    assert rng.random() == pytest.approx(0.39731505992622806, rel=1e-15)
+    rng = np.random.default_rng(12)
+    batch = greedy_batch(b, np.eye(3), ThreeWay(margin=0.1), acts,
+                         ValueOfInformation(price=1e-12, margin=StandardErrors(k=0.0)), capacity=3, rng=rng, outer=64,
+                         inner=32, blocks=4)
+    assert [p.action.label for p in batch] == ["unit0", "unit1", "unit2"]
+    np.testing.assert_allclose([(p.valuation.value, p.valuation.se) for p in batch],
+                               [(0.11962890625, 0.023251964745858427), (0.10986328125, 0.02755654503812981),
+                                (0.083984375, 0.018818370355201345)], rtol=1e-12)
+    assert rng.random() == pytest.approx(0.43986348991592894, rel=1e-15)
+    rng = np.random.default_rng(13)
+    assert float(b.draw(np.eye(3), rng, draws=5).sum()) == pytest.approx(5.191991137650855, rel=1e-12)
+    assert rng.random() == pytest.approx(0.40873333268977363, rel=1e-15)
+
+
+def test_kg_star_values_every_action_on_common_random_numbers() -> None:
+    """Each action's revision samples from the same random numbers, so two actions with the same revision get the
+    same valuation, exactly."""
+    b, acts = _three_units()
+    twin = Action(label="unit0 again", take=acts[0].take, cost=acts[0].cost)
+    _, vals = kg_star(b, np.eye(3), BestArm(), [acts[0], acts[1], twin], rng=np.random.default_rng(14), outer=64,
+                      inner=32, blocks=4)
+    assert (vals[0].value, vals[0].se) == (vals[2].value, vals[2].se)
+    assert vals[1].value != vals[0].value
+
+
+def test_a_location_scale_revision_is_valued_as_its_draws() -> None:
+    from epistemetry.design.decide import location_scale
+    rng = np.random.default_rng(15)
+    centres, scales, inner = rng.normal(size=(40, 3)), rng.uniform(0.5, 2.0, size=(40, 3)), rng.normal(size=(30, 3))
+    after = location_scale(centres, scales, inner)
+    assert after.shape == (40, 30, 3)
+    np.testing.assert_array_equal(after[7, 4], centres[7] + scales[7] * inner[4])

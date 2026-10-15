@@ -15,8 +15,8 @@ refactor.
 |---|---|---|---|---|
 | [`panel`](#panel-many-instruments-one-verdict) | which items are anomalous, how much competent attention was on each, and did the competent instruments disagree? | `residual`, `spectral`, `coherence`, `anchor`, `opinion`, `aggregate`, `verdict`, `redundancy`, `moments` | numpy | `a consumer`, `a consumer` |
 | [`ratings`](#ratings-items-judged-in-pairs) | which item wins, net of each judge's biases, how sure is that, and which comparison should be made next? | `pairwise`, `posterior`, `selection`, `candidate`, `spread_priors` | scipy | `a consumer` |
-| [`design`](#design-what-to-measure-next-and-when-to-stop) | which action is worth its cost, how to fill parallel capacity, when to stop, and what can be claimed afterwards? | `decide`, `calibrate`, `adaptive` | numpy | `a consumer` |
-| [`stats`](#stats-shared-underneath) | how far should a sparse estimate shrink, is the model telling the truth, and did the sampler mix? | `priors`, `shares`, `checks`, `nuts`, `diagnostics`, `belief` | numpy | all of the above, and `a consumer` |
+| [`design`](#design-what-to-measure-next-and-when-to-stop) | which action is worth its cost, how to fill parallel capacity, when to stop, and what can be claimed afterwards? | `decide`, `calibrate`, `adaptive`, `replay` | numpy | `a consumer` |
+| [`stats`](#stats-shared-underneath) | how far should a sparse estimate shrink, is the model telling the truth, and did the sampler mix? | `priors`, `shares`, `checks`, `nuts`, `diagnostics`, `belief`, `urn` | numpy | all of the above, and `a consumer` |
 
 ## Install and use
 
@@ -287,6 +287,13 @@ functionals of the units (`docs/superpowers/specs/2026-10-11-decision-layer-desi
   joint error records (one held-out group's errors at one state), which keeps a shared component such as arms
   measured against one base. A pool too small for its key follows the declared fallback; a gap no fallback covers
   raises, naming the key.
+- **`replay`.** The adoption test for a policy. A finished `Design` holds every unit's outcome under every arm and
+  what each unit cost; `replay` runs a `Policy` over many orders of the units (`random_orders`), charges it what it
+  observed and counts its calls that differ from its calls on the whole design. Two policies replayed on the same
+  orders are compared order by order. `ValueOfMoreUnits` is this layer's own policy: after a floor of units, KG*
+  over horizons of the next h units at a `CostModel`'s predicted cost (`MeanSoFar`), stopping by any `StopRule`, on
+  a belief chosen as a Strategy (`Bootstrap`: the finite-population Bayesian bootstrap). A policy says how many more
+  units to see, never which: the order is the replay's, so a belief that assumes exchangeable units stays honest.
 - **`adaptive`.** Inference beside the decisions. `Decision` is the ledger record a campaign writes per decision.
   `active_inference_mean` is the augmented inverse-propensity estimate of a mean when only an audited share of units
   ran to the end (Zrnic and Candès, 2024), with two standard errors: the campaign's own mean and the population's.
@@ -323,20 +330,29 @@ through `value` and every target).
 | `checks` | is the model telling the truth? | `calibration`, `log_score`, `stable_across_starts`, `pit`, `pit_shares`, `held_out_folds` |
 | `nuts` | a no-U-turn sampler in numpy, with Stan's windowed adaptation | `run_chain` |
 | `diagnostics` | did the chains mix? rank-normalized split R-hat, bulk and tail ESS, and a gate | `r_hat`, `effective_sample_size`, `diagnose`, `Gate` |
-| `belief` | the protocol every belief the decision layer reads meets, and its Gaussian core | `Belief`, `LinearGaussian`, `GaussianRevision` |
+| `belief` | the protocol every belief the decision layer reads meets, and its Gaussian core | `Belief`, `Revision`, `LinearGaussian`, `GaussianRevision` |
+| `urn` | a finite population's arm means under the Bayesian bootstrap: no parametric form, exact once every unit is seen | `FinitePopulation`, `UrnRevision` |
 
 `checks` is shared by every consumer: consumer runs `calibration` on its audit picks, a consumer on held-out claims, and
 consumer's scheduler checks its forecasts with `pit` over `held_out_folds`, which never split a group's units (their
 errors are correlated, so row-level splits overstate calibration).
 
 `belief` sits here, under every part, so that `ratings` can implement it for the pairwise model without importing
-`design`. A `Belief` gives the functionals' moments now (`moments`), says whether an action measures anything new
-(`adds`), revises functionals for an action (`revise`: their centre and covariance now and after, and the covariance
-of the shift between them), and believes an action taken at its predictive mean (`believe`, the kriging believer
-behind `greedy_batch`). `LinearGaussian` is the reference implementation: a belief over $n$ latent units read through
-$m$ *potential* measurements, all declared up front with each one's row, its value once taken, the measurement that
-must precede it, and one joint noise covariance. Its action is the measurements to take, so information only
-accumulates.
+`design`. A `Belief` gives the functionals' moments and joint draws now (`moments`, `draw`), says whether an action
+measures anything new (`adds`), revises functionals for an action (`revise`, a `Revision`: a sampler of the draws
+after, outer draws of what the action finds, each with inner draws of what is left unknown, the inner randomness
+shared), and believes an action taken at its predictive mean (`believe`, the kriging believer behind
+`greedy_batch`). Nothing in the protocol is Gaussian. `LinearGaussian` is the reference implementation: a belief over
+$n$ latent units read through $m$ *potential* measurements, all declared up front with each one's row, its value once
+taken, the measurement that must precede it, and one joint noise covariance. Its action is the measurements to take,
+so information only accumulates, and its revision is a `GaussianRevision`.
+
+`urn`'s `FinitePopulation` is the protocol's non-Gaussian belief, written for `GeoffChurch/REU_Slum_Optimization`'s
+screens of optimizer variants over its 302 city blocks, whose gains are heavy-tailed with rare collapses: every unseen
+unit is a Polya urn draw from the seen ones (Lo 1988), a unit is one ball holding every arm's outcome (so a hard unit
+is hard for every arm), and the arms' means are exact once every unit is seen. An action is a number of units to
+observe next, and every draw, now or after an action, is exact through the urn's Dirichlet-multinomial counts rather
+than a reweighting of draws (whose effective share fell to 0.006 at 16 blocks there).
 
 ---
 
