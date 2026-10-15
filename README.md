@@ -295,10 +295,13 @@ functionals of the units (`docs/superpowers/specs/2026-10-11-decision-layer-desi
   what each unit cost; `replay` runs a `Policy` over many orders of the units (`random_orders`), charges it what it
   observed and counts its calls that differ from its calls on the whole design. Two policies replayed on the same
   orders are compared order by order. Calls are scored by a `Scoring`: `Exact`, or `AsksApart`, which counts a
-  call that asks the owner as a question rather than an error. `ValueOfMoreUnits` is this layer's own policy: after a floor of units, KG*
-  over horizons of the next h units at a `CostModel`'s predicted cost (`MeanSoFar`), stopping by any `StopRule`, on
-  a belief chosen as a Strategy (`Bootstrap`: the finite-population Bayesian bootstrap). A policy says how many more
-  units to see, never which: the order is the replay's, so a belief that assumes exchangeable units stays honest.
+  call that asks the owner as a question rather than an error. `ValueOfMoreUnits` is this layer's own policy: after
+  a floor of units, KG* over horizons of the next h units at a `CostModel`'s predicted cost (`MeanSoFar`), observing
+  at most `step` units before deciding again (1 is KG*'s standard policy; value of information is not concave, so the
+  best horizon is often the rest of the design, and run whole it commits to all of it on one valuation), stopping by
+  any `StopRule` read over every horizon, on a belief chosen as a Strategy (`Bootstrap`: the finite-population
+  Bayesian bootstrap). A policy says how many more units to see, never which: the order is the replay's, so a belief
+  that assumes exchangeable units stays honest.
 - **`adaptive`.** Inference beside the decisions. `Decision` is the ledger record a campaign writes per decision.
   `active_inference_mean` is the augmented inverse-propensity estimate of a mean when only an audited share of units
   ran to the end (Zrnic and Candès, 2024), with two standard errors: the campaign's own mean and the population's.

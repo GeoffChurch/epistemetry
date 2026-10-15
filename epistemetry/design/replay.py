@@ -9,7 +9,8 @@ calls it makes on the whole design (`Scoring`: `Exact`, or `AsksApart` for a tar
 what an adoption test reads ("does the new policy beat the one in use, at what cost").
 
 `ValueOfMoreUnits` is the decision layer's own policy: after a floor of units, it values observing the next h units
-for each horizon h (KG*, `kg_star`) at the cost its `CostModel` predicts, and stops when its rule is met. Its belief is
+for each horizon h (KG*, `kg_star`) at the cost its `CostModel` predicts, observes at most `step` units of the best
+horizon's and decides again, and stops when its rule is met (read over every horizon's valuation). Its belief is
 a Strategy (`BeliefOf`): `Bootstrap` is the finite-population Bayesian bootstrap (`epistemetry.stats.urn`), which
 assumes nothing about the outcomes' distribution and is exact once every unit is seen.
 
@@ -192,15 +193,21 @@ class MeanSoFar:
 
 @dataclass(frozen=True, eq=False)
 class ValueOfMoreUnits:
-    """Observe `floor` units, then, while `stop` is not met, the next h units for the horizon h whose value per
-    predicted cost is best (`kg_star` over `horizons`, each capped at the units left). The calls are `target`'s
-    decision on `draws` joint draws of `functionals` (rows over the arms) under the belief; `stop` reads the
-    valuations and those draws. Not comparable with `==`: it holds an array."""
+    """Observe `floor` units, then, while `stop` is not met, value observing the next h units for every horizon h
+    (`kg_star` over `horizons`, each capped at the units left, at the cost the `CostModel` predicts), observe at most
+    `step` units of the best one's, and decide again. The calls are `target`'s decision on `draws` joint draws of
+    `functionals` (rows over the arms) under the belief; `stop` reads every horizon's valuation and those draws.
+
+    `step` is how far the policy commits before deciding again. Value of information is not concave in the units, so
+    the best horizon is often a long one, the rest of the design included; run whole, it commits to all of it on one
+    valuation. `step = 1` is KG*'s standard policy (value by horizons, measure one unit), and a step at least the
+    longest horizon runs each chosen horizon whole. Not comparable with `==`: it holds an array."""
 
     belief: BeliefOf
     functionals: Float[np.ndarray, "p k"]
     target: DrawTarget
     horizons: tuple[int, ...]
+    step: int
     cost: CostModel
     stop: StopRule
     floor: int
@@ -214,6 +221,8 @@ class ValueOfMoreUnits:
             raise ValueError(f"floor must be at least 1 (a belief needs a unit seen), got {self.floor}")
         if not self.horizons or min(self.horizons) < 1:
             raise ValueError(f"horizons must be positive numbers of units, got {self.horizons}")
+        if self.step < 1:
+            raise ValueError(f"step must be at least one unit, got {self.step}")
 
     def next(self, seen: Float[np.ndarray, "n k"], seen_costs: Float[np.ndarray, "n"], upcoming: np.ndarray, *,
              rng: np.random.Generator) -> int:
@@ -231,7 +240,7 @@ class ValueOfMoreUnits:
                             draws=b.draw(self.functionals, rng, draws=self.draws))
         if self.stop.met_reading(recorded(self.stop.reading(evidence))):
             return 0
-        return int(best.take)
+        return min(self.step, int(best.take))
 
     def calls(self, seen: Float[np.ndarray, "n k"], *, population: int, rng: np.random.Generator) -> np.ndarray:
         b = self.belief.of(seen, population=population)
