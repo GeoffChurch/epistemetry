@@ -22,6 +22,7 @@ from epistemetry.design.decide import (
     ThreeWay,
     Valuation,
     ValueOfInformation,
+    best_per_cost,
     kg_star,
     recorded,
     value,
@@ -105,6 +106,16 @@ def test_kg_star_picks_the_best_value_per_cost_and_reports_every_action() -> Non
     assert pick.label == "unit0"
     assert {v.label for v in vals} == {"unit0", "unit1"}
     assert all(math.isfinite(v.value) and v.cost > 0 for v in vals)
+    assert pick is [cheap, dear][best_per_cost(vals)]
+
+
+def test_best_per_cost_picks_the_most_value_per_cost_the_first_among_ties() -> None:
+    """`kg_star`'s pick, for a caller pricing the same values again (an action's value does not depend on its cost)."""
+    vals = [Valuation(label="a", value=1.0, se=0.0, cost=2.0), Valuation(label="b", value=3.0, se=0.0, cost=4.0),
+            Valuation(label="c", value=1.5, se=0.0, cost=2.0)]
+    assert best_per_cost(vals) == 1                                      # 0.5, 0.75, 0.75: the first of the tie
+    with pytest.raises(ValueError, match="valuation"):
+        best_per_cost([])
 
 
 def test_precedence_refuses_a_measurement_before_its_predecessor() -> None:

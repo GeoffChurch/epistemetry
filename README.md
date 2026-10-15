@@ -291,17 +291,27 @@ functionals of the units (`docs/superpowers/specs/2026-10-11-decision-layer-desi
   joint error records (one held-out group's errors at one state), which keeps a shared component such as arms
   measured against one base. A pool too small for its key follows the declared fallback; a gap no fallback covers
   raises, naming the key.
-- **`replay`.** The adoption test for a policy. A finished `Design` holds every unit's outcome under every arm and
-  what each unit cost; `replay` runs a `Policy` over many orders of the units (`random_orders`), charges it what it
-  observed and counts its calls that differ from its calls on the whole design. Two policies replayed on the same
-  orders are compared order by order. Calls are scored by a `Scoring`: `Exact`, or `AsksApart`, which counts a
-  call that asks the owner as a question rather than an error. `ValueOfMoreUnits` is this layer's own policy: after
-  a floor of units, KG* over horizons of the next h units at a `CostModel`'s predicted cost (`MeanSoFar`), observing
-  at most `step` units before deciding again (1 is KG*'s standard policy; value of information is not concave, so the
-  best horizon is often the rest of the design, and run whole it commits to all of it on one valuation), stopping by
-  any `StopRule` read over every horizon, on a belief chosen as a Strategy (`Bootstrap`: the finite-population
-  Bayesian bootstrap). A policy says how many more units to see, never which: the order is the replay's, so a belief
-  that assumes exchangeable units stays honest.
+- **`replay`.** The adoption test for a policy. A finished `Design` is a screen of arms against a shared base: every
+  unit's outcome under every arm (already over the base: `GeoffChurch/reblock`'s gain and extra cost, in columns),
+  what observing each arm on each unit cost, and what the base cost there. `replay` runs a `Policy` over many orders
+  of the units (`random_orders`), each arm on its own prefix of the order: each `Step` names the live arms that
+  observe the next units, and an arm left out is dropped for good, never shown or charged again, so an arm whose call
+  is settled stops costing while the others go on. It is charged what it observed (the base once a unit, while any
+  arm is live), and its calls, made per arm from what that arm saw, are counted where they differ from its calls on
+  the whole design. A `DropRule` drops an arm at once on a unit, for every policy and the truth alike: `VetoBelow`
+  (seqscreen's collapse veto, the arm called `KEEP`) or `NoVeto`. Two policies replayed on the same orders are
+  compared order by order. Calls are scored by a `Scoring`: `Exact`, or `AsksApart`, which counts a call that asks
+  the owner as a question rather than an error. `ValueOfMoreUnits` is this layer's own policy: after a floor of
+  units, KG* for each live arm over horizons of the next h units, on a belief of that arm's own prefix (a Strategy;
+  `Bootstrap`: the finite-population Bayesian bootstrap), at a `CostModel`'s predicted marginal cost (`MeanSoFar`;
+  the base falls on the last live arm). An arm goes on while its `StopRule`, read over every horizon, is not met, so
+  a settled arm, worth nothing more, stops by itself, and every arm observes at most `step` units before deciding
+  again (1 is KG*'s standard policy; value of information is not concave, so the best horizon is often the rest of
+  the design, and run whole it commits to all of it on one valuation). Its target is one arm's, and the screen's risk
+  the sum of the arms' terms (`AdoptKeepAsk`'s is): a decision that does not decompose over arms, the best of several
+  variants, is a one-arm screen whose outcome columns are the variants, observed together. A policy says how many
+  more units to see and for which arms, never which units: the order is the replay's, so a belief that assumes
+  exchangeable units stays honest.
 - **`adaptive`.** Inference beside the decisions. `Decision` is the ledger record a campaign writes per decision.
   `active_inference_mean` is the augmented inverse-propensity estimate of a mean when only an audited share of units
   ran to the end (Zrnic and Candès, 2024), with two standard errors: the campaign's own mean and the population's.

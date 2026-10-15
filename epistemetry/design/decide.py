@@ -247,8 +247,15 @@ def kg_star(b: Belief[T], functionals: Float[np.ndarray, "p n"], target: DrawTar
     p = functionals.shape[0]
     rng.standard_normal((outer, p))
     rng.standard_normal((inner, p))
-    best = max(range(len(actions)), key=lambda i: (vals[i].value / vals[i].cost, -i))
-    return actions[best], vals
+    return actions[best_per_cost(vals)], vals
+
+
+def best_per_cost(valuations: Sequence[Valuation]) -> int:
+    """The index of the valuation with the most value per cost, the first among ties: `kg_star`'s pick, for a caller
+    that prices the same values again (an action's value does not depend on its cost)."""
+    if not valuations:
+        raise ValueError("best_per_cost needs at least one valuation")
+    return max(range(len(valuations)), key=lambda i: (valuations[i].value / valuations[i].cost, -i))
 
 
 @dataclass(frozen=True)
