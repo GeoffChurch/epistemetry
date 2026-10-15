@@ -121,4 +121,5 @@ def test_draws_are_the_laplace_belief_s_gaussian() -> None:
     centre, cov = b.moments(F)
     d = b.draw(F, np.random.default_rng(6), draws=200_000)
     np.testing.assert_allclose(d.mean(0), centre, atol=4 * np.sqrt(np.diag(cov) / 200_000).max())
-    np.testing.assert_allclose(np.cov(d.T), cov, rtol=0.02, atol=1e-6)
+    # a covariance's Monte Carlo error is about sqrt(var_i var_j / draws)
+    np.testing.assert_allclose(np.cov(d.T), cov, rtol=0.0, atol=4 * np.diag(cov).max() / np.sqrt(200_000))
