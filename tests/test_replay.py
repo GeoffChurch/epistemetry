@@ -13,8 +13,8 @@ import pytest
 from epistemetry.design.decide import (ASK, KEEP, AdoptKeepAsk, DrawTarget, Evidence, Observed, Recorded,
                                        StandardErrors, StopRule, ThreeWay, Valuation, ValueOfInformation, recorded)
 from epistemetry.design.replay import (STOP, AsksApart, Bootstrap, Decision, Design, DropRule, EveryArm, Exact,
-                                       MeanSoFar, NoVeto, Order, Policy, Replay, Scoring, Seen, Step, ValueOfMoreUnits,
-                                       VetoBelow, random_orders, replay, truth)
+                                       Judgement, MeanSoFar, NoVeto, Order, Policy, Replay, Scoring, Seen, Step, Truth,
+                                       ValueOfMoreUnits, VetoBelow, random_orders, replay)
 
 
 def _one_arm(outcomes: np.ndarray, costs: np.ndarray) -> Design:
@@ -29,9 +29,9 @@ class _Fixed:
     def __init__(self, n: int) -> None:
         self.n = n
 
-    def next(self, seen: Seen, *, rng: np.random.Generator) -> Step:
+    def next(self, seen: Seen, *, rng: np.random.Generator) -> Judgement:
         k = min(self.n - len(seen.base), len(seen.upcoming))
-        return Step(units=k, arms=seen.live) if k > 0 else STOP
+        return Judgement.unjudged(Step(units=k, arms=seen.live) if k > 0 else STOP)
 
     def calls(self, seen: Seen, *, rng: np.random.Generator) -> np.ndarray:
         return np.stack([np.sign(a.outcomes.mean(0)) for a in seen.arms])
@@ -43,9 +43,9 @@ def _replay(design: Design, policy: Policy, *, orders: Sequence[Order] | Sequenc
     one per order, so the runs pinned below reproduce exactly."""
     units = [o.units if isinstance(o, Order) else o for o in orders]
     streams = rng.spawn(len(units) + 1)
-    t = truth(design, policy, rng=streams[0], drop=drop)
+    t = Truth.of(design, policy, rng=streams[0], drop=drop)
     return replay(design, policy, orders=[Order(units=u, rng=r) for u, r in zip(units, streams[1:], strict=True)],
-                  truth=t, scoring=scoring, drop=drop)
+                  truth=t, scoring=scoring)
 
 
 DESIGN = _one_arm(np.array([[-3.0, 1.0], [1.0, 1.0], [1.0, -1.0], [1.0, 1.0]]), np.array([1.0, 2.0, 3.0, 4.0]))
@@ -88,7 +88,7 @@ def test_a_policy_is_charged_its_units_in_the_order_given_and_judged_against_the
     full = np.sign(DESIGN.outcomes.mean(0))
     r = _replay(DESIGN, _Fixed(2), orders=[np.array([0, 1, 2, 3]), np.array([2, 3, 1, 0])],
                rng=np.random.default_rng(2), scoring=Exact(), drop=NoVeto())
-    np.testing.assert_array_equal(r.truth, full)
+    np.testing.assert_array_equal(r.truth.calls, full)
     assert [(o.units, o.cost) for o in r.runs] == [(2, 3.0), (2, 7.0)]
     assert [o.wrong for o in r.runs] == [int(np.sum(np.sign([[-1.0, 1.0]]) != full)),
                                          int(np.sum(np.sign([[1.0, 0.0]]) != full))]
@@ -140,9 +140,9 @@ class _Script:
         self.shown: list[Seen] = []
         self.full: Seen | None = None
 
-    def next(self, seen: Seen, *, rng: np.random.Generator) -> Step:
+    def next(self, seen: Seen, *, rng: np.random.Generator) -> Judgement:
         self.shown.append(seen)
-        return self.steps.pop(0) if self.steps else STOP
+        return Judgement.unjudged(self.steps.pop(0) if self.steps else STOP)
 
     def calls(self, seen: Seen, *, rng: np.random.Generator) -> np.ndarray:
         if self.full is None:
@@ -225,7 +225,7 @@ def test_the_veto_drops_an_arm_at_once_inside_a_step_and_calls_it_keep() -> None
     assert policy.shown[1].live == frozenset({0})
     assert not any(np.any(a.outcomes == SENTINEL) for s in policy.shown for a in s.arms)
     np.testing.assert_array_equal(run.calls, [[1, 0], [KEEP, KEEP]])
-    np.testing.assert_array_equal(r.truth, [[1, 0], [KEEP, KEEP]])
+    np.testing.assert_array_equal(r.truth.calls, [[1, 0], [KEEP, KEEP]])
     assert run.wrong == 0
 
 
@@ -346,12 +346,12 @@ class _Takes:
     def takes(self) -> list[list[int]]:
         return [[s.units for s in order] for order in self.steps]
 
-    def next(self, seen: Seen, *, rng: np.random.Generator) -> Step:
-        s = self.inner.next(seen, rng=rng)
+    def next(self, seen: Seen, *, rng: np.random.Generator) -> Judgement:
+        j = self.inner.next(seen, rng=rng)
         if len(seen.base) == 0:
             self.steps.append([])
-        self.steps[-1].append(s)
-        return s
+        self.steps[-1].append(j.step)
+        return j
 
     def calls(self, seen: Seen, *, rng: np.random.Generator) -> np.ndarray:
         return self.inner.calls(seen, rng=rng)
@@ -367,7 +367,7 @@ def test_a_one_arm_screen_stepping_the_longest_horizon_replays_as_before(name: s
     r = _replay(design, spy, orders=random_orders(40, count=6, rng=np.random.default_rng(12)),
                rng=np.random.default_rng(13), scoring=scoring, drop=NoVeto())
     old = _WHOLE_HORIZON[name]
-    assert r.truth.tolist() == [old.full] and r.total_cost == old.total
+    assert r.truth.calls.tolist() == [old.full] and r.total_cost == old.total
     assert [(o.units, o.cost, o.calls.tolist(), o.wrong, o.asks) for o in r.runs] == [
         (x.units, x.cost, [x.calls], x.wrong, x.asks) for x in old.runs]
     assert spy.takes == old.takes
@@ -594,9 +594,8 @@ def test_each_arm_is_judged_by_its_own_rule_chosen_from_what_was_seen() -> None:
                               horizons=(1, 4, 16), step=4, cost=MeanSoFar(), stop=rules, floor=5, outer=200,
                               inner=50, blocks=10, draws=1000)
     orders = [Order(units=np.arange(u), rng=np.random.default_rng(51))]
-    run = replay(design, policy, orders=orders, truth=truth(design, policy, rng=np.random.default_rng(52),
-                                                            drop=NoVeto()),
-                 scoring=Exact(), drop=NoVeto()).runs[0]
+    run = replay(design, policy, orders=orders,
+                 truth=Truth.of(design, policy, rng=np.random.default_rng(52), drop=NoVeto()), scoring=Exact()).runs[0]
     assert run.arm_units == (5, u)
     assert {arm for arm, _, _ in rules.asked} == {0, 1}
     assert min(n for _, n, _ in rules.asked) == 5                          # nothing asked before the floor
@@ -611,11 +610,11 @@ def test_calls_are_one_row_per_arm_whatever_the_policy() -> None:
             return np.array([np.sign(a.outcomes.mean()) for a in seen.arms])
 
     with pytest.raises(ValueError, match="one row per arm"):
-        truth(DESIGN, _Flat(2), rng=np.random.default_rng(0), drop=NoVeto())
-    good = truth(DESIGN, _Fixed(2), rng=np.random.default_rng(0), drop=NoVeto())
+        Truth.of(DESIGN, _Flat(2), rng=np.random.default_rng(0), drop=NoVeto())
+    good = Truth.of(DESIGN, _Fixed(2), rng=np.random.default_rng(0), drop=NoVeto())
     with pytest.raises(ValueError, match="one row per arm"):
         replay(DESIGN, _Flat(2), orders=[Order(units=np.arange(4), rng=np.random.default_rng(1))], truth=good,
-               scoring=Exact(), drop=NoVeto())
+               scoring=Exact())
 
 
 def test_the_value_policy_s_fields_are_keyword_only() -> None:
@@ -626,13 +625,14 @@ def test_the_value_policy_s_fields_are_keyword_only() -> None:
                          EveryArm(rule=_priced(1e-3)), 5, 200, 50, 10, 1000)
 
 
-def test_each_order_s_run_draws_from_its_own_stream_and_the_truth_from_its_own() -> None:
-    """A per-order generator is the caller's: each `Order` carries the stream its run is given, and the truth is
-    drawn from the stream passed to `truth`, so one replay call covers every order."""
+def test_each_order_s_run_draws_from_a_copy_of_its_own_stream_and_the_truth_from_its_own() -> None:
+    """A per-order generator is the caller's: each `Order` carries the stream its run starts from, and the truth is
+    drawn from the stream passed to `Truth.of`, so one replay call covers every order. The run draws from a copy, so
+    the order's own stream is left where it was."""
     seen_rngs: list[np.random.Generator] = []
 
     class _Rngs(_Fixed):
-        def next(self, seen: Seen, *, rng: np.random.Generator) -> Step:
+        def next(self, seen: Seen, *, rng: np.random.Generator) -> Judgement:
             seen_rngs.append(rng)
             return super().next(seen, rng=rng)
 
@@ -642,36 +642,127 @@ def test_each_order_s_run_draws_from_its_own_stream_and_the_truth_from_its_own()
 
     t_rng = np.random.default_rng(3)
     orders = [Order(units=np.arange(4), rng=np.random.default_rng(i)) for i in range(3)]
-    t = truth(DESIGN, _Rngs(2), rng=t_rng, drop=NoVeto())
+    t = Truth.of(DESIGN, _Rngs(2), rng=t_rng, drop=NoVeto())
     assert seen_rngs == [t_rng]
     seen_rngs.clear()
-    replay(DESIGN, _Rngs(2), orders=orders, truth=t, scoring=Exact(), drop=NoVeto())
-    assert {id(r) for r in seen_rngs} == {id(o.rng) for o in orders}
+    replay(DESIGN, _Rngs(2), orders=orders, truth=t, scoring=Exact())
+    assert not {id(r) for r in seen_rngs} & {id(o.rng) for o in orders}          # copies, never the order's own
+    runs = list({id(r): r for r in seen_rngs}.values())                       # one stream a run, in order
+    assert [r.bit_generator.state for r in runs] == [np.random.default_rng(i).bit_generator.state for i in range(3)]
 
 
 def test_one_truth_scores_every_policy_and_is_not_recomputed() -> None:
     """The truth is computed once and passed to every replay compared on it, so two policies are judged against the
     same calls by construction; a replay never asks its policy for the whole design's calls."""
     design = _two_arms(dropped_from=6)
-    t = truth(design, _Fixed(6), rng=np.random.default_rng(0), drop=NoVeto())
+    t = Truth.of(design, _Fixed(6), rng=np.random.default_rng(0), drop=NoVeto())
     policy = _Script([Step(units=2, arms=frozenset({0, 1}))])
     r = replay(design, policy, orders=[Order(units=np.arange(6), rng=np.random.default_rng(1))], truth=t,
-               scoring=Exact(), drop=NoVeto())
-    np.testing.assert_array_equal(r.truth, t)
+               scoring=Exact())
+    assert r.truth is t
     assert policy.full is not None and len(policy.full.base) == 2          # its only calls were the run's
     with pytest.raises(ValueError, match="truth"):
         replay(design, _Fixed(2), orders=[Order(units=np.arange(6), rng=np.random.default_rng(1))],
-               truth=t[:1], scoring=Exact(), drop=NoVeto())
+               truth=Truth(calls=t.calls[:1], drop=NoVeto()), scoring=Exact())
 
 
 def test_a_run_records_its_decisions() -> None:
-    """Each decision: the units seen when it was made, the live arms, and the step the policy took (the stop
-    included), so a caller's guards need not wrap the policy to see them."""
+    """Each decision: the units seen when it was made, each arm's prefix then, the live arms, the step the policy took
+    (the stop included), and, for each arm a rule judged, the rule and its reading; a stub that judges nothing records
+    none."""
     policy = _Script([Step(units=2, arms=frozenset({0, 1})), Step(units=1, arms=frozenset({0}))])
     run = replay(_two_arms(dropped_from=2), policy, orders=[Order(units=np.arange(6), rng=np.random.default_rng(0))],
-                 truth=truth(_two_arms(dropped_from=2), _Fixed(6), rng=np.random.default_rng(1), drop=NoVeto()),
-                 scoring=Exact(), drop=NoVeto()).runs[0]
+                 truth=Truth.of(_two_arms(dropped_from=2), _Fixed(6), rng=np.random.default_rng(1), drop=NoVeto()),
+                 scoring=Exact()).runs[0]
     assert run.decisions == (
-        Decision(at=0, live=frozenset({0, 1}), step=Step(units=2, arms=frozenset({0, 1}))),
-        Decision(at=2, live=frozenset({0, 1}), step=Step(units=1, arms=frozenset({0}))),
-        Decision(at=3, live=frozenset({0}), step=STOP))
+        Decision(at=0, arm_units=(0, 0), live=frozenset({0, 1}), step=Step(units=2, arms=frozenset({0, 1})), rules={},
+                 readings={}),
+        Decision(at=2, arm_units=(2, 2), live=frozenset({0, 1}), step=Step(units=1, arms=frozenset({0})), rules={},
+                 readings={}),
+        Decision(at=3, arm_units=(3, 2), live=frozenset({0}), step=STOP, rules={}, readings={}))
+
+
+# ---- reblock's third replay (2026-10-16): a truth that carries its drop rule, decisions that record each arm's prefix
+# and the reading that decided it, runs that carry their orders, and streams a replay never advances --------------
+
+def test_the_truth_carries_its_drop_rule_and_every_run_applies_it() -> None:
+    """The drop rule is the truth's: a run applies the rule its truth was computed under, so no run can be scored
+    against a truth made under another rule."""
+    design = Design(outcomes=np.stack([np.ones((6, 1)), np.full((6, 1), 1.0)], 1).copy(), costs=np.ones((6, 2)),
+                    base_costs=np.zeros(6))
+    design.outcomes[3, 1, 0] = -1.0                                        # arm 1 collapses on unit 3
+    veto = VetoBelow(threshold=-0.1, column=0, call=KEEP)
+    t = Truth.of(design, _Fixed(6), rng=np.random.default_rng(0), drop=veto)
+    assert t.drop is veto
+    np.testing.assert_array_equal(t.calls, [[1], [KEEP]])
+    run = replay(design, _Fixed(6), orders=[Order(units=np.arange(6), rng=np.random.default_rng(1))], truth=t,
+                 scoring=Exact()).runs[0]
+    assert run.vetoed == frozenset({1}) and run.arm_units == (6, 4) and run.wrong == 0
+    with pytest.raises(TypeError):
+        Truth(t.calls, veto)                                               # type: ignore[call-arg]
+
+
+def test_each_decision_records_each_arm_s_prefix_and_the_reading_that_decided_it() -> None:
+    """Past the floor, every live arm is judged: its rule and the reading that decided its take are recorded, so the
+    verdict is re-derived from the record alone (`rule.met_reading(reading)`), with no `Seen` rebuilt. The arm that
+    would go on alone is valued again with the base (dear here, so it stops), and the reading recorded is that one,
+    the one that decided. Each decision's `arm_units` is every arm's prefix of the run's order then."""
+    u = 40
+    design = Design(outcomes=_arms([2.0, 0.1], [0.1, 0.4], u=u, seed=32), costs=np.ones((u, 2)),
+                    base_costs=np.full(u, 1e6))
+    run = _replay(design, _per_arm(_priced(1e-4), step=1, cost=MeanSoFar()), orders=[np.arange(u)],
+                  rng=np.random.default_rng(33), scoring=Exact(), drop=NoVeto()).runs[0]
+    floor, judged = run.decisions[0], run.decisions[1]
+    assert floor.at == 0 and floor.rules == {} and floor.readings == {}          # the floor judges no arm
+    assert judged.at == 5 and judged.arm_units == (5, 5) and judged.step == STOP
+    assert set(judged.rules) == set(judged.readings) == {0, 1}
+    assert all(judged.rules[j].met_reading(judged.readings[j]) for j in (0, 1))  # both stopped, arm 1 by the base
+    free = Design(outcomes=design.outcomes, costs=design.costs, base_costs=np.zeros(u))      # arm 1 goes on
+    r = _replay(free, _per_arm(_priced(1e-4), step=1, cost=MeanSoFar()), orders=[np.arange(u)],
+                rng=np.random.default_rng(33), scoring=Exact(), drop=NoVeto()).runs[0]
+    assert len(r.decisions) > 3
+    for d in r.decisions[1:]:
+        assert set(d.rules) == set(d.readings) == d.live
+        assert all(d.rules[j].met_reading(d.readings[j]) == (j not in d.step.arms) for j in d.live)
+        assert all(d.arm_units[j] == d.at for j in d.live)
+    assert all(d.arm_units[0] == 5 for d in r.decisions[1:])                   # arm 0's prefix ends where it stopped
+
+
+def test_a_judgement_names_live_arms_and_the_same_arms_in_its_rules_and_readings() -> None:
+    rule = _priced(1e-3)
+    with pytest.raises(ValueError, match="same arms"):
+        Judgement(step=STOP, rules={0: rule}, readings={})
+
+    class _Ghost(_Fixed):
+        def next(self, seen: Seen, *, rng: np.random.Generator) -> Judgement:
+            return Judgement(step=STOP, rules={7: rule}, readings={7: {}})
+
+    with pytest.raises(ValueError, match="live"):
+        replay(DESIGN, _Ghost(2), orders=[Order(units=np.arange(4), rng=np.random.default_rng(0))],
+               truth=Truth.of(DESIGN, _Fixed(2), rng=np.random.default_rng(1), drop=NoVeto()), scoring=Exact())
+
+
+def test_a_run_carries_its_order() -> None:
+    orders = random_orders(4, count=3, rng=np.random.default_rng(5))
+    r = replay(DESIGN, _Fixed(2), orders=orders,
+               truth=Truth.of(DESIGN, _Fixed(2), rng=np.random.default_rng(6), drop=NoVeto()), scoring=Exact())
+    assert all(run.order is o for run, o in zip(r.runs, orders, strict=True))
+
+
+def test_a_replay_never_advances_an_order_s_stream() -> None:
+    """A drawing policy replayed twice on the same orders makes the same runs: each run draws from a copy of its
+    order's stream, and the harness draws nothing from it, so two policies replayed on one set of orders see the same
+    random numbers."""
+    u = 30
+    design = Design(outcomes=_arms([0.1, 0.0], [0.4, 0.4], u=u, seed=40), costs=np.ones((u, 2)),
+                    base_costs=np.zeros(u))
+    policy = _per_arm(_priced(2e-3), step=4, cost=MeanSoFar())
+    orders = random_orders(u, count=3, rng=np.random.default_rng(41))
+    before = [o.rng.bit_generator.state for o in orders]
+    t = Truth.of(design, policy, rng=np.random.default_rng(42), drop=NoVeto())
+    a = replay(design, policy, orders=orders, truth=t, scoring=Exact())
+    assert [o.rng.bit_generator.state for o in orders] == before
+    b = replay(design, policy, orders=orders, truth=t, scoring=Exact())
+    assert [(x.units, x.arm_units, x.cost, x.calls.tolist()) for x in a.runs] == [
+        (y.units, y.arm_units, y.cost, y.calls.tolist()) for y in b.runs]
+    assert [x.decisions for x in a.runs] == [y.decisions for y in b.runs]
