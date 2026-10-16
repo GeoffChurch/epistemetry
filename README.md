@@ -275,7 +275,9 @@ functionals of the units (`docs/superpowers/specs/2026-10-11-decision-layer-desi
 - **`decide`.** A target is a risk on joint draws of the functionals a decision reads: `BestArm`,
   `ThreeWay(margin)` (better, worse or within the margin), `LevelSet(threshold)`, `AdoptKeepAsk(low, high)` (adopt
   an arm whose gain is worth its extra cost at every rate in a bracket, keep the base at none, ask the owner when the
-  call turns on the rate). An action's `value` is the risk
+  call turns on the rate), `AdoptKeepAskByStake(rates, weights)` (the same calls judged by what a wrong one loses,
+  |gain - rate x extra cost| averaged over the bracket's weighted rate points, an ask free and answered at the true
+  rate). An action's `value` is the risk
   now minus the expected risk after it. `kg_star` picks the action with the most value per unit cost over a menu
   that includes several horizons per unit, under `Precedence`. `greedy_batch` fills parallel capacity, treating
   pending measurements as taken at their predictive mean (the kriging believer, with the noise correlation in that

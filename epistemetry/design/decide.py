@@ -11,6 +11,10 @@ max of sample means (`BestArm`) is biased up by ~sigma / sqrt(d) after but not i
 that adds nothing came out worth +7 standard errors (measured). Shared, the bias enters now and after alike and
 cancels. The standard error is by batch means over blocks of outer draws, as `selection.level_reading` does.
 
+A target's risk is in its own units, which a stopping rule's price converts a unit of cost into: the probability of
+a wrong class for `ThreeWay`, `LevelSet` and `AdoptKeepAsk`, and an opportunity loss in the functionals' units for
+`BestArm` and `AdoptKeepAskByStake` (what a wrong call forgoes, so a near-tie risks little).
+
 `kg_star` values every candidate action on the same random numbers (common random numbers across actions too: each
 revision samples from a copy of one generator), on any `epistemetry.stats.belief.Belief`, which refuses an action it
 cannot take (a `LinearGaussian`: a measurement before its predecessor), and returns the best value per cost with
@@ -169,6 +173,67 @@ class AdoptKeepAsk:
 
     def decide(self, draws: np.ndarray) -> np.ndarray:
         return np.asarray(self._fractions(draws).argmax(-1) - 1)
+
+
+@dataclass(frozen=True)
+class AdoptKeepAskByStake:
+    """`AdoptKeepAsk`'s calls, judged by what a wrong call loses rather than by whether it is wrong
+    (GeoffChurch/reblock's realized loss, its item 7). At rate r an arm's net value is v_r = g_j - r c_j; the right call
+    at r is `ADOPT` when v_r > 0, else `KEEP`, and a wrong one loses |v_r|. The owner's rate is known only within a
+    bracket, given as weighted points (`rates`, increasing, and `weights`, summing to 1: a log-uniform bracket is
+    points spaced evenly in log rate, equally weighted).
+
+    An ask is free and queued: it records the question, leaves the default as it is, and the owner answers it at the
+    true rate from the screen's posterior means. So at each rate the call is the Bayes action under linear loss
+    (`ADOPT` iff E[v_r] > 0; a tie keeps), whose expected loss is min(E[(v_r)+], E[(-v_r)+]); the risk is that, summed
+    over arms and averaged over the rate points. Each arm's decision is the call every rate point agrees on, or `ASK`
+    where they differ. A near-tie risks little whichever way it goes, which `AdoptKeepAsk`'s probability of a wrong
+    call cannot see.
+
+    Its value (risk now minus expected risk after) is in the gain's units. A stopping rule's price converts a unit of
+    cost into them: for reblock, the rate per GPU-second over its FUTURE horizon, averaged over the same points
+    (sum_r w_r r / FUTURE), which is exact because both the loss and the cost are linear in r."""
+
+    rates: tuple[float, ...]
+    weights: tuple[float, ...]
+
+    def __post_init__(self) -> None:
+        r = np.asarray(self.rates, dtype=float)
+        if r.ndim != 1 or len(r) == 0 or not np.all(np.isfinite(r)) or np.any(r <= 0.0) or np.any(np.diff(r) <= 0.0):
+            raise ValueError(f"the rates must be one or more finite positive numbers, strictly increasing; got "
+                             f"{self.rates}")
+        w = np.asarray(self.weights, dtype=float)
+        if (w.shape != r.shape or not np.all(np.isfinite(w)) or np.any(w <= 0.0)
+                or not math.isclose(float(w.sum()), 1.0, abs_tol=1e-9)):
+            raise ValueError(f"the weights must be one positive number per rate, summing to 1; got {self.weights} for "
+                             f"{len(self.rates)} rates")
+
+    def _net(self, draws: np.ndarray) -> np.ndarray:
+        """(..., d, 2m) draws -> (..., d, m, R): each draw's net value per arm at each rate point."""
+        p = draws.shape[-1]
+        if p % 2:
+            raise ValueError(f"the functionals are the arms' gains, then their extra costs: an even number, got {p}")
+        g, c = draws[..., :p // 2], draws[..., p // 2:]
+        return np.asarray(g[..., None] - np.asarray(self.rates) * c[..., None])
+
+    @staticmethod
+    def _adopt(net: np.ndarray) -> np.ndarray:
+        """(..., d, m, R) -> (..., m, R): the Bayes action at each rate point, True for `ADOPT`."""
+        return np.asarray(net.mean(-3) > 0.0)
+
+    def risk(self, draws: np.ndarray) -> np.ndarray:
+        net = self._net(draws)
+        loss = np.minimum(np.maximum(net, 0.0).mean(-3), np.maximum(-net, 0.0).mean(-3))      # (..., m, R)
+        return np.asarray((loss @ np.asarray(self.weights)).sum(-1))
+
+    def regret(self, draws: np.ndarray) -> np.ndarray:
+        net = self._net(draws)
+        wrong = self._adopt(net)[..., None, :, :] != (net > 0.0)                               # (..., d, m, R)
+        return np.asarray(((np.abs(net) * wrong) @ np.asarray(self.weights)).sum(-1))
+
+    def decide(self, draws: np.ndarray) -> np.ndarray:
+        adopt = self._adopt(self._net(draws))                                                   # (..., m, R)
+        return np.asarray(np.where(adopt.all(-1), ADOPT, np.where(~adopt.any(-1), KEEP, ASK)))
 
 
 # ---- values --------------------------------------------------------------------------------------------------------
