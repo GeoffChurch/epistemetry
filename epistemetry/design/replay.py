@@ -4,10 +4,14 @@ A finished screen holds every unit's outcome under every arm (a city block's gai
 seed's final score) and what observing each arm on each unit cost. Its own calls, made on all of it, are the truth a
 policy's calls are judged against. `replay` runs a policy over many orders of the units: in each, the policy sees units
 in that order and says which arms observe how many more, until it stops; it is charged what those observations cost
-and its calls are scored against the calls it makes on the whole design (`Scoring`: `Exact`, or `AsksApart` for a
-target that can ask the owner, such as `epistemetry.design.decide.AdoptKeepAsk`, whose asks are questions rather than
-errors). Two policies replayed on the same orders are compared order by order, which is what an adoption test reads
-("does the new policy beat the one in use, at what cost").
+and its calls are scored against the TRUTH, the calls made on the whole design (`truth`, computed once and passed to
+every replay compared on it, so two policies are judged against the same calls by construction), by a `Scoring`:
+`Exact`, or `AsksApart` for a target that can ask the owner, such as `epistemetry.design.decide.AdoptKeepAsk`, whose
+asks are questions rather than errors. Each `Order` carries the random stream its run draws from, so a caller that
+needs a particular generator per order (one that reproduces an earlier harness's runs) supplies it. Two policies
+replayed on the same orders are compared order by order, which is what an adoption test reads ("does the new policy
+beat the one in use, at what cost"). A run records each of its decisions (`Decision`), and its calls are one row per
+arm whatever the policy.
 
 EACH ARM STOPS ON ITS OWN. A screen of several arms against one base asks a question of each arm (adopt it, keep the
 base, or ask the owner), and an arm whose answer is settled should stop costing while the others go on: charged every
@@ -29,7 +33,10 @@ each arm:
 `ValueOfMoreUnits` is the decision layer's own policy: after a floor of units, for each live arm it values observing
 that arm on the next h units for each horizon h (KG*, `kg_star`) on a belief from that arm's own prefix, at the
 marginal cost its `CostModel` predicts. An arm goes on while its rule, read over every horizon's valuation, is not
-met, and every arm observes at most `step` units before deciding again. A settled arm's value is near zero, so it
+met, and every arm observes at most `step` units before deciding again. The rule is chosen per arm at each decision
+from what has been paid for (`StopOf`): one price for every arm cannot say what each arm's call is worth, and a
+price computed from the data seen would otherwise mean a new policy at every decision. `EveryArm` is one rule for
+all. A settled arm's value is near zero, so it
 stops by itself: there is no confidence threshold. This needs the target's risk to be the sum of the arms' own terms,
 and that is how it is stated rather than assumed: the policy's target is ONE arm's, applied to that arm's draws alone.
 A decision whose risk does not decompose over arms (the best of several variants) is a one-arm screen whose outcome
@@ -87,9 +94,19 @@ class Design:
             raise ValueError("every base cost must be finite and non-negative")
 
 
-def random_orders(units: int, *, count: int, rng: np.random.Generator) -> list[np.ndarray]:
-    """`count` uniformly random orders of `units` units."""
-    return [rng.permutation(units) for _ in range(count)]
+@dataclass(frozen=True, eq=False)
+class Order:
+    """One order of a design's units, and the random stream the policy's run over it draws from. Not comparable with
+    `==`: it holds an array and a generator."""
+
+    units: Int[np.ndarray, "u"]
+    rng: np.random.Generator
+
+
+def random_orders(units: int, *, count: int, rng: np.random.Generator) -> list[Order]:
+    """`count` uniformly random orders of `units` units, each with its own stream spawned from `rng`."""
+    perms = [rng.permutation(units) for _ in range(count)]
+    return [Order(units=p, rng=s) for p, s in zip(perms, rng.spawn(count), strict=True)]
 
 
 @dataclass(frozen=True)
@@ -146,8 +163,8 @@ class Policy(Protocol):
         ...
 
     def calls(self, seen: Seen, *, rng: np.random.Generator) -> np.ndarray:
-        """The decision, one row per arm, each made from the units that arm observed, of a population of
-        `seen.population` units."""
+        """The decision, one row per arm (a 2-D array, (k, 1) for one call an arm), each made from the units that arm
+        observed, of a population of `seen.population` units."""
         ...
 
 
@@ -211,11 +228,21 @@ class AsksApart:
         return int(np.sum(~asked & (calls != full))), int(np.sum(asked))
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(frozen=True)
+class Decision:
+    """One decision of a run: the units of the order seen when it was made (the base's), the arms live then, and the
+    step the policy took (`STOP` included)."""
+
+    at: int
+    live: frozenset[int]
+    step: Step
+
+
+@dataclass(frozen=True, eq=False, kw_only=True)
 class Run:
     """One order's replay: the units any arm observed (the base's), each arm's, what they cost, the calls (one row
-    per arm), how many of them are wrong against the calls on the whole design, how many ask the owner (`Scoring`),
-    and the arms the drop rule dropped."""
+    per arm), how many of them are wrong against the truth, how many ask the owner (`Scoring`), the arms the drop rule
+    dropped, and each decision in turn."""
 
     units: int
     arm_units: tuple[int, ...]
@@ -224,13 +251,14 @@ class Run:
     wrong: int
     asks: int
     vetoed: frozenset[int]
+    decisions: tuple[Decision, ...]
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(frozen=True, eq=False, kw_only=True)
 class Replay:
-    """Every order's run, with the calls on the whole design and what the whole design cost."""
+    """Every order's run, with the truth they were scored against and what the whole design cost."""
 
-    full_calls: np.ndarray
+    truth: np.ndarray
     total_cost: float
     runs: tuple[Run, ...]
 
@@ -280,27 +308,46 @@ def _overruled(calls: np.ndarray, vetoed: Mapping[int, int]) -> np.ndarray:
     return out
 
 
-def replay(design: Design, policy: Policy, *, orders: Sequence[np.ndarray], rng: np.random.Generator,
-           scoring: Scoring, drop: DropRule) -> Replay:
-    """`policy` over each order of `design`'s units (each order its own stream of `rng`), `drop` dropping an arm at
-    once on a unit whatever the step, its calls scored against its calls on the whole design by `scoring`; on the
-    whole design as in a run, an arm the drop rule drops is called by it."""
+def _rows(calls: np.ndarray, k: int, *, of: str) -> np.ndarray:
+    """`calls` as the policy returned them, refused unless one row per arm."""
+    calls = np.asarray(calls)
+    if calls.ndim != 2 or calls.shape[0] != k:
+        raise ValueError(f"{of} must be one row per arm, (k, m) with k = {k} (a (k, 1) array for one call an arm), "
+                         f"got shape {calls.shape}")
+    return calls
+
+
+def truth(design: Design, policy: Policy, *, rng: np.random.Generator, drop: DropRule) -> np.ndarray:
+    """The calls `policy` makes on the whole design, the drop rule's where it drops an arm (as it would in a run):
+    what a replay's runs are scored against. Computed once and passed to every replay compared on it, it is the same
+    truth for every policy by construction."""
+    u, k = design.costs.shape
+    every = np.arange(u)
+    vetoed = {j: c for j in range(k) if (c := _vetoed(design, every, j, drop)) is not None}
+    calls = policy.calls(_seen(design, every, [u] * k, u, frozenset(range(k))), rng=rng)
+    return _overruled(_rows(calls, k, of="the truth's calls"), vetoed)
+
+
+def replay(design: Design, policy: Policy, *, orders: Sequence[Order], truth: np.ndarray, scoring: Scoring,
+           drop: DropRule) -> Replay:
+    """`policy` over each order of `design`'s units (each run drawing from its order's stream), `drop` dropping an
+    arm at once on a unit whatever the step, its calls scored against `truth` (`truth(...)`) by `scoring`."""
     u, k = design.costs.shape
     if not orders:
         raise ValueError("replay needs at least one order")
-    streams = rng.spawn(len(orders) + 1)
-    every = np.arange(u)
-    full_vetoed = {j: c for j in range(k) if (c := _vetoed(design, every, j, drop)) is not None}
-    full = _overruled(policy.calls(_seen(design, every, [u] * k, u, frozenset(range(k))), rng=streams[0]),
-                      full_vetoed)
+    if truth.ndim != 2 or truth.shape[0] != k:
+        raise ValueError(f"the truth must be one row per arm, (k, m) with k = {k}; got shape {truth.shape}")
     runs = []
-    for order, r in zip(orders, streams[1:]):
+    for o in orders:
+        order, r = o.units, o.rng
         if sorted(order.tolist()) != list(range(u)):
             raise ValueError(f"an order must be a permutation of the {u} units")
         n, reach, live = 0, [0] * k, frozenset(range(k))
         vetoed: dict[int, int] = {}
+        decisions: list[Decision] = []
         while live and n < u:
             step = policy.next(_seen(design, order, reach, n, live), rng=r)
+            decisions.append(Decision(at=n, live=live, step=step))
             if not step.arms:
                 break
             if not step.arms <= live:
@@ -318,13 +365,16 @@ def replay(design: Design, policy: Policy, *, orders: Sequence[np.ndarray], rng:
                 n += 1
                 if not live:
                     break
-        calls = _overruled(policy.calls(_seen(design, order, reach, n, live), rng=r), vetoed)
-        wrong, asks = scoring.score(calls, full)
+        calls = _overruled(_rows(policy.calls(_seen(design, order, reach, n, live), rng=r), k, of="a run's calls"),
+                           vetoed)
+        if calls.shape != truth.shape:
+            raise ValueError(f"a run's calls {calls.shape} and the truth {truth.shape} must have one shape")
+        wrong, asks = scoring.score(calls, truth)
         cost = (sum(float(design.costs[order[:m], j].sum()) for j, m in enumerate(reach))
                 + float(design.base_costs[order[:n]].sum()))
         runs.append(Run(units=n, arm_units=tuple(reach), cost=cost, calls=calls, wrong=wrong, asks=asks,
-                        vetoed=frozenset(vetoed)))
-    return Replay(full_calls=full, total_cost=float(design.costs.sum()) + float(design.base_costs.sum()),
+                        vetoed=frozenset(vetoed), decisions=tuple(decisions)))
+    return Replay(truth=truth, total_cost=float(design.costs.sum()) + float(design.base_costs.sum()),
                   runs=tuple(runs))
 
 
@@ -376,6 +426,23 @@ class MeanSoFar:
         return float(np.mean(seen_costs) * len(upcoming))
 
 
+class StopOf(Protocol):
+    def of(self, seen: Seen, *, arm: int) -> StopRule:
+        """The rule arm `arm`'s continuation is judged by at this decision, given what has been paid for (each arm's
+        own price, say, or one computed from the data seen)."""
+        ...
+
+
+@dataclass(frozen=True)
+class EveryArm:
+    """One rule for every arm at every decision."""
+
+    rule: StopRule
+
+    def of(self, seen: Seen, *, arm: int) -> StopRule:
+        return self.rule
+
+
 @dataclass(frozen=True, eq=False)
 class _Valued:
     """One arm's valuation at a decision: its horizons, each one's value at the arm's own predicted cost (a value does
@@ -387,9 +454,9 @@ class _Valued:
     draws: Float[np.ndarray, "d p"]
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(frozen=True, eq=False, kw_only=True)
 class ValueOfMoreUnits:
-    """Observe `floor` units on every arm, then, for each live arm, while its `stop` is not met: value observing it on
+    """Observe `floor` units on every arm, then, for each live arm, while its rule (`stop.of`) is not met: value observing it on
     the next h units for every horizon h (`kg_star` over `horizons`, each capped at the units left) on `belief` of its
     own prefix, at its marginal cost (`CostModel`), and go on with the arms whose rule is not met, each for at most
     `step` units of its best horizon's; the step is the shortest of those, and every arm decides again after it. An
@@ -399,7 +466,8 @@ class ValueOfMoreUnits:
 
     `target` is one arm's: its risk on draws of `functionals` (rows over one arm's outcome columns) is that arm's term
     of the screen's risk, which is their sum. The calls are its decision per arm on `draws` joint draws from the
-    belief of that arm's prefix; `stop` reads every horizon's valuation and those draws.
+    belief of that arm's prefix; the arm's rule reads every horizon's valuation and those draws, and is asked for only
+    past the floor (the calls need none).
 
     `step` is how far the policy commits before deciding again. Value of information is not concave in the units, so
     the best horizon is often a long one, the rest of the design included; run whole, it commits to all of it on one
@@ -412,7 +480,7 @@ class ValueOfMoreUnits:
     horizons: tuple[int, ...]
     step: int
     cost: CostModel
-    stop: StopRule
+    stop: StopOf
     floor: int
     outer: int
     inner: int
@@ -434,13 +502,16 @@ class ValueOfMoreUnits:
         if n < self.floor:
             return Step(units=min(self.floor - n, left), arms=frozenset(live))
         valued = {j: self._value(seen, j, rng=rng) for j in live}
+        rules = {j: self.stop.of(seen, arm=j) for j in live}
         if len(live) == 1:
-            takes = {live[0]: self._take(valued[live[0]], extra=self._base(seen, valued[live[0]]))}
+            takes = {live[0]: self._take(valued[live[0]], rules[live[0]],
+                                         extra=self._base(seen, valued[live[0]]))}
         else:
-            takes = {j: self._take(v, extra=np.zeros(len(v.horizons))) for j, v in valued.items()}
+            takes = {j: self._take(v, rules[j], extra=np.zeros(len(v.horizons))) for j, v in valued.items()}
             going = [j for j in live if takes[j]]
             if len(going) == 1:
-                takes[going[0]] = self._take(valued[going[0]], extra=self._base(seen, valued[going[0]]))
+                takes[going[0]] = self._take(valued[going[0]], rules[going[0]],
+                                             extra=self._base(seen, valued[going[0]]))
         go = {j: t for j, t in takes.items() if t}
         if not go:
             return STOP
@@ -463,13 +534,13 @@ class ValueOfMoreUnits:
         return np.array([self.cost.predict_base(seen.base, seen.base_costs, seen.upcoming[:h])
                          for h in valued.horizons])
 
-    def _take(self, valued: _Valued, *, extra: np.ndarray) -> int:
-        """The units an arm observes before deciding again, its horizons costing `extra` more each, or 0 when its rule
-        is met."""
+    def _take(self, valued: _Valued, rule: StopRule, *, extra: np.ndarray) -> int:
+        """The units an arm observes before deciding again, its horizons costing `extra` more each, or 0 when its
+        `rule` is met."""
         vals = tuple(Valuation(label=v.label, value=v.value, se=v.se, cost=v.cost + float(x))
                      for v, x in zip(valued.valuations, extra, strict=True))
         evidence = Evidence(valuations=vals, level=math.nan, level_se=math.nan, draws=valued.draws)
-        if self.stop.met_reading(recorded(self.stop.reading(evidence))):
+        if rule.met_reading(recorded(rule.reading(evidence))):
             return 0
         return min(self.step, valued.horizons[best_per_cost(vals)])
 

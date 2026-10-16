@@ -294,17 +294,22 @@ functionals of the units (`docs/superpowers/specs/2026-10-11-decision-layer-desi
 - **`replay`.** The adoption test for a policy. A finished `Design` is a screen of arms against a shared base: every
   unit's outcome under every arm (already over the base: `GeoffChurch/reblock`'s gain and extra cost, in columns),
   what observing each arm on each unit cost, and what the base cost there. `replay` runs a `Policy` over many orders
-  of the units (`random_orders`), each arm on its own prefix of the order: each `Step` names the live arms that
+  of the units (`Order`s, each carrying the random stream its run draws from; `random_orders` spawns them), each arm
+  on its own prefix of the order: each `Step` names the live arms that
   observe the next units, and an arm left out is dropped for good, never shown or charged again, so an arm whose call
   is settled stops costing while the others go on. It is charged what it observed (the base once a unit, while any
-  arm is live), and its calls, made per arm from what that arm saw, are counted where they differ from its calls on
-  the whole design. A `DropRule` drops an arm at once on a unit, for every policy and the truth alike: `VetoBelow`
+  arm is live), and its calls, made per arm from what that arm saw (one row per arm, whatever the policy), are counted
+  where they differ from the `truth`: the calls made on the whole design, computed once and passed to every replay
+  compared on it, so every policy is judged against the same calls. Each `Run` records its decisions (`Decision`:
+  the units seen, the live arms, the step taken). A `DropRule` drops an arm at once on a unit, for every policy and the truth alike: `VetoBelow`
   (seqscreen's collapse veto, the arm called `KEEP`) or `NoVeto`. Two policies replayed on the same orders are
   compared order by order. Calls are scored by a `Scoring`: `Exact`, or `AsksApart`, which counts a call that asks
   the owner as a question rather than an error. `ValueOfMoreUnits` is this layer's own policy: after a floor of
   units, KG* for each live arm over horizons of the next h units, on a belief of that arm's own prefix (a Strategy;
   `Bootstrap`: the finite-population Bayesian bootstrap), at a `CostModel`'s predicted marginal cost (`MeanSoFar`;
-  the base falls on the last live arm). An arm goes on while its `StopRule`, read over every horizon, is not met, so
+  the base falls on the last live arm). An arm goes on while its own `StopRule`, read over every horizon, is not met
+  (chosen per arm at each decision from what was seen, a `StopOf`: an arm's own price, or one computed from the data;
+  `EveryArm` is one rule for all), so
   a settled arm, worth nothing more, stops by itself, and every arm observes at most `step` units before deciding
   again (1 is KG*'s standard policy; value of information is not concave, so the best horizon is often the rest of
   the design, and run whole it commits to all of it on one valuation). Its target is one arm's, and the screen's risk
