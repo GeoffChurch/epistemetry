@@ -19,6 +19,9 @@ from __future__ import annotations
 import pytest
 
 SHAPE_CHECKED = (
+    "epistemetry.models.declarations",
+    "epistemetry.models.kernels",
+    "epistemetry.models.lgm",
     "epistemetry.panel.redundancy",
     "epistemetry.ratings.pairwise",
     "epistemetry.ratings.selection",

@@ -1,0 +1,646 @@
+"""What a model is built from, declared once (the latent-model spec, §2): attributes, implications and nesting,
+factors with a kernel per (factor, attribute) and a spread, and fixed effects.
+
+Moved from a consumer's factor layer (`consumer/eval/factors.py`: `Implied`, `Nesting`, tuples, absent as
+a level) and generalised:
+
+- **Attributes** are categorical or ordered (levels at declared coordinates), and each declares what `absent` means
+  (§2.1): a level of its own, related to no other under any kernel (consumer's rule for a categorical attribute, held
+  apart for an ordered one), or not applicable, so a factor reading it contributes nothing for that observation.
+- **Implications** are Strategies applied in dependency order: a mapping from one or more sources, total through
+  `Otherwise` (consumer's `Implied`) or partial through `Undefined`; and a tree declared child -> parent, compiled to
+  one attribute per depth counted from the root (§2.2), not applicable past an arm's own depth.
+- **Factors** are declared tuples with no constituents added for them (§2.3); a spread is one named hyperparameter or
+  grouped by an attribute of the observation, and a name shared by two declarations is one hyperparameter (tying).
+- **Fixed effects** are design columns with a required prior (§2.6).
+
+Nothing here knows a item, a run or a word: attribute names and levels are the caller's labels. The design these
+compile to over a caller's units, and its aliasing readout, are `epistemetry.models.lgm`'s.
+"""
+from __future__ import annotations
+
+import math
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from types import MappingProxyType
+from typing import Protocol, runtime_checkable
+
+import numpy as np
+
+from epistemetry._shape import Float
+from epistemetry.models.kernels import Coordinate, Kernel
+
+#: The level an observation without an attribute has; no recorded or implied level may spell it.
+ABSENT = "absent"
+
+
+# -- attributes -------------------------------------------------------------------------------------------------------
+
+@runtime_checkable
+class AbsentRule(Protocol):
+    @property
+    def applies(self) -> bool:
+        """Whether a factor reading an absent attribute reads it as a level (True) or contributes nothing (False)."""
+        ...
+
+
+@dataclass(frozen=True)
+class AbsentLevel:
+    """`absent` is a level of its own, related to no other level under any kernel: consumer's rule for an attribute a
+    record lacks, and "held apart" for an ordered one (spec §2.1)."""
+
+    @property
+    def applies(self) -> bool:
+        return True
+
+
+@dataclass(frozen=True)
+class NotApplicable:
+    """A factor reading the attribute contributes nothing where it is absent: an external method has no softening,
+    and an arm has no ancestor past its own depth."""
+
+    @property
+    def applies(self) -> bool:
+        return False
+
+
+@runtime_checkable
+class Attribute(Protocol):
+    @property
+    def name(self) -> str: ...
+
+    @property
+    def absent(self) -> AbsentRule: ...
+
+    @property
+    def coordinate(self) -> Coordinate | None:
+        """Where an ordered attribute's levels sit; None for a categorical one."""
+        ...
+
+    def values(self, labels: Sequence[str]) -> Float[np.ndarray, "n"]:
+        """What a kernel reads for each of `labels`: a code per distinct label, or a coordinate (NaN for absent)."""
+        ...
+
+
+@dataclass(frozen=True, kw_only=True)
+class Categorical:
+    """Levels are labels."""
+
+    name: str
+    absent: AbsentRule
+
+    @property
+    def coordinate(self) -> Coordinate | None:
+        return None
+
+    def values(self, labels: Sequence[str]) -> Float[np.ndarray, "n"]:
+        code: dict[str, int] = {}
+        return np.array([code.setdefault(label, len(code)) for label in labels], dtype=np.float64)
+
+
+@dataclass(frozen=True, kw_only=True)
+class Ordered:
+    """Levels sit at declared coordinates (`log2(size)`, a kernel's quantile)."""
+
+    name: str
+    coordinate: Coordinate
+    absent: AbsentRule
+
+    def values(self, labels: Sequence[str]) -> Float[np.ndarray, "n"]:
+        return np.array([math.nan if label == ABSENT else self.coordinate.of(label) for label in labels],
+                        dtype=np.float64)
+
+
+# -- implications -----------------------------------------------------------------------------------------------------
+
+@runtime_checkable
+class Implication(Protocol):
+    @property
+    def outputs(self) -> tuple[str, ...]:
+        """The attributes it gives each observation."""
+        ...
+
+    @property
+    def sources(self) -> tuple[str, ...]:
+        """The attributes it reads."""
+        ...
+
+    def apply(self, levels: Mapping[str, str]) -> dict[str, str]:
+        """Each output's level, from the observation's levels so far (`ABSENT` where it is undefined)."""
+        ...
+
+
+@runtime_checkable
+class Elsewhere(Protocol):
+    def implied(self) -> str:
+        """The implied level of a source combination the table does not name."""
+        ...
+
+
+@dataclass(frozen=True, kw_only=True)
+class Otherwise:
+    """Every combination the table does not name implies `level`: the mapping is total (consumer's `otherwise`)."""
+
+    level: str
+
+    def __post_init__(self) -> None:
+        if self.level == ABSENT:
+            raise ValueError(f"an implied level may not spell {ABSENT!r}; a partial mapping is `Undefined()`")
+
+    def implied(self) -> str:
+        return self.level
+
+
+@dataclass(frozen=True)
+class Undefined:
+    """The mapping is partial: a combination the table does not name leaves the attribute absent."""
+
+    def implied(self) -> str:
+        return ABSENT
+
+
+@dataclass(frozen=True, kw_only=True)
+class Implied:
+    """An attribute whose level is a declared function of `sources`' levels: `family = f(arm)`, `kind = f(venue)`,
+    `training_code = f(commit, family)`. `table` maps a tuple of source levels (`ABSENT` among them where a source is
+    absent) to the implied level; `elsewhere` says what the rest imply."""
+
+    name: str
+    sources: tuple[str, ...]
+    table: tuple[tuple[tuple[str, ...], str], ...]
+    elsewhere: Otherwise | Undefined
+    _lookup: Mapping[tuple[str, ...], str] = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        if not self.sources or len(set(self.sources)) != len(self.sources):
+            raise ValueError(f"implied attribute {self.name!r} needs distinct sources, got {self.sources}")
+        keys = [k for k, _ in self.table]
+        if len(set(keys)) != len(keys):
+            raise ValueError(f"implied attribute {self.name!r} maps a source combination twice")
+        for k, v in self.table:
+            if len(k) != len(self.sources):
+                raise ValueError(f"implied attribute {self.name!r}: {k} does not name one level per source "
+                                 f"{self.sources}")
+            if v == ABSENT:
+                raise ValueError(f"implied attribute {self.name!r} may not imply {ABSENT!r}; leave the combination "
+                                 "out of a partial mapping")
+        object.__setattr__(self, "_lookup", MappingProxyType(dict(self.table)))
+
+    @property
+    def outputs(self) -> tuple[str, ...]:
+        return (self.name,)
+
+    def apply(self, levels: Mapping[str, str]) -> dict[str, str]:
+        key = tuple(levels[s] for s in self.sources)
+        return {self.name: self._lookup[key] if key in self._lookup else self.elsewhere.implied()}
+
+
+@dataclass(frozen=True, kw_only=True)
+class Tree:
+    """A hierarchy over `source`'s levels, declared child -> parent and counted from the root (spec §2.2): one
+    attribute per depth, `{name}@{d}`, each level's ancestor at depth d, not applicable past its own depth. A level
+    the tree does not name is its own root. With one spread at depth 0 and one tied across the deeper depths, the
+    depth factors reproduce consumer's tree covariance, arm_sd^2 + shift_sd^2 * (common depth - 1)."""
+
+    name: str
+    source: str
+    parent: tuple[tuple[str, str], ...]
+    _parent: Mapping[str, str] = field(init=False, repr=False, compare=False)
+    _depths: tuple[str, ...] = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        children = [c for c, _ in self.parent]
+        twice = sorted({c for c in children if children.count(c) > 1})
+        if twice:
+            raise ValueError(f"tree {self.name!r} gives {twice} two parents")
+        parent = dict(self.parent)
+        object.__setattr__(self, "_parent", MappingProxyType(parent))
+        deepest = 0
+        for node in {*parent, *parent.values()}:
+            deepest = max(deepest, len(self.path(node)) - 1)
+        object.__setattr__(self, "_depths", tuple(f"{self.name}@{d}" for d in range(deepest + 1)))
+
+    def path(self, level: str) -> tuple[str, ...]:
+        """`level`'s ancestry from its root down to itself."""
+        out = [level]
+        while out[-1] in self._parent:
+            out.append(self._parent[out[-1]])
+            if out[-1] in out[:-1]:
+                raise ValueError(f"tree {self.name!r} has a cycle through {out[-1]!r}")
+        return tuple(reversed(out))
+
+    @property
+    def depths(self) -> tuple[str, ...]:
+        """The attribute of each depth, the root's first."""
+        return self._depths
+
+    @property
+    def attributes(self) -> tuple[Categorical, ...]:
+        """The depth attributes it declares: categorical, not applicable past a level's own depth."""
+        return tuple(Categorical(name=d, absent=NotApplicable()) for d in self._depths)
+
+    @property
+    def outputs(self) -> tuple[str, ...]:
+        return self._depths
+
+    @property
+    def sources(self) -> tuple[str, ...]:
+        return (self.source,)
+
+    def apply(self, levels: Mapping[str, str]) -> dict[str, str]:
+        level = levels[self.source]
+        path = () if level == ABSENT else self.path(level)
+        return {d: path[k] if k < len(path) else ABSENT for k, d in enumerate(self._depths)}
+
+
+@dataclass(frozen=True, kw_only=True)
+class Nesting:
+    """`inner`'s every level belongs to one `outer` level (a digest fixes the weights, and belongs to one model
+    name): checked against the observations, and the aliasing readout's expected aliases."""
+
+    outer: str
+    inner: str
+
+
+# -- factors ----------------------------------------------------------------------------------------------------------
+
+@runtime_checkable
+class SpreadRule(Protocol):
+    @property
+    def hyperparameters(self) -> tuple[str, ...]: ...
+
+    @property
+    def reads(self) -> tuple[str, ...]:
+        """The attributes it reads from an observation."""
+        ...
+
+    def of(self, levels: Mapping[str, str]) -> str:
+        """The spread an observation's reading of the factor is scaled by."""
+        ...
+
+
+@dataclass(frozen=True, kw_only=True)
+class Spread:
+    """One spread for every observation: the hyperparameter `name`, shared with every declaration naming it."""
+
+    name: str
+
+    @property
+    def hyperparameters(self) -> tuple[str, ...]:
+        return (self.name,)
+
+    @property
+    def reads(self) -> tuple[str, ...]:
+        return ()
+
+    def of(self, levels: Mapping[str, str]) -> str:
+        return self.name
+
+
+@dataclass(frozen=True, kw_only=True)
+class GroupedSpread:
+    """A spread per group of observations, the group the observation's level of `by` (spec §2.3): consumer's
+    interaction scale for its own arms and for the baselines. Between two groups the covariance is
+    sigma_g(i) * sigma_g(j) * k, so a draw one group feels more strongly is a grouped spread too. `names` maps each
+    group to its spread; an observation whose group it does not name is refused, `ABSENT` included."""
+
+    by: str
+    names: tuple[tuple[str, str], ...]
+    _lookup: Mapping[str, str] = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        groups = [g for g, _ in self.names]
+        twice = sorted({g for g in groups if groups.count(g) > 1})
+        if twice:
+            raise ValueError(f"a grouped spread by {self.by!r} names group(s) {twice} twice")
+        object.__setattr__(self, "_lookup", MappingProxyType(dict(self.names)))
+
+    @property
+    def hyperparameters(self) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(n for _, n in self.names))
+
+    @property
+    def reads(self) -> tuple[str, ...]:
+        return (self.by,)
+
+    def of(self, levels: Mapping[str, str]) -> str:
+        group = levels[self.by]
+        if group not in self._lookup:
+            raise ValueError(f"the spread grouped by {self.by!r} names no spread for group {group!r}")
+        return self._lookup[group]
+
+
+@dataclass(frozen=True, kw_only=True)
+class Part:
+    """One attribute of a factor, with the kernel this factor places on it."""
+
+    attribute: str
+    kernel: Kernel
+
+
+@dataclass(frozen=True, kw_only=True)
+class Factor:
+    """A declared tuple of attributes (spec §2.3): a main factor is a tuple of one, a joint factor of several, centred
+    at zero with its own spread and no constituents added for it. Its covariance over its levels is the product of
+    its parts' kernels, scaled by its spread."""
+
+    name: str
+    parts: tuple[Part, ...]
+    spread: Spread | GroupedSpread
+
+    def __post_init__(self) -> None:
+        if not self.parts:
+            raise ValueError(f"factor {self.name!r} needs at least one part")
+        names = [p.attribute for p in self.parts]
+        twice = sorted({n for n in names if names.count(n) > 1})
+        if twice:
+            raise ValueError(f"factor {self.name!r} names attribute(s) {twice} twice among its parts")
+
+    @property
+    def main(self) -> bool:
+        """A tuple of one."""
+        return len(self.parts) == 1
+
+    @property
+    def hyperparameters(self) -> tuple[str, ...]:
+        return tuple(dict.fromkeys((*self.spread.hyperparameters,
+                                    *(h for p in self.parts for h in p.kernel.hyperparameters))))
+
+
+# -- fixed effects (§2.6) ---------------------------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Flat:
+    """An improper flat prior: REML restricts the column out (consumer's constant mean)."""
+
+
+@dataclass(frozen=True, kw_only=True)
+class Normal:
+    """A normal prior centred at zero with a stated sd (consumer's per-instrument order advantage, N(0, BIAS_SD^2))."""
+
+    sd: float
+
+    def __post_init__(self) -> None:
+        if not (math.isfinite(self.sd) and self.sd > 0):
+            raise ValueError(f"a normal prior's sd must be positive and finite, got {self.sd}")
+
+
+@runtime_checkable
+class Columns(Protocol):
+    @property
+    def attributes(self) -> tuple[str, ...]: ...
+
+    @property
+    def covariates(self) -> tuple[str, ...]: ...
+
+    def build(self, levels: Sequence[Mapping[str, str]], covariates: Sequence[Mapping[str, float]],
+              attributes: Mapping[str, Attribute]) -> tuple[tuple[str, ...], Float[np.ndarray, "n p"]]:
+        """The columns' labels and values over the units."""
+        ...
+
+
+def _indicators(attribute: Attribute, levels: Sequence[Mapping[str, str]]) -> tuple[tuple[str, ...], np.ndarray]:
+    """One indicator column per level the units hold (an absent unit reads none if the attribute does not apply)."""
+    name = attribute.name
+    held = [r[name] for r in levels]
+    labels = sorted({v for v in held if v != ABSENT or attribute.absent.applies})
+    x = np.array([[float(v == label) for label in labels] for v in held], dtype=np.float64).reshape(len(held), -1)
+    return tuple(labels), x
+
+
+@dataclass(frozen=True)
+class Intercept:
+    """A column of ones."""
+
+    @property
+    def attributes(self) -> tuple[str, ...]:
+        return ()
+
+    @property
+    def covariates(self) -> tuple[str, ...]:
+        return ()
+
+    def build(self, levels: Sequence[Mapping[str, str]], covariates: Sequence[Mapping[str, float]],
+              attributes: Mapping[str, Attribute]) -> tuple[tuple[str, ...], Float[np.ndarray, "n p"]]:
+        return ("(intercept)",), np.ones((len(levels), 1))
+
+
+@dataclass(frozen=True, kw_only=True)
+class PerLevel:
+    """One column per level of a categorical attribute (consumer's per-instrument order advantage)."""
+
+    attribute: str
+
+    @property
+    def attributes(self) -> tuple[str, ...]:
+        return (self.attribute,)
+
+    @property
+    def covariates(self) -> tuple[str, ...]:
+        return ()
+
+    def build(self, levels: Sequence[Mapping[str, str]], covariates: Sequence[Mapping[str, float]],
+              attributes: Mapping[str, Attribute]) -> tuple[tuple[str, ...], Float[np.ndarray, "n p"]]:
+        labels, x = _indicators(attributes[self.attribute], levels)
+        return tuple(f"{self.attribute}={label}" for label in labels), x
+
+
+@dataclass(frozen=True, kw_only=True)
+class Covariate:
+    """A covariate's value as one column."""
+
+    name: str
+
+    @property
+    def attributes(self) -> tuple[str, ...]:
+        return ()
+
+    @property
+    def covariates(self) -> tuple[str, ...]:
+        return (self.name,)
+
+    def build(self, levels: Sequence[Mapping[str, str]], covariates: Sequence[Mapping[str, float]],
+              attributes: Mapping[str, Attribute]) -> tuple[tuple[str, ...], Float[np.ndarray, "n p"]]:
+        return (self.name,), np.array([[c[self.name]] for c in covariates], dtype=np.float64).reshape(len(levels), 1)
+
+
+@dataclass(frozen=True, kw_only=True)
+class PerLevelTimes:
+    """A covariate's slope per level of a categorical attribute (consumer's per-instrument affinity coefficient)."""
+
+    attribute: str
+    covariate: str
+
+    @property
+    def attributes(self) -> tuple[str, ...]:
+        return (self.attribute,)
+
+    @property
+    def covariates(self) -> tuple[str, ...]:
+        return (self.covariate,)
+
+    def build(self, levels: Sequence[Mapping[str, str]], covariates: Sequence[Mapping[str, float]],
+              attributes: Mapping[str, Attribute]) -> tuple[tuple[str, ...], Float[np.ndarray, "n p"]]:
+        labels, x = _indicators(attributes[self.attribute], levels)
+        c = np.array([cv[self.covariate] for cv in covariates], dtype=np.float64)
+        return tuple(f"{self.attribute}={label}*{self.covariate}" for label in labels), x * c[:, None]
+
+
+@dataclass(frozen=True, kw_only=True)
+class FixedEffect:
+    """Design columns with a declared prior (spec §2.6). Declared as a factor instead, an effect would become a random
+    effect with a fitted spread."""
+
+    name: str
+    columns: Intercept | PerLevel | Covariate | PerLevelTimes
+    prior: Flat | Normal
+
+
+# -- observations and the declarations --------------------------------------------------------------------------------
+
+@dataclass(frozen=True, kw_only=True)
+class Observation:
+    """One unit's recorded levels (attributes it lacks are absent) and its covariates (every declared one)."""
+
+    levels: Mapping[str, str]
+    covariates: Mapping[str, float]
+
+
+def _ordered_implications(implications: Sequence[Implication],
+                          implied_by: Mapping[str, Implication]) -> tuple[Implication, ...]:
+    """The implications, each after every one it reads from; a cycle is refused."""
+    done: list[Implication] = []
+    state: dict[int, str] = {}
+
+    def visit(i: Implication) -> None:
+        if state.get(id(i)) == "done":
+            return
+        if state.get(id(i)) == "open":
+            raise ValueError(f"implications form a cycle through {i.outputs}")
+        state[id(i)] = "open"
+        for s in i.sources:
+            if s in implied_by:
+                visit(implied_by[s])
+        state[id(i)] = "done"
+        done.append(i)
+
+    for i in implications:
+        visit(i)
+    return tuple(done)
+
+
+@dataclass(frozen=True, kw_only=True)
+class Declarations:
+    """A model's declarations, validated once: every name they use is declared, implications are acyclic and each
+    attribute implied once, kernels suit their attributes."""
+
+    attributes: tuple[Categorical | Ordered, ...]
+    implications: tuple[Implied | Tree, ...]
+    nestings: tuple[Nesting, ...]
+    factors: tuple[Factor, ...]
+    fixed: tuple[FixedEffect, ...]
+    covariates: tuple[str, ...]
+    _attribute: Mapping[str, Attribute] = field(init=False, repr=False, compare=False)
+    _order: tuple[Implication, ...] = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        declared: list[Attribute] = [*self.attributes, *(a for t in self.implications if isinstance(t, Tree)
+                                                         for a in t.attributes)]
+        names = [a.name for a in declared]
+        twice = sorted({n for n in names if names.count(n) > 1})
+        if twice:
+            raise ValueError(f"attribute(s) {twice} are declared twice")
+        attribute = {a.name: a for a in declared}
+
+        def known(name: str, where: str) -> None:
+            if name not in attribute:
+                raise ValueError(f"{where} names {name!r}, which is not a declared attribute")
+
+        implied_by: dict[str, Implication] = {}
+        for imp in self.implications:
+            for s in imp.sources:
+                known(s, f"implication {imp.outputs}")
+            for o in imp.outputs:
+                known(o, "an implication")
+                if o in implied_by:
+                    raise ValueError(f"attribute {o!r} is implied twice")
+                implied_by[o] = imp
+        order = _ordered_implications(self.implications, implied_by)
+        for n in self.nestings:
+            known(n.outer, "a nesting")
+            known(n.inner, "a nesting")
+        factor_names = [f.name for f in self.factors]
+        twice = sorted({n for n in factor_names if factor_names.count(n) > 1})
+        if twice:
+            raise ValueError(f"factor(s) {twice} are declared twice")
+        for f in self.factors:
+            for p in f.parts:
+                known(p.attribute, f"factor {f.name!r}")
+                try:
+                    p.kernel.check(attribute[p.attribute].coordinate)
+                except ValueError as unsuited:
+                    raise ValueError(f"factor {f.name!r}, attribute {p.attribute!r}: {unsuited}") from None
+            for a in f.spread.reads:
+                known(a, f"factor {f.name!r}'s spread")
+        if len(set(self.covariates)) != len(self.covariates):
+            raise ValueError(f"covariates are declared twice: {self.covariates}")
+        effects = [e.name for e in self.fixed]
+        twice = sorted({n for n in effects if effects.count(n) > 1})
+        if twice:
+            raise ValueError(f"fixed effect(s) {twice} are declared twice")
+        for e in self.fixed:
+            for a in e.columns.attributes:
+                known(a, f"fixed effect {e.name!r}")
+            for c in e.columns.covariates:
+                if c not in self.covariates:
+                    raise ValueError(f"fixed effect {e.name!r} reads covariate {c!r}, which is not declared")
+        object.__setattr__(self, "_attribute", MappingProxyType(attribute))
+        object.__setattr__(self, "_order", order)
+
+    def attribute(self, name: str) -> Attribute:
+        """The declared attribute `name` (a tree's depth attributes included)."""
+        return self._attribute[name]
+
+    @property
+    def attribute_names(self) -> tuple[str, ...]:
+        return tuple(self._attribute)
+
+    def resolve(self, observations: Sequence[Observation]) -> tuple[Mapping[str, str], ...]:
+        """Every declared attribute's level for each observation: recorded, absent, or implied (and an implied level
+        a unit records must agree), with every declared nesting checked against the units."""
+        implied = {o for imp in self._order for o in imp.outputs}
+        out: list[Mapping[str, str]] = []
+        for u, ob in enumerate(observations):
+            unknown = sorted(set(ob.levels) - set(self._attribute))
+            if unknown:
+                raise ValueError(f"unit {u} records {unknown}, which are not declared attributes")
+            spelled = sorted(k for k, v in ob.levels.items() if v == ABSENT)
+            if spelled:
+                raise ValueError(f"unit {u} records {spelled} as {ABSENT!r}, the level that means unrecorded")
+            if set(ob.covariates) != set(self.covariates):
+                raise ValueError(f"unit {u} carries covariates {sorted(ob.covariates)}, not the declared "
+                                 f"{sorted(self.covariates)}")
+            bad = sorted(k for k, v in ob.covariates.items() if not math.isfinite(v))
+            if bad:
+                raise ValueError(f"unit {u}'s covariate(s) {bad} are not finite")
+            levels = {a: ob.levels.get(a, ABSENT) for a in self._attribute if a not in implied}
+            for imp in self._order:
+                for name, value in imp.apply(levels).items():
+                    stated = ob.levels.get(name)
+                    if stated is not None and stated != value:
+                        raise ValueError(f"unit {u} records {name}={stated}, but its "
+                                         + ", ".join(f"{s}={levels[s]}" for s in imp.sources)
+                                         + f" implies {name}={value}")
+                    levels[name] = value
+            out.append(MappingProxyType(levels))
+        for n in self.nestings:
+            owner: dict[str, set[str]] = {}
+            for lv in out:
+                inner, outer = lv[n.inner], lv[n.outer]
+                if inner != ABSENT and outer != ABSENT:
+                    owner.setdefault(inner, set()).add(outer)
+            split = {k: sorted(v) for k, v in owner.items() if len(v) > 1}
+            if split:
+                raise ValueError(f"{n.inner} is declared nested in {n.outer}, but "
+                                 + "; ".join(f"{k} occurs under {v}" for k, v in sorted(split.items())))
+        return tuple(out)

@@ -7,13 +7,14 @@ numerics for working with that honestly: pooling instruments that disagree, rati
 with their own biases, deciding what to measure next and when to stop, and stating what was found afterwards. It
 operates on arrays its callers supply and knows nothing about where they came from.
 
-It has four parts. `stats` sits under the other three, which never import each other
+It has five parts. `stats` sits under the other four, and `models` under `ratings`; no other part imports another
 (`tests/test_layout.py` enforces it), so any part can leave for its own distribution as a move rather than a
 refactor.
 
 | part | the question | modules | needs | used by |
 |---|---|---|---|---|
 | [`panel`](#panel-many-instruments-one-verdict) | which items are anomalous, how much competent attention was on each, and did the competent instruments disagree? | `residual`, `spectral`, `coherence`, `anchor`, `opinion`, `aggregate`, `verdict`, `redundancy`, `moments` | numpy | `a consumer`, `a consumer` |
+| [`models`](#models-latent-gaussian-models-over-declared-factors) | what is a result made of, which of its causes can the data separate, and how do its parts covary? | `declarations`, `kernels`, `lgm` | numpy (scipy from its inference Strategies on) | `a consumer`, `a consumer` (both to come) |
 | [`ratings`](#ratings-items-judged-in-pairs) | which item wins, net of each judge's biases, how sure is that, and which comparison should be made next? | `pairwise`, `posterior`, `selection`, `candidate`, `spread_priors` | scipy | `a consumer` |
 | [`design`](#design-what-to-measure-next-and-when-to-stop) | which action is worth its cost, how to fill parallel capacity, when to stop, and what can be claimed afterwards? | `decide`, `calibrate`, `adaptive`, `replay` | numpy | `a consumer` |
 | [`stats`](#stats-shared-underneath) | how far should a sparse estimate shrink, is the model telling the truth, and did the sampler mix? | `priors`, `shares`, `checks`, `nuts`, `diagnostics`, `belief`, `urn` | numpy | all of the above, and `a consumer` |
@@ -187,6 +188,41 @@ v  = Consensus().present(op)                  # identical to consensus_anomaly a
 ```
 
 ---
+
+## models: latent Gaussian models over declared factors
+
+`models` is the layer `docs/superpowers/specs/2026-10-15-latent-gaussian-model-design.md` designs: one latent
+Gaussian model over declared factors, of which consumer's ratings and consumer's run beliefs are instances. Built so
+far (the spec's step 1): what a model is declared from, and the design it compiles to.
+
+- `declarations`: attributes, categorical or ordered (`Log2`, a `Table` of coordinates), each with its rule for an
+  observation that lacks it (`AbsentLevel`, `NotApplicable`); implications (`Implied`, from one or more sources,
+  total through `Otherwise` or partial through `Undefined`; a `Tree` declared child -> parent and counted from the
+  root, one attribute per depth); `Nesting`; factors as declared tuples, each part with its kernel and the factor
+  with a `Spread` or a `GroupedSpread` (a name shared is one hyperparameter); `FixedEffect`s with a required prior
+  (`Flat`, `Normal`). `Declarations.resolve` gives every unit's level of every attribute.
+- `kernels`: `Identity`, `SquaredExponential`, `Exponential` and `FinitePoolNesting` (nested prefixes of one
+  shuffled pool), each a correlation whose lengths are named hyperparameters.
+- `lgm`: `Design.of(declarations, observations)` compiles them over the caller's units under the spec's drop rule,
+  gives the latent covariance for a `theta` naming every declared hyperparameter (`covariance`), the fixed columns,
+  and the aliasing readout (`aliasing(threshold=...)`): which levels no number of observations can separate, read
+  before any are spent.
+
+```python
+from epistemetry.models.declarations import (Categorical, Declarations, Factor, NotApplicable, Observation, Part,
+                                             Spread, Tree)
+from epistemetry.models.kernels import Identity
+from epistemetry.models.lgm import Design
+
+tree = Tree(name="arm", source="arm", parent=(("cap90", "old_kernel"), ("cap99", "cap90")))
+d = Declarations(attributes=(Categorical(name="arm", absent=NotApplicable()),), implications=(tree,), nestings=(),
+                 factors=tuple(Factor(name=a, parts=(Part(attribute=a, kernel=Identity()),),
+                                      spread=Spread(name="arm_sd" if k == 0 else "shift_sd"))
+                               for k, a in enumerate(tree.depths)),
+                 fixed=(), covariates=())
+units = [Observation(levels={"arm": a}, covariates={}) for a in ("old_kernel", "cap90", "cap99", "shipped")]
+Design.of(d, units).covariance({"arm_sd": 0.3, "shift_sd": 0.05})   # consumer's tree covariance
+```
 
 ## ratings: items judged in pairs
 
@@ -391,9 +427,9 @@ than a reweighting of draws (whose effective share fell to 0.006 at 16 blocks th
 Corpus loaders, embedders, translators and run machinery live in the consumers; that boundary is what let one
 aggregator serve MT quality control and LLM-judge pooling without modification.
 
-**Dependencies are numpy, scipy and threadpoolctl.** Only `ratings` needs scipy (sparse Cholesky, L-BFGS-B) and
-threadpoolctl (one BLAS thread around the pairwise fit); importing any other part loads numpy alone, which
-`tests/test_layout.py` checks. CI installs the package with only its declared dependencies, so a module importing
+**Dependencies are numpy, scipy and threadpoolctl.** `ratings` needs scipy (sparse Cholesky, L-BFGS-B) and
+threadpoolctl (one BLAS thread around the pairwise fit), and `models` will for its inference Strategies; importing
+`stats`, `panel` or `design` loads numpy alone, which `tests/test_layout.py` checks. CI installs the package with only its declared dependencies, so a module importing
 anything undeclared fails there. That is a fact about today, not a design commitment: a torch backend for the
 panel's batched reductions is a live option.
 

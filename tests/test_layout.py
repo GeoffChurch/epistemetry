@@ -1,11 +1,13 @@
-"""The package is four parts, and only these import edges are allowed between them.
+"""The package is five parts, and only these import edges are allowed between them.
 
 - `stats`: priors, the variance-share prior, model checks, a NUTS sampler and its diagnostics.
 - `panel`: many disagreeing instruments over shared items -> score, confidence, conflict.
+- `models`: latent Gaussian models over declared factors: declarations, kernels, the compiled design.
 - `ratings`: the pairwise rating model, its posterior and comparison selection.
 - `design`: a belief over units, what to measure next and when to stop, inference afterwards.
 
-`stats` sits under the other three, and they never import each other. A boundary that is only
+`stats` sits under the other four, and `models` under `ratings` (which is rebuilt on its Strategies); no other part
+imports another. A boundary that is only
 documented erodes one convenient import at a time, and each erosion makes a later split of the
 package into separate distributions a refactor instead of a move.
 """
@@ -19,12 +21,13 @@ from pathlib import Path
 import epistemetry
 
 ROOT = Path(epistemetry.__file__).parent
-PARTS = ("stats", "panel", "ratings", "design")
+PARTS = ("stats", "panel", "models", "ratings", "design")
 # A part may import from itself, from these parts, and from the package root's private helpers.
 ALLOWED = {
     "stats": set(),
     "panel": {"stats"},
-    "ratings": {"stats"},
+    "models": {"stats"},
+    "ratings": {"stats", "models"},
     "design": {"stats"},
 }
 ROOT_HELPERS = {"_shape"}

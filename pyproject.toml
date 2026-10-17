@@ -74,6 +74,9 @@ files = [
     "tests/test_probabilistic_regret.py",
     "tests/test_coupling.py",
     "tests/test_pairwise_belief.py",
+    "tests/test_models_kernels.py",
+    "tests/test_models_declarations.py",
+    "tests/test_models_design.py",
 ]
 
 [[tool.mypy.overrides]]
