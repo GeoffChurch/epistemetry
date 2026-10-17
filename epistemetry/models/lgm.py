@@ -33,7 +33,7 @@ import itertools
 import math
 from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import NamedTuple, Protocol, runtime_checkable
+from typing import Any, NamedTuple, Protocol, runtime_checkable
 
 import numpy as np
 
@@ -441,12 +441,13 @@ class FoldCheapest:
 
 
 class _Factorised(NamedTuple):
-    """Sigma = N + U C U^T over the observations, factorised: N's diagonal and its blocks' Cholesky factors, W = N^-1 U,
-    C's root L, the symmetric B = I + L^T U^T N^-1 U L's Cholesky factor, and log |Sigma|."""
+    """Sigma = N + U C U^T over the observations, factorised: N's diagonal and its blocks' Cholesky factors, U (sparse:
+    one-hot over the cells, then the normal-prior columns), C's root L, the symmetric B = I + L^T U^T N^-1 U L's
+    Cholesky factor, and log |Sigma|."""
 
     diagonal: np.ndarray
     blocks: tuple[tuple[np.ndarray, np.ndarray], ...]
-    w: np.ndarray
+    u: Any
     root: np.ndarray
     chol_b: np.ndarray
     logdet: float
@@ -537,6 +538,8 @@ class ExactGaussian:
         return design, {h: theta[h] for h in self.noise.hyperparameters}
 
     def _factorise(self, theta: Mapping[str, float]) -> _Factorised:
+        from scipy.linalg import cho_solve
+
         dt, nt = self._split(theta)
         o = self.observed
         diagonal = self.noise.variance(nt)
@@ -559,17 +562,31 @@ class ExactGaussian:
         c = np.zeros((n_cells + q, n_cells + q))
         c[:n_cells, :n_cells] = k_cells
         c[n_cells:, n_cells:] = np.diag(self.normal_sd ** 2)
-        u = np.zeros((len(o), n_cells + q))
-        u[np.arange(len(o)), self.cell_of] = 1.0
-        u[:, n_cells:] = self.design.fixed.x[o][:, self.normal]
-        partial = _Factorised(diagonal=diagonal, blocks=tuple(blocks), w=np.empty(0), root=np.empty(0),
-                              chol_b=np.empty(0), logdet=math.nan)
-        w = self._solve_noise(partial, u)
+        u = self._u()
+        # U^T N^-1 U: the diagonal noise's part through the sparse U, then each block's correction on the columns it
+        # touches (N_b^-1 in place of its diagonal's inverse).
+        a = (u.T @ u.multiply(1.0 / diagonal[:, None]).tocsr()).toarray()
+        for b, chol in blocks:
+            ub = u[b]
+            cols = np.unique(ub.indices)
+            dense = ub[:, cols].toarray()
+            a[np.ix_(cols, cols)] += (dense.T @ cho_solve((chol, True), dense)
+                                      - dense.T @ (dense / diagonal[b][:, None]))
         root = _root(c)
-        b_mat = np.eye(n_cells + q) + root.T @ (u.T @ w) @ root
+        b_mat = np.eye(n_cells + q) + root.T @ a @ root
         chol_b = np.linalg.cholesky((b_mat + b_mat.T) / 2)
-        return _Factorised(diagonal=diagonal, blocks=tuple(blocks), w=w, root=root, chol_b=chol_b,
+        return _Factorised(diagonal=diagonal, blocks=tuple(blocks), u=u, root=root, chol_b=chol_b,
                            logdet=logdet_n + 2.0 * float(np.log(np.diag(chol_b)).sum()))
+
+    def _u(self) -> Any:
+        """U over the observations, sparse: each one's cell (one-hot), then its normal-prior columns."""
+        from scipy.sparse import csr_matrix, hstack
+
+        m, n_cells = len(self.observed), len(self.representative)
+        z = csr_matrix((np.ones(m), (np.arange(m), self.cell_of)), shape=(m, n_cells))
+        if not len(self.normal):
+            return z
+        return hstack([z, csr_matrix(self.design.fixed.x[self.observed][:, self.normal])], format="csr")
 
     @staticmethod
     def _solve_noise(fz: _Factorised, v: np.ndarray) -> np.ndarray:
@@ -582,11 +599,12 @@ class ExactGaussian:
         return out
 
     def _solve(self, fz: _Factorised, v: np.ndarray) -> np.ndarray:
-        """Sigma^-1 v = N^-1 v - W L B^-1 L^T W^T v."""
+        """Sigma^-1 v = N^-1 v - N^-1 U L B^-1 L^T U^T N^-1 v."""
         from scipy.linalg import cho_solve
 
-        inner = fz.root @ cho_solve((fz.chol_b, True), fz.root.T @ (fz.w.T @ v))
-        return self._solve_noise(fz, v) - fz.w @ inner
+        nv = self._solve_noise(fz, v)
+        inner = fz.root @ cho_solve((fz.chol_b, True), fz.root.T @ np.asarray(fz.u.T @ nv))
+        return nv - self._solve_noise(fz, np.asarray(fz.u @ inner))
 
     def _fixed(self, theta: Mapping[str, float]) -> tuple[_Factorised, np.ndarray, np.ndarray, np.ndarray]:
         fz = self._factorise(theta)
