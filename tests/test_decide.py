@@ -148,7 +148,7 @@ def test_at_level_and_observed() -> None:
     assert not at.met_reading(recorded({"level": 0.04, "level_se": 0.01}))
     obs = Observed(rules=(at, ValueOfInformation(price=0.01, margin=StandardErrors(k=2.0))))
     assert not obs.met_reading(recorded({"level": 0.0, "level_se": 0.0}))
-    assert obs.record()["stop"] == "observed"
+    assert obs.record()["type"] == "Observed" and len(obs.record()["rules"]) == 2  # type: ignore[arg-type]
 
 
 def test_recorded_turns_non_finite_numbers_into_none() -> None:
@@ -254,3 +254,13 @@ def test_a_location_scale_revision_is_valued_as_its_draws() -> None:
     after = location_scale(centres, scales, inner)
     assert after.shape == (40, 30, 3)
     np.testing.assert_array_equal(after[7, 4], centres[7] + scales[7] * inner[4])
+
+
+def test_evidence_compares_by_value() -> None:
+    """Arrays element by element and a NaN level equal to a NaN level: the value an `Evidence` holds, not its
+    identity."""
+    v = (Valuation(label="+1", value=0.1, se=0.01, cost=1.0),)
+    a = Evidence(valuations=v, level=math.nan, level_se=math.nan, draws=np.ones((3, 2)))
+    assert a == Evidence(valuations=v, level=math.nan, level_se=math.nan, draws=np.ones((3, 2)))
+    assert a != Evidence(valuations=v, level=math.nan, level_se=math.nan, draws=np.zeros((3, 2)))
+    assert a != Evidence(valuations=(), level=math.nan, level_se=math.nan, draws=np.ones((3, 2)))

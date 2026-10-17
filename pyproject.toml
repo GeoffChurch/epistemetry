@@ -72,6 +72,7 @@ files = [
     "tests/test_layout.py",
     "tests/test_gittins.py",
     "tests/test_probabilistic_regret.py",
+    "tests/test_records.py",
     "tests/test_coupling.py",
     "tests/test_pairwise_belief.py",
     "tests/test_models_kernels.py",

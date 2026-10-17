@@ -40,7 +40,7 @@ def test_the_density_and_its_gradient_are_the_exponential_on_the_log_scale() -> 
 
 
 def test_it_records_itself() -> None:
-    assert PenalizedComplexity(2.0).record() == {"prior": "penalized_complexity", "rate": 2.0}
+    assert PenalizedComplexity(2.0).record() == {"type": "PenalizedComplexity", "rate": 2.0}
 
 
 def _u(rng: np.random.Generator) -> np.ndarray:
@@ -103,5 +103,4 @@ def test_pooling_pulls_a_data_poor_instruments_offset_spread_toward_the_populati
 
 
 def test_pooled_records_itself() -> None:
-    assert Pooled().record() == {"prior": "pooled", "mean": math.log(0.25), "mean_sd": 1.5,
-                                 "scale": 1.0}
+    assert Pooled().record() == {"type": "Pooled", "mean": math.log(0.25), "mean_sd": 1.5, "scale": 1.0}

@@ -25,8 +25,10 @@ from typing import Protocol
 import numpy as np
 
 from epistemetry._shape import Float
+from epistemetry._values import ByValue
 from epistemetry.design.decide import DrawTarget
 from epistemetry.stats.belief import LinearGaussian
+from epistemetry.stats.records import Recordable
 
 #: A reading as recorded: a non-finite number is `None`, and a rule reads `None` as "not met".
 Recorded = Mapping[str, float | None]
@@ -38,11 +40,11 @@ def _positive(name: str, x: float) -> None:
 
 
 @dataclass(frozen=True, eq=False)
-class Outcome:
+class Outcome(ByValue):
     """One result read against the belief before it: each new measurement's standardized predictive error `z`, the
     target's decisions and level before and after, each call's confidence before (the share of the draws whose own
     decision is the decided one), and the recent standardized errors this one ends (the window a drift rule reads).
-    Not comparable with `==`: it holds arrays."""
+    Compared by value, its arrays element by element (`ByValue`)."""
 
     label: str
     z: Float[np.ndarray, "k"]
@@ -59,11 +61,14 @@ class EscalateRule(Protocol):
 
     def met_reading(self, r: Recorded) -> bool: ...
 
-    def record(self) -> dict[str, object]: ...
+    def record(self) -> dict[str, object]:
+        """The rule as data, which `epistemetry.stats.records.revive` rebuilds it from (every rule here is
+        `Recordable`)."""
+        ...
 
 
 @dataclass(frozen=True)
-class Surprise:
+class Surprise(Recordable):
     """Met when some new measurement lies more than `bound` predictive standard deviations from what the belief
     expected."""
 
@@ -79,12 +84,9 @@ class Surprise:
         z = r["max_abs_z"]
         return z is not None and z > self.bound
 
-    def record(self) -> dict[str, object]:
-        return {"escalate": "surprise", "bound": self.bound}
-
 
 @dataclass(frozen=True)
-class DecisionChange:
+class DecisionChange(Recordable):
     """Met when any call the target makes differs after the result."""
 
     def reading(self, o: Outcome) -> dict[str, float]:
@@ -97,12 +99,9 @@ class DecisionChange:
         n = r["decisions_changed"]
         return n is not None and n >= 1
 
-    def record(self) -> dict[str, object]:
-        return {"escalate": "decision_change"}
-
 
 @dataclass(frozen=True)
-class SettledFlip:
+class SettledFlip(Recordable):
     """Met when a call whose decision had at least `confidence` of the draws behind it before the result changed with
     it: a finding, where `DecisionChange` also counts the open calls a wide belief keeps reshuffling."""
 
@@ -120,12 +119,9 @@ class SettledFlip:
         n = r["settled_flips"]
         return n is not None and n >= 1
 
-    def record(self) -> dict[str, object]:
-        return {"escalate": "settled_flip", "confidence": self.confidence}
-
 
 @dataclass(frozen=True)
-class LevelShift:
+class LevelShift(Recordable):
     """Met when one result moved the target's level by more than `fraction` of the level before it."""
 
     fraction: float
@@ -142,12 +138,9 @@ class LevelShift:
         s = r["level_shift"]
         return s is not None and s > self.fraction
 
-    def record(self) -> dict[str, object]:
-        return {"escalate": "level_shift", "fraction": self.fraction}
-
 
 @dataclass(frozen=True)
-class CalibrationDrift:
+class CalibrationDrift(Recordable):
     """Met when the root mean square of the last `window` standardized errors lies more than `too_sure` above 1 (a
     calibrated belief's: the belief is too sure, and calls settle early) or more than `too_unsure` below it (too unsure:
     runs spent where they teach little). The sides are separate because they cost differently: a campaign that keeps
@@ -175,13 +168,9 @@ class CalibrationDrift:
         return (rms is not None and n is not None and n >= self.window
                 and (rms > 1.0 + self.too_sure or rms < 1.0 - self.too_unsure))
 
-    def record(self) -> dict[str, object]:
-        return {"escalate": "calibration_drift", "window": self.window, "too_sure": self.too_sure,
-                "too_unsure": self.too_unsure}
-
 
 @dataclass(frozen=True)
-class AnyOf:
+class AnyOf(Recordable):
     """Records every rule's reading; met when any rule is."""
 
     rules: tuple[EscalateRule, ...]
@@ -194,9 +183,6 @@ class AnyOf:
 
     def met_reading(self, r: Recorded) -> bool:
         return any(rule.met_reading(r) for rule in self.rules)
-
-    def record(self) -> dict[str, object]:
-        return {"escalate": "any_of", "rules": [rule.record() for rule in self.rules]}
 
 
 def outcome(before: LinearGaussian, after: LinearGaussian, take: np.ndarray, *, target: DrawTarget,

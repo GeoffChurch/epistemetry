@@ -17,7 +17,7 @@ refactor.
 | [`models`](#models-latent-gaussian-models-over-declared-factors) | what is a result made of, which of its causes can the data separate, and how do its parts covary? | `declarations`, `kernels`, `lgm` | numpy (scipy from its inference Strategies on) | `a consumer`, `a consumer` (both to come) |
 | [`ratings`](#ratings-items-judged-in-pairs) | which item wins, net of each judge's biases, how sure is that, and which comparison should be made next? | `pairwise`, `posterior`, `selection`, `candidate`, `spread_priors` | scipy | `a consumer` |
 | [`design`](#design-what-to-measure-next-and-when-to-stop) | which action is worth its cost, how to fill parallel capacity, when to stop, and what can be claimed afterwards? | `decide`, `calibrate`, `adaptive`, `replay` | numpy | `a consumer` |
-| [`stats`](#stats-shared-underneath) | how far should a sparse estimate shrink, is the model telling the truth, and did the sampler mix? | `priors`, `shares`, `checks`, `nuts`, `diagnostics`, `belief`, `urn` | numpy | all of the above, and `a consumer` |
+| [`stats`](#stats-shared-underneath) | how far should a sparse estimate shrink, is the model telling the truth, and did the sampler mix? | `priors`, `shares`, `checks`, `nuts`, `diagnostics`, `belief`, `urn`, `records` | numpy | all of the above, and `a consumer` |
 
 ## Install and use
 
@@ -319,9 +319,10 @@ functionals of the units (`docs/superpowers/specs/2026-10-11-decision-layer-desi
 - **`decide`.** A target is a risk on joint draws of the functionals a decision reads: `BestArm`,
   `ThreeWay(margin)` (better, worse or within the margin), `LevelSet(threshold)`, `AdoptKeepAsk(low, high)` (adopt
   an arm whose gain is worth its extra cost at every rate in a bracket, keep the base at none, ask the owner when the
-  call turns on the rate), `AdoptKeepAskByStake(rates, weights)` (the same calls judged by what a wrong one loses,
-  |gain - rate x extra cost| averaged over the bracket's weighted rate points, an ask free and answered at the true
-  rate). An action's `value` is the risk
+  call turns on the rate), `AdoptKeepAskByStake(rates, weights, uses)` (the same calls judged by what a wrong one
+  loses, |gain - rate x extra cost| averaged over the bracket's weighted rate points and summed over the `uses` the call
+  governs, an ask free and answered at the true rate; its loss holds the owner's exchange, so it carries its own price,
+  the mean rate: `ValueOfInformation(price=target.price, ...)`). An action's `value` is the risk
   now minus the expected risk after it. `kg_star` picks the action with the most value per unit cost over a menu
   that includes several horizons per unit, under `Precedence`. `greedy_batch` fills parallel capacity, treating
   pending measurements as taken at their predictive mean (the kriging believer, with the noise correlation in that
@@ -353,7 +354,9 @@ functionals of the units (`docs/superpowers/specs/2026-10-11-decision-layer-desi
   so policies replayed on the same orders see the same random numbers. A `DropRule` drops an arm at once on a unit,
   for every policy and the truth alike, and travels with the truth (`Truth.drop`): `VetoBelow` (seqscreen's collapse
   veto, the arm called `KEEP`) or `NoVeto`. Two policies replayed on the same orders are
-  compared order by order. Calls are scored by a `Scoring`: `Exact`, or `AsksApart`, which counts a call that asks
+  compared order by order. A design, an order, a truth, a run and a replay compare by value (arrays element by
+  element, an order's stream by its state), so "every policy was scored against one truth" is `==`, and every rule
+  records itself as data that `stats.records.revive` rebuilds. Calls are scored by a `Scoring`: `Exact`, or `AsksApart`, which counts a call that asks
   the owner as a question rather than an error. `ValueOfMoreUnits` is this layer's own policy: after a floor of
   units, KG* for each live arm over horizons of the next h units, on a belief of that arm's own prefix (a Strategy;
   `Bootstrap`: the finite-population Bayesian bootstrap), at a `CostModel`'s predicted marginal cost (`MeanSoFar`;
@@ -405,6 +408,7 @@ through `value` and every target).
 | `diagnostics` | did the chains mix? rank-normalized split R-hat, bulk and tail ESS, and a gate | `r_hat`, `effective_sample_size`, `diagnose`, `Gate` |
 | `belief` | the protocol every belief the decision layer reads meets, and its Gaussian core | `Belief`, `Revision`, `LinearGaussian`, `GaussianRevision` |
 | `urn` | a finite population's arm means under the Bayesian bootstrap: no parametric form, exact once every unit is seen | `FinitePopulation`, `UrnRevision` |
+| `records` | a configuration object (a target, a stopping or escalation rule, a drop rule, a spread prior) as data: its fields and its class's name, rebuilt by `revive` | `Recordable`, `revive` |
 
 `checks` is shared by every consumer: consumer runs `calibration` on its audit picks, a consumer on held-out claims, and
 consumer's scheduler checks its forecasts with `pit` over `held_out_folds`, which never split a group's units (their

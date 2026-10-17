@@ -4,13 +4,16 @@ owner answering it at the true rate from the screen's posterior means (GeoffChur
 7)."""
 from __future__ import annotations
 
+import math
+
 import numpy as np
 import pytest
 
-from epistemetry.design.decide import ADOPT, ASK, KEEP, Action, AdoptKeepAsk, AdoptKeepAskByStake, kg_star
+from epistemetry.design.decide import (ADOPT, ASK, KEEP, Action, AdoptKeepAsk, AdoptKeepAskByStake, Evidence,
+                                       StandardErrors, Valuation, ValueOfInformation, kg_star, recorded)
 from epistemetry.stats.urn import FinitePopulation
 
-ENDS = AdoptKeepAskByStake(rates=(0.01, 0.1), weights=(0.5, 0.5))
+ENDS = AdoptKeepAskByStake(rates=(0.01, 0.1), weights=(0.5, 0.5), uses=1.0)
 
 
 def _draws(*rows: tuple[list[float], list[float]]) -> np.ndarray:
@@ -34,7 +37,7 @@ def test_the_risk_sums_over_arms() -> None:
 
 def test_the_rates_are_weighted() -> None:
     draws = _draws(([2.0], [10.0]), ([-0.2], [10.0]))
-    skewed = AdoptKeepAskByStake(rates=(0.01, 0.1), weights=(0.9, 0.1))
+    skewed = AdoptKeepAskByStake(rates=(0.01, 0.1), weights=(0.9, 0.1), uses=1.0)
     assert float(skewed.risk(draws)) == pytest.approx(0.9 * 0.15 + 0.1 * 0.5)
 
 
@@ -50,7 +53,7 @@ def test_on_decisive_data_it_calls_as_adopt_keep_ask_does() -> None:
     """With the bracket's ends among its rate points, an exactly known arm gets AdoptKeepAsk's call (the net value
     is linear in the rate, so a call holds over the bracket exactly when it holds at both ends)."""
     zero_one = AdoptKeepAsk(low=0.01, high=0.1)
-    inner = AdoptKeepAskByStake(rates=(0.01, 0.03, 0.1), weights=(0.25, 0.5, 0.25))
+    inner = AdoptKeepAskByStake(rates=(0.01, 0.03, 0.1), weights=(0.25, 0.5, 0.25), uses=1.0)
     for gains, extras in (([2.0, 0.5, -0.1], [10.0, 10.0, 10.0]), ([0.0, -0.5], [-10.0, -10.0])):
         exact = _draws((gains, extras))
         np.testing.assert_array_equal(inner.decide(exact), zero_one.decide(exact))
@@ -94,14 +97,42 @@ def test_the_rates_and_weights_are_validated() -> None:
                                ((0.01, 0.01), (0.5, 0.5)), ((), ())]
     for rates, weights in bad_rates:
         with pytest.raises(ValueError, match="rates"):
-            AdoptKeepAskByStake(rates=rates, weights=weights)
+            AdoptKeepAskByStake(rates=rates, weights=weights, uses=1.0)
     bad_weights: list[Points] = [((0.01, 0.1), (0.5, 0.6)), ((0.01, 0.1), (1.0, 0.0)), ((0.01, 0.1), (1.0,)),
                                  ((0.01, 0.1), (0.5, float("nan")))]
     for rates, weights in bad_weights:
         with pytest.raises(ValueError, match="weights"):
-            AdoptKeepAskByStake(rates=rates, weights=weights)
+            AdoptKeepAskByStake(rates=rates, weights=weights, uses=1.0)
     with pytest.raises(ValueError, match="gains"):
         ENDS.risk(np.zeros((10, 3)))
+    for uses in (0.0, -1.0, float("inf"), float("nan")):
+        with pytest.raises(ValueError, match="uses"):
+            AdoptKeepAskByStake(rates=(0.01, 0.1), weights=(0.5, 0.5), uses=uses)
+
+
+def test_the_risk_is_the_loss_over_every_use_the_call_governs() -> None:
+    draws = _draws(([2.0], [10.0]), ([-0.2], [10.0]))
+    ten = AdoptKeepAskByStake(rates=(0.01, 0.1), weights=(0.5, 0.5), uses=10.0)
+    assert float(ten.risk(draws)) == pytest.approx(10 * float(ENDS.risk(draws)))
+    np.testing.assert_allclose(ten.regret(draws), 10 * ENDS.regret(draws))
+    np.testing.assert_array_equal(ten.decide(draws), ENDS.decide(draws))
+
+
+def test_its_price_is_the_weighted_mean_rate() -> None:
+    skewed = AdoptKeepAskByStake(rates=(0.01, 0.1), weights=(0.9, 0.1), uses=820.0)
+    assert skewed.price == pytest.approx(0.9 * 0.01 + 0.1 * 0.1)
+
+
+def test_stopping_at_its_price_stops_when_the_owner_expects_to_lose_by_measuring() -> None:
+    """A measurement's expected utility to the owner is its value (the loss it removes over the uses, in gain) less
+    its cost at the true rate, whose expectation over the bracket is the cost times the mean rate: so
+    `ValueOfInformation` at the target's own price is met exactly when every measurement's is negative."""
+    target = AdoptKeepAskByStake(rates=(0.01, 0.1), weights=(0.5, 0.5), uses=820.0)
+    rule = ValueOfInformation(price=target.price, margin=StandardErrors(k=0.0))
+    for value, cost in ((10.0, 100.0), (10.0, 200.0), (60.0, 1000.0), (54.0, 1000.0)):
+        evidence = Evidence(valuations=(Valuation(label="+1", value=value, se=0.0, cost=cost),), level=math.nan,
+                            level_se=math.nan, draws=np.zeros((1, 2)))
+        assert rule.met_reading(recorded(rule.reading(evidence))) == (value - target.price * cost < 0)
 
 
 def test_seeing_the_whole_population_is_worth_the_risk_now() -> None:

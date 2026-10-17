@@ -13,7 +13,12 @@ cancels. The standard error is by batch means over blocks of outer draws, as `se
 
 A target's risk is in its own units, which a stopping rule's price converts a unit of cost into: the probability of
 a wrong class for `ThreeWay`, `LevelSet` and `AdoptKeepAsk`, and an opportunity loss in the functionals' units for
-`BestArm` and `AdoptKeepAskByStake` (what a wrong call forgoes, so a near-tie risks little).
+`BestArm` and `AdoptKeepAskByStake` (what a wrong call forgoes, so a near-tie risks little). For the first four the
+price is the owner's to state, a preference between a unit of cost and a unit of risk; `AdoptKeepAskByStake`'s loss
+already holds the owner's exchange between gain and cost, so it carries its price (`AdoptKeepAskByStake.price`).
+
+Every target, stopping rule and escalation rule here records itself as data and is rebuilt from that record
+(`epistemetry.stats.records`), so a verdict stored with its rule's record is re-derived from it alone.
 
 `kg_star` values every candidate action on the same random numbers (common random numbers across actions too: each
 revision samples from a copy of one generator), on any `epistemetry.stats.belief.Belief`, which refuses an action it
@@ -35,7 +40,9 @@ from typing import Any, Generic, Protocol, TypeVar
 import numpy as np
 
 from epistemetry._shape import Float
+from epistemetry._values import ByValue
 from epistemetry.stats.belief import Belief
+from epistemetry.stats.records import Recordable
 
 #: An action's payload, in the belief's own terms.
 T = TypeVar("T")
@@ -63,7 +70,7 @@ class DrawTarget(Protocol):
 
 
 @dataclass(frozen=True)
-class BestArm:
+class BestArm(Recordable):
     """Choose the functional with the highest value; the risk is the expected opportunity loss E[max] - max E. Its
     value under a Bayesian revision is the knowledge gradient (Frazier, Powell, Dayanik 2008)."""
 
@@ -79,7 +86,7 @@ class BestArm:
 
 
 @dataclass(frozen=True)
-class ThreeWay:
+class ThreeWay(Recordable):
     """Class each functional worse (<= -margin), within, or better (>= margin); the risk is the sum over
     functionals of 1 - the likeliest class's probability."""
 
@@ -106,7 +113,7 @@ class ThreeWay:
 
 
 @dataclass(frozen=True)
-class LevelSet:
+class LevelSet(Recordable):
     """Class each functional above or not above `threshold`; the risk is the sum of the minority probabilities."""
 
     threshold: float
@@ -133,7 +140,7 @@ KEEP, ASK, ADOPT = -1, 0, 1
 
 
 @dataclass(frozen=True)
-class AdoptKeepAsk:
+class AdoptKeepAsk(Recordable):
     """Adopt an arm over the base when its gain is worth its extra cost at every rate in [low, high], keep the base
     when it is worth it at none, and ask when the call turns on the rate: a question for the owner in units they can
     judge, this much gain for this much more cost (GeoffChurch/REU_Slum_Optimization's seqscreen, whose rate in
@@ -176,7 +183,7 @@ class AdoptKeepAsk:
 
 
 @dataclass(frozen=True)
-class AdoptKeepAskByStake:
+class AdoptKeepAskByStake(Recordable):
     """`AdoptKeepAsk`'s calls, judged by what a wrong call loses rather than by whether it is wrong
     (GeoffChurch/reblock's realized loss, its item 7). At rate r an arm's net value is v_r = g_j - r c_j; the right call
     at r is `ADOPT` when v_r > 0, else `KEEP`, and a wrong one loses |v_r|. The owner's rate is known only within a
@@ -190,12 +197,23 @@ class AdoptKeepAskByStake:
     where they differ. A near-tie risks little whichever way it goes, which `AdoptKeepAsk`'s probability of a wrong
     call cannot see.
 
-    Its value (risk now minus expected risk after) is in the gain's units. A stopping rule's price converts a unit of
-    cost into them: for reblock, the rate per GPU-second over its FUTURE horizon, averaged over the same points
-    (sum_r w_r r / FUTURE), which is exact because both the loss and the cost are linear in r."""
+    The call governs `uses` future uses (reblock's FUTURE: the block runs a default serves), and a wrong call loses on
+    each, so the risk and the regret are the loss over all of them, in the gain's units. So is a measurement's value
+    (the risk now minus the expected risk after), and the target carries its own price (`price`), the exchange a
+    stopping rule needs: what a unit of cost is worth in that gain. At the owner's rate r it is r, by the rate's
+    definition; the owner's rate is one of the points, with its weight, and the cost is linear in r, so the expected
+    worth is exactly the mean rate sum_r w_r r. `ValueOfInformation(price=target.price, ...)` then stops when every
+    measurement's expected utility to the owner, its value less its cost at the true rate, is negative. The price is
+    derived, not stated beside the target, so the loss and its exchange cannot disagree.
+
+    The rates are gain per unit of the costs' unit, which is three things at once: the extra-cost functionals', the
+    actions' (what measuring costs), and the rates'. A rate in another unit (per GPU-hour against GPU-second costs:
+    reblock's slip) moves the calls and the price together, consistently and wrongly, which nothing here can see:
+    state the unit in the name of the constant the rates come from."""
 
     rates: tuple[float, ...]
     weights: tuple[float, ...]
+    uses: float
 
     def __post_init__(self) -> None:
         r = np.asarray(self.rates, dtype=float)
@@ -207,6 +225,12 @@ class AdoptKeepAskByStake:
                 or not math.isclose(float(w.sum()), 1.0, abs_tol=1e-9)):
             raise ValueError(f"the weights must be one positive number per rate, summing to 1; got {self.weights} for "
                              f"{len(self.rates)} rates")
+        _positive("uses", self.uses)
+
+    @property
+    def price(self) -> float:
+        """What a unit of cost is worth in this target's risk: the mean rate (the class's doc)."""
+        return float(np.asarray(self.rates) @ np.asarray(self.weights))
 
     def _net(self, draws: np.ndarray) -> np.ndarray:
         """(..., d, 2m) draws -> (..., d, m, R): each draw's net value per arm at each rate point."""
@@ -224,12 +248,12 @@ class AdoptKeepAskByStake:
     def risk(self, draws: np.ndarray) -> np.ndarray:
         net = self._net(draws)
         loss = np.minimum(np.maximum(net, 0.0).mean(-3), np.maximum(-net, 0.0).mean(-3))      # (..., m, R)
-        return np.asarray((loss @ np.asarray(self.weights)).sum(-1))
+        return np.asarray(self.uses * (loss @ np.asarray(self.weights)).sum(-1))
 
     def regret(self, draws: np.ndarray) -> np.ndarray:
         net = self._net(draws)
         wrong = self._adopt(net)[..., None, :, :] != (net > 0.0)                               # (..., d, m, R)
-        return np.asarray(((np.abs(net) * wrong) @ np.asarray(self.weights)).sum(-1))
+        return np.asarray(self.uses * ((np.abs(net) * wrong) @ np.asarray(self.weights)).sum(-1))
 
     def decide(self, draws: np.ndarray) -> np.ndarray:
         adopt = self._adopt(self._net(draws))                                                   # (..., m, R)
@@ -373,10 +397,10 @@ def recorded(reading: Mapping[str, float]) -> dict[str, float | None]:
 
 
 @dataclass(frozen=True, eq=False)
-class Evidence:
+class Evidence(ByValue):
     """What a rule reads at one decision point: the actions' valuations, the target's level (NaN when not
-    computed), and the decision's joint draws now, d draws of the p functionals it reads (`Belief.draw`). Not
-    comparable with `==`: it holds an array."""
+    computed), and the decision's joint draws now, d draws of the p functionals it reads (`Belief.draw`). Compared
+    by value, its draws element by element (`ByValue`)."""
 
     valuations: tuple[Valuation, ...]
     level: float
@@ -385,7 +409,7 @@ class Evidence:
 
 
 @dataclass(frozen=True)
-class StandardErrors:
+class StandardErrors(Recordable):
     """A reading must clear its threshold by `k` Monte Carlo standard errors (consumer's rule: k = 2)."""
 
     k: float
@@ -400,11 +424,14 @@ class StopRule(Protocol):
 
     def met_reading(self, r: Recorded) -> bool: ...
 
-    def record(self) -> dict[str, object]: ...
+    def record(self) -> dict[str, object]:
+        """The rule as data, which `epistemetry.stats.records.revive` rebuilds it from (every rule here is
+        `Recordable`)."""
+        ...
 
 
 @dataclass(frozen=True)
-class ValueOfInformation:
+class ValueOfInformation(Recordable):
     """Met when every valued action's value per cost, plus the margin, is below `price` (the exchange rate between
     one unit of cost and the target's risk); nothing valued is never met."""
 
@@ -431,12 +458,9 @@ class ValueOfInformation:
                 return False
         return True
 
-    def record(self) -> dict[str, object]:
-        return {"stop": "value_of_information", "price": self.price, "margin_k": self.margin.k}
-
 
 @dataclass(frozen=True)
-class AtLevel:
+class AtLevel(Recordable):
     """Met when the target's level plus the margin is at or below `level`, in the target's own units."""
 
     level: float
@@ -452,12 +476,9 @@ class AtLevel:
         lv, se = r["level"], r["level_se"]
         return lv is not None and se is not None and lv + self.margin.k * se <= self.level
 
-    def record(self) -> dict[str, object]:
-        return {"stop": "at_level", "level": self.level, "margin_k": self.margin.k}
-
 
 @dataclass(frozen=True)
-class ProbabilisticRegret:
+class ProbabilisticRegret(Recordable):
     """Wilson's rule (NeurIPS 2024): met when the posterior probability that the decision's regret exceeds `epsilon`
     is at most `delta`, estimated over the evidence's joint draws, which must be independent. The estimate must
     clear `delta` by the margin's standard errors, the standard error taken at `delta` itself (the score interval of
@@ -486,13 +507,9 @@ class ProbabilisticRegret:
             return False
         return p <= self.delta and (self.delta - p) ** 2 >= self.margin.k ** 2 * self.delta * (1 - self.delta) / d
 
-    def record(self) -> dict[str, object]:
-        return {"stop": "probabilistic_regret", "target": repr(self.target), "epsilon": self.epsilon,
-                "delta": self.delta, "margin_k": self.margin.k}
-
 
 @dataclass(frozen=True)
-class Observed:
+class Observed(Recordable):
     """Records every rule's reading and is never met: the replay's rule."""
 
     rules: tuple[StopRule, ...]
@@ -505,9 +522,6 @@ class Observed:
 
     def met_reading(self, r: Recorded) -> bool:
         return False
-
-    def record(self) -> dict[str, object]:
-        return {"stop": "observed", "rules": [rule.record() for rule in self.rules]}
 
 
 # --- screening by Pandora's-box indices (the spec's GittinsIndex) ------------------------------------------------------
@@ -536,7 +550,7 @@ def pandora_index(draws: Float[np.ndarray, "n d"], costs: Float[np.ndarray, "n"]
 
 
 @dataclass(frozen=True)
-class GittinsIndex:
+class GittinsIndex(Recordable):
     """Screening by Pandora's-box indices (the spec's §2): open the unit whose reservation value is highest while it
     beats the best value found, and stop once the best found beats every unopened unit's index. For units whose
     values are independent this order is optimal among adaptive searches (Weitzman 1979). `price` converts the

@@ -64,20 +64,22 @@ from typing import Protocol
 import numpy as np
 
 from epistemetry._shape import Float, Int
+from epistemetry._values import ByValue
 from epistemetry.design.decide import (Action, DrawTarget, Evidence, Recorded, StopRule, Valuation, best_per_cost,
                                        kg_star, recorded)
 from epistemetry.stats.belief import Belief
+from epistemetry.stats.records import Recordable
 from epistemetry.stats.urn import FinitePopulation
 
 
 @dataclass(frozen=True, eq=False)
-class Design:
+class Design(ByValue):
     """A finished screen of k arms against a shared base, over u units: `outcomes[i, j]` is arm j's outcome on unit i
     in c columns (GeoffChurch/reblock's: its gain over the base and its extra cost, `AdoptKeepAsk`'s pair),
     `costs[i, j]` what observing arm j on unit i cost, and `base_costs[i]` what observing the base on unit i cost (zero
     where its runs exist already). Each arm's outcome is already over the base, so the base has no outcome of its own.
     A design whose costs are per unit states how they split among its arms (one arm whose columns are every variant
-    takes them whole). Not comparable with `==`: it holds arrays."""
+    takes them whole). Compared by value, its arrays element by element (`ByValue`)."""
 
     outcomes: Float[np.ndarray, "u k c"]
     costs: Float[np.ndarray, "u k"]
@@ -101,10 +103,10 @@ class Design:
 
 
 @dataclass(frozen=True, eq=False)
-class Order:
+class Order(ByValue):
     """One order of a design's units, and the random stream the policy's run over it starts from: the run draws from a
     copy (`replay`), so the stream here is never advanced and every policy replayed on this order sees the same
-    numbers. Not comparable with `==`: it holds an array and a generator."""
+    numbers. Compared by value: its units element by element, its stream by its state (`ByValue`)."""
 
     units: Int[np.ndarray, "u"]
     rng: np.random.Generator
@@ -158,9 +160,9 @@ class Judgement:
 
 
 @dataclass(frozen=True, eq=False)
-class Prefix:
+class Prefix(ByValue):
     """One arm's prefix of the order: the units it observed, in order, its outcomes on them and what each cost it.
-    Not comparable with `==`: it holds arrays."""
+    Compared by value (`ByValue`)."""
 
     units: Int[np.ndarray, "n"]
     outcomes: Float[np.ndarray, "n c"]
@@ -168,11 +170,11 @@ class Prefix:
 
 
 @dataclass(frozen=True, eq=False)
-class Seen:
+class Seen(ByValue):
     """What a policy has paid for at one decision: each arm's prefix (`arms`, a dropped arm's ending where it was
     dropped), the units the base was observed on (`base`, the order's first n: every live arm's prefix) and what it
     cost on them, the live arms, and the units still to come, in order (for a cost model that knows something per
-    unit). Not comparable with `==`: it holds arrays."""
+    unit). Compared by value (`ByValue`)."""
 
     arms: tuple[Prefix, ...]
     base: Int[np.ndarray, "n"]
@@ -205,7 +207,7 @@ class DropRule(Protocol):
 
 
 @dataclass(frozen=True)
-class NoVeto:
+class NoVeto(Recordable):
     """No unit drops an arm; only the policy does."""
 
     def verdict(self, outcome: Float[np.ndarray, "c"]) -> int | None:
@@ -213,7 +215,7 @@ class NoVeto:
 
 
 @dataclass(frozen=True)
-class VetoBelow:
+class VetoBelow(Recordable):
     """seqscreen's collapse veto: an arm whose outcome's `column` on a unit falls below `threshold` is dropped at once
     and called `call` (GeoffChurch/reblock's: a gain over the base below -0.1 keeps the base, `KEEP`)."""
 
@@ -238,7 +240,7 @@ class Scoring(Protocol):
 
 
 @dataclass(frozen=True)
-class Exact:
+class Exact(Recordable):
     """Every call that differs from the whole design's is wrong; nothing is an ask."""
 
     def score(self, calls: np.ndarray, full: np.ndarray) -> tuple[int, int]:
@@ -246,7 +248,7 @@ class Exact:
 
 
 @dataclass(frozen=True)
-class AsksApart:
+class AsksApart(Recordable):
     """A call of `ask` (`epistemetry.design.decide.ASK`, say) is a question for the owner, counted apart and never
     wrong; a definite call is wrong when it differs from the whole design's, including where the whole design asks
     (it answered a question that turns on what only the owner knows)."""
@@ -275,10 +277,11 @@ class Decision:
 
 
 @dataclass(frozen=True, eq=False, kw_only=True)
-class Run:
+class Run(ByValue):
     """One order's replay: the order, the units any arm observed (the base's), each arm's, what they cost, the calls
     (one row per arm), how many of them are wrong against the truth, how many ask the owner (`Scoring`), the arms the
-    drop rule dropped, and each decision in turn."""
+    drop rule dropped, and each decision in turn. Compared by value, so a migration that reproduced its runs is `==`
+    (`ByValue`)."""
 
     order: Order
     units: int
@@ -292,8 +295,9 @@ class Run:
 
 
 @dataclass(frozen=True, eq=False, kw_only=True)
-class Replay:
-    """Every order's run, with the truth they were scored against and what the whole design cost."""
+class Replay(ByValue):
+    """Every order's run, with the truth they were scored against and what the whole design cost. Compared by value
+    (`ByValue`)."""
 
     truth: Truth
     total_cost: float
@@ -355,12 +359,12 @@ def _rows(calls: np.ndarray, k: int, *, of: str) -> np.ndarray:
 
 
 @dataclass(frozen=True, eq=False, kw_only=True)
-class Truth:
+class Truth(ByValue):
     """What a replay's runs are scored against: the calls a policy makes on the whole design (`calls`, one row per
     arm), the drop rule's where it drops an arm, as it would in a run, and that drop rule (`drop`), which every run
     scored against this truth applies, so no run can be scored against a truth made under another rule. Computed once
-    (`Truth.of`) and passed to every replay compared on it, it is the same truth for every policy by construction. Not
-    comparable with `==`: it holds an array."""
+    (`Truth.of`) and passed to every replay compared on it, it is the same truth for every policy by construction.
+    Compared by value, so a guard that several policies share one truth is `==` (`ByValue`)."""
 
     calls: np.ndarray
     drop: DropRule
@@ -439,7 +443,7 @@ class BeliefOf(Protocol):
 
 
 @dataclass(frozen=True)
-class Bootstrap:
+class Bootstrap(Recordable):
     """The finite-population Bayesian bootstrap (`epistemetry.stats.urn.FinitePopulation`)."""
 
     def of(self, seen: Float[np.ndarray, "n c"], *, population: int) -> FinitePopulation:
@@ -461,7 +465,7 @@ class CostModel(Protocol):
 
 
 @dataclass(frozen=True)
-class MeanSoFar:
+class MeanSoFar(Recordable):
     """Each upcoming unit costs the mean of the units seen, for each arm and for the base."""
 
     def predict(self, arm: int, seen: Int[np.ndarray, "n"], seen_costs: Float[np.ndarray, "n"],
@@ -487,7 +491,7 @@ class StopOf(Protocol):
 
 
 @dataclass(frozen=True)
-class EveryArm:
+class EveryArm(Recordable):
     """One rule for every arm at every decision."""
 
     rule: StopRule

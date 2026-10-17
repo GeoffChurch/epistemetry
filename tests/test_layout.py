@@ -1,6 +1,7 @@
 """The package is five parts, and only these import edges are allowed between them.
 
-- `stats`: priors, the variance-share prior, model checks, a NUTS sampler and its diagnostics.
+- `stats`: priors, the variance-share prior, model checks, a NUTS sampler and its diagnostics, and the records
+  every part keeps its configuration objects as (`stats.records`).
 - `panel`: many disagreeing instruments over shared items -> score, confidence, conflict.
 - `models`: latent Gaussian models over declared factors: declarations, kernels, the compiled design.
 - `ratings`: the pairwise rating model, its posterior and comparison selection.
@@ -30,7 +31,8 @@ ALLOWED = {
     "ratings": {"stats", "models"},
     "design": {"stats"},
 }
-ROOT_HELPERS = {"_shape"}
+# The package root's private helpers: array shapes for annotations, and value equality for records holding arrays.
+ROOT_HELPERS = {"_shape", "_values"}
 
 
 def _imported_epistemetry_modules(path: Path) -> set[str]:

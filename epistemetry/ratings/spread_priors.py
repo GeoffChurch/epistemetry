@@ -24,6 +24,7 @@ from typing import Protocol
 import numpy as np
 
 from epistemetry.stats.priors import PC_RATE
+from epistemetry.stats.records import Recordable
 
 
 class SpreadPrior(Protocol):
@@ -46,11 +47,13 @@ class SpreadPrior(Protocol):
         """`n` draws of the spreads from the prior: (n, 4, n_inst)."""
         ...
 
-    def record(self) -> dict[str, object]: ...
+    def record(self) -> dict[str, object]:
+        """The prior as data, which `epistemetry.stats.records.revive` rebuilds it from."""
+        ...
 
 
 @dataclass(frozen=True)
-class PenalizedComplexity:
+class PenalizedComplexity(Recordable):
     rate: float = PC_RATE
 
     def n_params(self, n_inst: int) -> int:
@@ -71,15 +74,12 @@ class PenalizedComplexity:
     def sample(self, rng: np.random.Generator, n_inst: int, n: int) -> np.ndarray:
         return rng.exponential(1.0 / self.rate, size=(n, 4, n_inst))
 
-    def record(self) -> dict[str, object]:
-        return {"prior": "penalized_complexity", "rate": self.rate}
-
 
 PENALIZED_COMPLEXITY = PenalizedComplexity()
 
 
 @dataclass(frozen=True)
-class Pooled:
+class Pooled(Recordable):
     """Each term's log spread has a population: `log sigma_ks = m_k + s_k * eps_ks`, with
     `m_k ~ N(mean, mean_sd^2)` (the default centres at 0.25), `s_k` half-normal with `scale`, and
     `eps_ks ~ N(0, 1)`. Instruments then borrow strength: one with little data has a spread
@@ -120,6 +120,3 @@ class Pooled:
         s = np.abs(rng.normal(0.0, self.scale, (n, 4, 1)))
         return np.asarray(np.exp(m + s * rng.standard_normal((n, 4, n_inst))))
 
-    def record(self) -> dict[str, object]:
-        return {"prior": "pooled", "mean": self.mean, "mean_sd": self.mean_sd,
-                "scale": self.scale}

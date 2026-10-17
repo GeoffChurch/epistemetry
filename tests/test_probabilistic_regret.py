@@ -95,8 +95,8 @@ def test_the_rule_refuses_impossible_parameters_and_records_itself() -> None:
         with pytest.raises(ValueError, match="delta"):
             ProbabilisticRegret(target=BestArm(), epsilon=0.0, delta=bad, margin=StandardErrors(k=2.0))
     rule = ProbabilisticRegret(target=ThreeWay(margin=0.5), epsilon=0.0, delta=0.05, margin=StandardErrors(k=2.0))
-    assert rule.record() == {"stop": "probabilistic_regret", "target": "ThreeWay(margin=0.5)", "epsilon": 0.0,
-                             "delta": 0.05, "margin_k": 2.0}
+    assert rule.record() == {"type": "ProbabilisticRegret", "target": {"type": "ThreeWay", "margin": 0.5},
+                             "epsilon": 0.0, "delta": 0.05, "margin": {"type": "StandardErrors", "k": 2.0}}
 
 
 def test_a_belief_s_draws_read_the_posterior_now() -> None:

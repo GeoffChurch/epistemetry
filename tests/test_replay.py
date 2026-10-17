@@ -763,6 +763,37 @@ def test_a_replay_never_advances_an_order_s_stream() -> None:
     a = replay(design, policy, orders=orders, truth=t, scoring=Exact())
     assert [o.rng.bit_generator.state for o in orders] == before
     b = replay(design, policy, orders=orders, truth=t, scoring=Exact())
-    assert [(x.units, x.arm_units, x.cost, x.calls.tolist()) for x in a.runs] == [
-        (y.units, y.arm_units, y.cost, y.calls.tolist()) for y in b.runs]
-    assert [x.decisions for x in a.runs] == [y.decisions for y in b.runs]
+    assert a == b
+
+
+def test_replay_records_compare_by_value() -> None:
+    """A truth, a design, an order, a run and a replay are equal when what they hold is, arrays element by element
+    and an order's stream by its state, so a guard that several policies share one truth, or that a migration
+    reproduced its runs, is `==` (GeoffChurch/reblock's fourth replay, its note 4). None hashes: a value holding an
+    array is not a key."""
+    design = _clear_design(12, 0.5)
+    t = Truth.of(design, _Fixed(6), rng=np.random.default_rng(0), drop=NoVeto())
+    assert t == Truth.of(_clear_design(12, 0.5), _Fixed(6), rng=np.random.default_rng(0), drop=NoVeto())
+    assert t != Truth(calls=t.calls, drop=VetoBelow(threshold=-9.0, column=0, call=KEEP))
+    flipped = t.calls.copy()
+    flipped[0, 0] = 7.0
+    assert t != Truth(calls=flipped, drop=NoVeto())
+    assert t != Truth(calls=t.calls.astype(int), drop=NoVeto())        # the dtype is part of the value
+
+    assert design == _clear_design(12, 0.5)
+    assert design != Design(outcomes=design.outcomes, costs=design.costs * 2, base_costs=design.base_costs)
+
+    orders = random_orders(12, count=3, rng=np.random.default_rng(4))
+    assert orders == random_orders(12, count=3, rng=np.random.default_rng(4))
+    assert orders != random_orders(12, count=3, rng=np.random.default_rng(5))
+    moved = Order(units=orders[0].units, rng=np.random.default_rng(7))
+    assert moved == Order(units=orders[0].units, rng=np.random.default_rng(7))
+    moved.rng.standard_normal()
+    assert moved != Order(units=orders[0].units, rng=np.random.default_rng(7))
+
+    a = replay(design, _Fixed(6), orders=orders, truth=t, scoring=Exact())
+    assert a == replay(design, _Fixed(6), orders=orders, truth=t, scoring=Exact())
+    assert a != replay(design, _Fixed(5), orders=orders, truth=t, scoring=Exact())
+    for value in (t, design, orders[0], a.runs[0], a):
+        with pytest.raises(TypeError, match="unhashable"):
+            hash(value)
