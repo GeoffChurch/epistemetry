@@ -48,8 +48,9 @@ from scipy.linalg import solve_triangular
 from scipy.special import expit, ndtr
 
 from epistemetry._shape import Float
+from epistemetry.models._threads import one_blas_thread
 from epistemetry.ratings.candidate import Candidate as Candidate
-from epistemetry.ratings.pairwise import BIAS_SD, SPREAD_START, Z95, PairwiseFit, one_blas_thread
+from epistemetry.ratings.pairwise import BIAS_SD, SPREAD_START, Z95, PairwiseFit
 from epistemetry.ratings.posterior import Posterior
 from epistemetry.stats.belief import GaussianRevision, gaussian_draw
 from epistemetry.stats.diagnostics import Diagnostics, diagnose

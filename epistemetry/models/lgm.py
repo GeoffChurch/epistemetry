@@ -19,13 +19,21 @@ their likelihood, as `ratings.pairwise` composes items into verdicts today.
 its main categorical factors: complete aliases are the null space of an intercept and the level indicators, one per
 free column of its reduced row echelon form; partial ones are indicators of different factors correlating beyond a
 threshold the caller states.
+
+**The exact Gaussian Strategy** (§5, step 2): identity link and Gaussian sampling, its variance a Strategy
+(`likelihoods`). The marginal covariance over the observations is N + U C U^T: the carried factors as latent cells
+(units reading every carried factor at one level and spread share a cell), the normal-prior fixed columns as latent
+effects, and in N the noise and the factors a `Folding` Strategy folds, block-diagonal by the groups they relate.
+Everything goes through Woodbury with the symmetric B = I + L^T U^T N^-1 U L (C = L L^T), the REML correction
+-1/2 log |X^T Sigma^-1 X| included; folding changes no number, only the cost.
 """
 from __future__ import annotations
 
 import itertools
 import math
-from collections.abc import Hashable, Mapping, Sequence
+from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import dataclass
+from typing import NamedTuple, Protocol, runtime_checkable
 
 import numpy as np
 
@@ -33,7 +41,9 @@ from epistemetry._shape import Float, Int
 from epistemetry.models.declarations import (
     ABSENT, Declarations, Factor, Flat, Nesting, Normal, Observation,
 )
+from epistemetry.models._threads import one_blas_thread
 from epistemetry.models.kernels import Kernel
+from epistemetry.models.likelihoods import NoiseVariance
 
 #: How a joint level's parts are joined in a label.
 LEVEL_JOIN = " | "
@@ -315,3 +325,391 @@ class Design:
                     partial.append(PartialAlias(all_labels[i], all_labels[j], float(corr[i, j]),
                                                 any(pair <= n for n in nests)))
         return Aliasing(tuple(complete), tuple(partial))
+
+
+# -- the exact Gaussian Strategy (§5) ---------------------------------------------------------------------------------
+
+def _reference_theta(factors: Sequence[CompiledFactor]) -> dict[str, float]:
+    """Every hyperparameter at 1: where a kernel's zeros, and so a factor's structure, are read."""
+    return {h: 1.0 for f in factors for h in f.hyperparameters}
+
+
+def _cells(factors: Sequence[CompiledFactor], observed: Int[np.ndarray, "m"]) -> tuple[Int[np.ndarray, "m"],
+                                                                                       Int[np.ndarray, "c"]]:
+    """Each observed unit's latent cell, and one unit standing for each cell: units reading every one of `factors` at
+    one level and one spread share a cell, so their latent field is one value."""
+    if factors:
+        key = np.column_stack([a for f in factors for a in (f.level_of[observed], f.spread_of[observed])])
+    else:
+        key = np.zeros((len(observed), 1), dtype=np.int64)
+    _, first, cell_of = np.unique(key, axis=0, return_index=True, return_inverse=True)
+    return np.asarray(cell_of, dtype=np.int64).reshape(-1), np.asarray(observed[first], dtype=np.int64)
+
+
+def _level_components(f: CompiledFactor, reference: Mapping[str, float]) -> Int[np.ndarray, "L"]:
+    """Which of `f`'s levels its kernel ever relates: the connected components of its correlation's non-zeros."""
+    from scipy.sparse import csr_matrix
+    from scipy.sparse.csgraph import connected_components
+
+    _, comp = connected_components(csr_matrix(f.correlation(reference) != 0), directed=False)
+    return np.asarray(comp, dtype=np.int64)
+
+
+def _blocks(factors: Sequence[CompiledFactor], observed: Int[np.ndarray, "m"],
+            components: Mapping[str, np.ndarray]) -> tuple[Int[np.ndarray, "_"], ...]:
+    """The groups of observed positions (indices into `observed`) that `factors`, folded into the noise, correlate:
+    the connected components of observations linked through a related pair of levels. Singletons are left out (their
+    noise is diagonal)."""
+    from scipy.sparse import csr_matrix
+    from scipy.sparse.csgraph import connected_components
+
+    m = len(observed)
+    rows: list[np.ndarray] = []
+    cols: list[np.ndarray] = []
+    offset = 0
+    for f in factors:
+        comp = components[f.name]
+        lv = f.level_of[observed]
+        on = np.flatnonzero(lv >= 0)
+        rows.append(on)
+        cols.append(m + offset + comp[lv[on]])
+        offset += int(comp.max()) + 1 if comp.size else 0
+    if not offset:
+        return ()
+    r, c = np.concatenate(rows), np.concatenate(cols)
+    graph = csr_matrix((np.ones(len(r)), (r, c)), shape=(m + offset, m + offset))
+    _, label = connected_components(graph, directed=False)
+    obs = label[:m]
+    order = np.argsort(obs, kind="stable")
+    cut = np.flatnonzero(np.diff(obs[order])) + 1
+    return tuple(np.sort(g) for g in np.split(order, cut) if len(g) > 1)
+
+
+@runtime_checkable
+class Folding(Protocol):
+    def folded(self, factors: Sequence[CompiledFactor], observed: Int[np.ndarray, "m"]) -> frozenset[str]:
+        """The factors to fold into the noise; every other is carried as latent cells. The results are identical
+        either way (spec §5), so this is cost alone."""
+        ...
+
+
+@dataclass(frozen=True)
+class CarryAll:
+    """Every factor carried as latent cells: no search, and no noise blocks."""
+
+    def folded(self, factors: Sequence[CompiledFactor], observed: Int[np.ndarray, "m"]) -> frozenset[str]:
+        return frozenset()
+
+
+@dataclass(frozen=True)
+class FoldCheapest:
+    """The folding the design's structure makes cheapest, by the cubic cost of the factorisations it needs (the
+    latent cells' and each noise block's): a factor that splits cells the others share, such as a seed draw, is
+    folded; one constant within every cell is carried. Greedy, over single factors and pairs at each step, so two
+    draws that each mask the other's split (two seed draws over one seed) fold together."""
+
+    @staticmethod
+    def _coster(factors: Sequence[CompiledFactor], observed: Int[np.ndarray, "m"]) -> Callable[[frozenset[str]], int]:
+        reference = _reference_theta(factors)
+        components = {f.name: _level_components(f, reference) for f in factors}
+        by_name = {f.name: f for f in factors}
+
+        def cost(fold: frozenset[str]) -> int:
+            carried = [f for f in factors if f.name not in fold]
+            _, representative = _cells(carried, observed)
+            blocks = _blocks([by_name[n] for n in sorted(fold)], observed, components)
+            return len(representative) ** 3 + sum(len(b) ** 3 for b in blocks)
+
+        return cost
+
+    def cost(self, factors: Sequence[CompiledFactor], observed: Int[np.ndarray, "m"], fold: frozenset[str]) -> int:
+        """The cubic cost of folding `fold` and carrying the rest: the latent cells' count cubed plus each noise
+        block's size cubed."""
+        return self._coster(factors, observed)(fold)
+
+    def folded(self, factors: Sequence[CompiledFactor], observed: Int[np.ndarray, "m"]) -> frozenset[str]:
+        cost = self._coster(factors, observed)
+        fold: frozenset[str] = frozenset()
+        best = cost(fold)
+        while True:
+            rest = [f.name for f in factors if f.name not in fold]
+            candidates = [frozenset({a}) for a in rest] + [frozenset(p) for p in itertools.combinations(rest, 2)]
+            scored = sorted((cost(fold | c), len(c), sorted(c), c) for c in candidates)
+            if not scored or scored[0][0] >= best:
+                return fold
+            best, fold = scored[0][0], fold | scored[0][3]
+
+
+class _Factorised(NamedTuple):
+    """Sigma = N + U C U^T over the observations, factorised: N's diagonal and its blocks' Cholesky factors, W = N^-1 U,
+    C's root L, the symmetric B = I + L^T U^T N^-1 U L's Cholesky factor, and log |Sigma|."""
+
+    diagonal: np.ndarray
+    blocks: tuple[tuple[np.ndarray, np.ndarray], ...]
+    w: np.ndarray
+    root: np.ndarray
+    chol_b: np.ndarray
+    logdet: float
+
+
+def _root(c: np.ndarray) -> np.ndarray:
+    """L with L L^T = C: Cholesky, or for a singular C (a spread at zero) the symmetric square root."""
+    try:
+        return np.linalg.cholesky(c)
+    except np.linalg.LinAlgError:
+        lam, v = np.linalg.eigh(c)
+        return v * np.sqrt(np.clip(lam, 0.0, None))
+
+
+@dataclass(frozen=True, eq=False, kw_only=True)
+class ExactGaussian:
+    """The exact Gaussian Strategy (spec §5): identity link, Gaussian sampling with a variance Strategy (§3), over a
+    compiled design whose `observed` units carry responses `y`. Its marginal covariance is
+    Sigma = N + U C U^T: the carried factors as latent cells (U's one-hot part, C their covariance) and the normal-prior
+    fixed columns as latent effects (U's other part, C their prior variance), and in N the noise and the folded factors,
+    block-diagonal by the groups they relate. Every quantity is computed through Woodbury with the symmetric
+    B = I + L^T U^T N^-1 U L (C = L L^T), the REML correction included; flat-prior columns are restricted out.
+    Build it with `ExactGaussian.of`. Not comparable with `==`: it holds arrays."""
+
+    design: Design
+    observed: Int[np.ndarray, "m"]
+    y: Float[np.ndarray, "m"]
+    noise: NoiseVariance
+    folded: frozenset[str]
+    carried: tuple[CompiledFactor, ...]
+    folding: tuple[CompiledFactor, ...]
+    cell_of: Int[np.ndarray, "m"]                #: each observed unit's latent cell
+    representative: Int[np.ndarray, "c"]         #: a unit standing for each cell
+    blocks: tuple[Int[np.ndarray, "_"], ...]     #: the folded factors' noise blocks, positions in `observed`
+    flat: Int[np.ndarray, "p"]                   #: the flat-prior fixed columns
+    normal: Int[np.ndarray, "q"]                 #: the normal-prior ones
+    normal_sd: Float[np.ndarray, "q"]
+
+    @classmethod
+    def of(cls, *, design: Design, observed: Int[np.ndarray, "_"], y: Float[np.ndarray, "_"], noise: NoiseVariance,
+           folding: Folding) -> ExactGaussian:
+        observed = np.asarray(observed, dtype=np.int64)
+        y = np.asarray(y, dtype=np.float64)
+        if observed.ndim != 1 or len(set(observed.tolist())) != len(observed):
+            raise ValueError("the observed units must be distinct units, one index each")
+        if observed.size and (observed.min() < 0 or observed.max() >= design.units):
+            raise ValueError(f"the observed units must be units of the design, 0 to {design.units - 1}")
+        if y.shape != observed.shape:
+            raise ValueError(f"one response per observed unit: {len(observed)} units, y of shape {y.shape}")
+        if not np.all(np.isfinite(y)):
+            raise ValueError("every response must be finite")
+        if noise.size != len(observed):
+            raise ValueError(f"one noise variance per observed unit: {len(observed)} units, the noise covers "
+                             f"{noise.size}")
+        shared = sorted(set(noise.hyperparameters) & set(design.hyperparameters))
+        if shared:
+            raise ValueError(f"the noise names hyperparameters the design declares: {shared}")
+        folded = folding.folded(design.factors, observed)
+        unknown = sorted(folded - set(design.names))
+        if unknown:
+            raise ValueError(f"the folding names factors the design does not have: {unknown}")
+        carried = tuple(f for f in design.factors if f.name not in folded)
+        folding_factors = tuple(f for f in design.factors if f.name in folded)
+        cell_of, representative = _cells(carried, observed)
+        reference = _reference_theta(folding_factors)
+        components = {f.name: _level_components(f, reference) for f in folding_factors}
+        blocks = _blocks(folding_factors, observed, components)
+        priors = design.fixed.priors
+        flat = np.array([k for k, p in enumerate(priors) if isinstance(p, Flat)], dtype=np.int64)
+        normal = np.array([k for k, p in enumerate(priors) if isinstance(p, Normal)], dtype=np.int64)
+        normal_sd = np.array([p.sd for p in priors if isinstance(p, Normal)], dtype=np.float64)
+        return cls(design=design, observed=observed, y=y, noise=noise, folded=folded, carried=carried,
+                   folding=folding_factors, cell_of=cell_of, representative=representative, blocks=blocks,
+                   flat=flat, normal=normal, normal_sd=normal_sd)
+
+    @property
+    def hyperparameters(self) -> tuple[str, ...]:
+        """What theta names: the design's declared hyperparameters and the noise's, sorted."""
+        return tuple(sorted({*self.design.hyperparameters, *self.noise.hyperparameters}))
+
+    def _split(self, theta: Mapping[str, float]) -> tuple[Mapping[str, float], Mapping[str, float]]:
+        missing = sorted(set(self.hyperparameters) - set(theta))
+        extra = sorted(set(theta) - set(self.hyperparameters))
+        if missing or extra:
+            raise ValueError(f"theta must name exactly the model's hyperparameters: missing {missing}, "
+                             f"not declared {extra}")
+        design = self.design._theta({h: theta[h] for h in self.design.hyperparameters})
+        return design, {h: theta[h] for h in self.noise.hyperparameters}
+
+    def _factorise(self, theta: Mapping[str, float]) -> _Factorised:
+        dt, nt = self._split(theta)
+        o = self.observed
+        diagonal = self.noise.variance(nt)
+        folded = [(f.incidence(dt)[o], f.correlation(dt)) for f in self.folding]
+        blocks = []
+        logdet_n = float(np.log(diagonal).sum())
+        for b in self.blocks:
+            nb = np.diag(diagonal[b])
+            for a, k in folded:
+                nb += a[b] @ k @ a[b].T
+            chol = np.linalg.cholesky(nb)
+            blocks.append((b, chol))
+            logdet_n += 2.0 * float(np.log(np.diag(chol)).sum()) - float(np.log(diagonal[b]).sum())
+        n_cells = len(self.representative)
+        k_cells = np.zeros((n_cells, n_cells))
+        for f in self.carried:
+            a = f.incidence(dt)[self.representative]
+            k_cells += a @ f.correlation(dt) @ a.T
+        q = len(self.normal)
+        c = np.zeros((n_cells + q, n_cells + q))
+        c[:n_cells, :n_cells] = k_cells
+        c[n_cells:, n_cells:] = np.diag(self.normal_sd ** 2)
+        u = np.zeros((len(o), n_cells + q))
+        u[np.arange(len(o)), self.cell_of] = 1.0
+        u[:, n_cells:] = self.design.fixed.x[o][:, self.normal]
+        partial = _Factorised(diagonal=diagonal, blocks=tuple(blocks), w=np.empty(0), root=np.empty(0),
+                              chol_b=np.empty(0), logdet=math.nan)
+        w = self._solve_noise(partial, u)
+        root = _root(c)
+        b_mat = np.eye(n_cells + q) + root.T @ (u.T @ w) @ root
+        chol_b = np.linalg.cholesky((b_mat + b_mat.T) / 2)
+        return _Factorised(diagonal=diagonal, blocks=tuple(blocks), w=w, root=root, chol_b=chol_b,
+                           logdet=logdet_n + 2.0 * float(np.log(np.diag(chol_b)).sum()))
+
+    @staticmethod
+    def _solve_noise(fz: _Factorised, v: np.ndarray) -> np.ndarray:
+        """N^-1 v, block by block."""
+        from scipy.linalg import cho_solve
+
+        out = v / (fz.diagonal[:, None] if v.ndim == 2 else fz.diagonal)
+        for b, chol in fz.blocks:
+            out[b] = cho_solve((chol, True), v[b])
+        return out
+
+    def _solve(self, fz: _Factorised, v: np.ndarray) -> np.ndarray:
+        """Sigma^-1 v = N^-1 v - W L B^-1 L^T W^T v."""
+        from scipy.linalg import cho_solve
+
+        inner = fz.root @ cho_solve((fz.chol_b, True), fz.root.T @ (fz.w.T @ v))
+        return self._solve_noise(fz, v) - fz.w @ inner
+
+    def _fixed(self, theta: Mapping[str, float]) -> tuple[_Factorised, np.ndarray, np.ndarray, np.ndarray]:
+        fz = self._factorise(theta)
+        x = self.design.fixed.x[self.observed][:, self.flat]
+        return fz, x, self._solve(fz, x), self._solve(fz, self.y)
+
+    def gls(self, theta: Mapping[str, float]) -> Float[np.ndarray, "p"]:
+        """The flat-prior columns' generalised least-squares estimate at `theta`."""
+        _, x, six, siy = self._fixed(theta)
+        if not x.shape[1]:
+            return np.zeros(0)
+        return np.linalg.solve(x.T @ six, x.T @ siy)
+
+    def restricted(self, theta: Mapping[str, float]) -> float:
+        """The restricted log-likelihood with the flat-prior columns integrated out,
+        -1/2 [(m - p) log 2 pi + log |Sigma| + log |X^T Sigma^-1 X| + r^T Sigma^-1 r] at the GLS estimate. (consumer's
+        `_reml` omits the (p/2) log 2 pi.)"""
+        fz, x, six, siy = self._fixed(theta)
+        m, p = len(self.observed), x.shape[1]
+        if p:
+            xsx = x.T @ six
+            chol_x = np.linalg.cholesky((xsx + xsx.T) / 2)
+            beta = np.linalg.solve(xsx, x.T @ siy)
+            r_si_r = float((self.y - x @ beta) @ (siy - six @ beta))
+            logdet_x = 2.0 * float(np.log(np.diag(chol_x)).sum())
+        else:
+            r_si_r, logdet_x = float(self.y @ siy), 0.0
+        return -0.5 * ((m - p) * math.log(2 * math.pi) + fz.logdet + logdet_x + r_si_r)
+
+    def _beta(self, beta: Float[np.ndarray, "p"]) -> np.ndarray:
+        beta = np.asarray(beta, dtype=np.float64)
+        if beta.shape != (len(self.flat),):
+            raise ValueError(f"beta needs one value per flat-prior column, {len(self.flat)}; got shape {beta.shape}")
+        return beta
+
+    def log_likelihood(self, theta: Mapping[str, float], *, beta: Float[np.ndarray, "p"]) -> float:
+        """The observations' Gaussian log density at `theta` and the flat-prior columns at `beta`."""
+        beta = self._beta(beta)
+        fz = self._factorise(theta)
+        r = self.y - self.design.fixed.x[self.observed][:, self.flat] @ beta
+        return -0.5 * (len(r) * math.log(2 * math.pi) + fz.logdet + float(r @ self._solve(fz, r)))
+
+    def _cross(self, dt: Mapping[str, float], a: np.ndarray, b: np.ndarray) -> np.ndarray:
+        """The latent predictor's covariance between units `a` and units `b`: every factor's, carried or folded, and
+        the normal-prior columns'."""
+        out = np.zeros((len(a), len(b)))
+        for f in self.design.factors:
+            inc = f.incidence(dt)
+            out += inc[a] @ f.correlation(dt) @ inc[b].T
+        xn = self.design.fixed.x[:, self.normal]
+        return out + (xn[a] * self.normal_sd ** 2) @ xn[b].T
+
+    def posterior(self, theta: Mapping[str, float], *, beta: Float[np.ndarray, "p"],
+                  targets: Int[np.ndarray, "t"]) -> tuple[Float[np.ndarray, "t"], Float[np.ndarray, "t t"]]:
+        """The latent predictor's posterior mean and covariance at `targets` (units of the design), the flat-prior
+        columns held at `beta`: X_t beta + C_ty Sigma^-1 (y - X beta), and C_tt - C_ty Sigma^-1 C_yt."""
+        beta = self._beta(beta)
+        targets = np.asarray(targets, dtype=np.int64)
+        if targets.ndim != 1 or (targets.size and (targets.min() < 0 or targets.max() >= self.design.units)):
+            raise ValueError(f"the targets must be units of the design, 0 to {self.design.units - 1}")
+        dt, _ = self._split(theta)
+        fz = self._factorise(theta)
+        xf = self.design.fixed.x[:, self.flat]
+        c_ty = self._cross(dt, targets, self.observed)
+        mean = xf[targets] @ beta + c_ty @ self._solve(fz, self.y - xf[self.observed] @ beta)
+        cov = self._cross(dt, targets, targets) - c_ty @ self._solve(fz, c_ty.T)
+        return mean, (cov + cov.T) / 2
+
+
+@dataclass(frozen=True, eq=False, kw_only=True)
+class RemlFit:
+    """A REML fit: the hyperparameters, the restricted log-likelihood there, the flat columns' GLS estimate, and the
+    optimiser's record. Not comparable with `==`: it holds an array."""
+
+    theta: Mapping[str, float]
+    reml: float
+    beta: Float[np.ndarray, "p"]
+    evaluations: int
+    converged: bool
+    message: str
+
+
+@one_blas_thread
+def fit_reml(model: ExactGaussian, *, start: Mapping[str, float], lower: Mapping[str, float],
+             upper: Mapping[str, float], log_scale: frozenset[str], max_iterations: int) -> RemlFit:
+    """Maximise the restricted log-likelihood over every hyperparameter, by L-BFGS-B within [lower, upper] (finite
+    differences, as consumer's fit does), the names in `log_scale` searched on the log of their value. The start is
+    clipped into the bounds."""
+    from scipy.optimize import minimize
+
+    names = model.hyperparameters
+    for given in (start, lower, upper):
+        if set(given) != set(names):
+            raise ValueError(f"start, lower and upper must each name exactly the model's hyperparameters {names}")
+    unknown = sorted(log_scale - set(names))
+    if unknown:
+        raise ValueError(f"the log scale names {unknown}, which are not the model's hyperparameters")
+    bad = sorted(h for h in log_scale if not lower[h] > 0)
+    if bad:
+        raise ValueError(f"a hyperparameter searched on the log scale needs a positive lower bound: {bad}")
+    if not max_iterations > 0:
+        raise ValueError(f"max_iterations must be positive, got {max_iterations}")
+
+    def to_x(theta: Mapping[str, float]) -> np.ndarray:
+        return np.array([math.log(theta[h]) if h in log_scale else theta[h] for h in names], dtype=np.float64)
+
+    def from_x(x: np.ndarray) -> dict[str, float]:
+        return {h: math.exp(v) if h in log_scale else float(v) for h, v in zip(names, x, strict=True)}
+
+    lo, hi = to_x(lower), to_x(upper)
+    x0 = np.clip(to_x(start), lo, hi)
+    count = 0
+
+    def negative(x: np.ndarray) -> float:
+        nonlocal count
+        count += 1
+        try:
+            return -model.restricted(from_x(x))
+        except np.linalg.LinAlgError:
+            return math.inf
+
+    res = minimize(negative, x0, method="L-BFGS-B", bounds=list(zip(lo, hi, strict=True)),
+                   options={"maxiter": max_iterations})
+    theta = from_x(np.clip(res.x, lo, hi))
+    return RemlFit(theta=theta, reml=model.restricted(theta), beta=model.gls(theta), evaluations=count,
+                   converged=bool(res.success), message=str(res.message))

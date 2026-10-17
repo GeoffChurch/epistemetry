@@ -1,0 +1,84 @@
+"""The Gaussian likelihood's variance Strategy (the latent-model spec, §3): known per observation, or a declared
+function of hyperparameters and per-observation covariates, its parameters fitted with the spreads (consumer's seed noise,
+floor^2 + peak^2 * bump(level), is one)."""
+from __future__ import annotations
+
+from collections.abc import Mapping
+
+import numpy as np
+import pytest
+
+from epistemetry.models.likelihoods import KnownVariance, VarianceFunction
+
+
+def test_a_known_variance_is_its_values_whatever_theta() -> None:
+    v = KnownVariance(values=np.array([0.1, 0.2, 0.3]))
+    assert v.hyperparameters == ()
+    assert v.size == 3
+    assert np.array_equal(v.variance({}), [0.1, 0.2, 0.3])
+
+
+@pytest.mark.parametrize("bad", [[0.1, 0.0], [0.1, -1.0], [0.1, np.nan], [0.1, np.inf]])
+def test_a_known_variance_must_be_positive_and_finite(bad: list[float]) -> None:
+    with pytest.raises(ValueError, match="positive and finite"):
+        KnownVariance(values=np.array(bad))
+
+
+def _bump(theta: Mapping[str, float], cov: Mapping[str, np.ndarray]) -> np.ndarray:
+    peak = np.where(np.isnan(cov["peak"]), theta["shared_peak"], cov["peak"])
+    return (theta["floor"] ** 2 + peak ** 2 * np.exp(-(cov["level"] - theta["at"]) ** 2 / (2 * theta["width"] ** 2))
+            + cov["extra"])
+
+
+def _function() -> VarianceFunction:
+    return VarianceFunction(hyperparameters=("at", "floor", "shared_peak", "width"),
+                            covariates={"level": np.array([0.1, 0.4, 0.9]), "peak": np.array([0.03, np.nan, 0.1]),
+                                        "extra": np.array([0.0, 0.0, 0.002])},
+                            function=_bump)
+
+
+def test_a_variance_function_reads_its_hyperparameters_and_covariates() -> None:
+    v = _function()
+    theta = {"at": 0.4, "floor": 0.008, "shared_peak": 0.107, "width": 0.124}
+    got = v.variance(theta)
+    level, peak = np.array([0.1, 0.4, 0.9]), np.array([0.03, 0.107, 0.1])
+    want = 0.008 ** 2 + peak ** 2 * np.exp(-(level - 0.4) ** 2 / (2 * 0.124 ** 2)) + np.array([0.0, 0.0, 0.002])
+    assert np.allclose(got, want, rtol=1e-15)
+    assert v.size == 3
+
+
+def test_a_variance_function_sees_only_its_own_hyperparameters() -> None:
+    seen: list[set[str]] = []
+
+    def record(theta: Mapping[str, float], cov: Mapping[str, np.ndarray]) -> np.ndarray:
+        seen.append(set(theta))
+        return np.full(2, theta["s"] ** 2)
+
+    v = VarianceFunction(hyperparameters=("s",), covariates={"x": np.zeros(2)}, function=record)
+    v.variance({"s": 0.5, "a_spread": 1.0})
+    assert seen == [{"s"}]
+
+
+def test_a_variance_function_refuses_a_variance_that_is_not_positive_and_finite() -> None:
+    v = VarianceFunction(hyperparameters=("s",), covariates={"x": np.zeros(2)},
+                         function=lambda theta, cov: np.array([theta["s"], -1.0]))
+    with pytest.raises(ValueError, match="positive and finite"):
+        v.variance({"s": 1.0})
+
+
+def test_a_variance_function_refuses_the_wrong_shape() -> None:
+    v = VarianceFunction(hyperparameters=("s",), covariates={"x": np.zeros(2)},
+                         function=lambda theta, cov: np.ones(3))
+    with pytest.raises(ValueError, match="one variance per observation"):
+        v.variance({"s": 1.0})
+
+
+def test_a_variance_function_needs_covariates_of_one_length() -> None:
+    with pytest.raises(ValueError, match="one length"):
+        VarianceFunction(hyperparameters=("s",), covariates={"a": np.zeros(2), "b": np.zeros(3)},
+                         function=lambda theta, cov: np.ones(2))
+    with pytest.raises(ValueError, match="at least one covariate"):
+        VarianceFunction(hyperparameters=("s",), covariates={}, function=lambda theta, cov: np.ones(2))
+    with pytest.raises(ValueError, match="twice"):
+        VarianceFunction(hyperparameters=("s", "s"), covariates={"a": np.zeros(2)},
+                         function=lambda theta, cov: np.ones(2))

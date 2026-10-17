@@ -22,6 +22,7 @@ SHAPE_CHECKED = (
     "epistemetry.models.declarations",
     "epistemetry.models.kernels",
     "epistemetry.models.lgm",
+    "epistemetry.models.likelihoods",
     "epistemetry.panel.redundancy",
     "epistemetry.ratings.pairwise",
     "epistemetry.ratings.selection",

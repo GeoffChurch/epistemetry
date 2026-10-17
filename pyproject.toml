@@ -77,6 +77,8 @@ files = [
     "tests/test_models_kernels.py",
     "tests/test_models_declarations.py",
     "tests/test_models_design.py",
+    "tests/test_models_exact.py",
+    "tests/test_models_likelihoods.py",
 ]
 
 [[tool.mypy.overrides]]

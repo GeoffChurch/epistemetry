@@ -73,21 +73,20 @@ items x instruments, so a store an order of magnitude larger will want the lever
 """
 from __future__ import annotations
 
-import functools
 import math
-from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
+from collections.abc import Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property
-from typing import Any, Generic, NamedTuple, ParamSpec, TypeVar
+from typing import Any, Generic, NamedTuple, TypeVar
 
 import numpy as np
 import scipy.sparse as sp
 from scipy.linalg import cho_factor, cho_solve
 from scipy.optimize import minimize
 from scipy.special import expit
-from threadpoolctl import threadpool_limits
 
 from epistemetry._shape import Float, Int
+from epistemetry.models._threads import one_blas_thread
 from epistemetry.stats import shares
 from epistemetry.stats.priors import PC_RATE
 
@@ -102,23 +101,6 @@ QUALITY_SPREAD_START = 1.0
 #: logit scale.
 QUALITY_SPREAD_MODE = 1.0
 Z95 = 1.959963984540054
-
-_P = ParamSpec("_P")
-_R = TypeVar("_R")
-
-
-def one_blas_thread(f: Callable[_P, _R]) -> Callable[_P, _R]:
-    """Run `f` with BLAS limited to one thread. The fit's matrices are hundreds of rows, so
-    more threads buy nothing on a quiet machine (78 s against 83 s on consumer's store of
-    2026-09-25) and cost 3x on a loaded one; and the thread count changed a result's last
-    digits (97 against 108 outer evaluations), which a consumer that addresses results by
-    their content cannot allow."""
-    @functools.wraps(f)
-    def on_one_thread(*args: _P.args, **kwargs: _P.kwargs) -> _R:
-        with threadpool_limits(limits=1):
-            return f(*args, **kwargs)
-    return on_one_thread
-
 
 #: An item's label and an instrument's: whatever hashable the caller chose, handed back as given.
 #: Old-style TypeVars, not PEP 695's `class C[T]`: under `from __future__ import annotations`,

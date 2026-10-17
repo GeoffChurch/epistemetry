@@ -1,0 +1,346 @@
+"""The exact Gaussian Strategy over a compiled design (the latent-model spec, §5, §10 step 2): REML with the flat-prior
+fixed effects restricted out, the block likelihood of shared draws, conditioning at target units, and the REML fit.
+
+Every number is checked against the dense formulas over the observations, computed here from the design's own
+covariance (`Design.covariance`), so the Woodbury algebra (latent cells, block-diagonal noise, the symmetric
+B = I + L^T A L) is tested against the plain one. Folding a shared draw into the noise must change nothing, at a
+non-zero draw spread (spec §5); at zero spread the likelihood is consumer's collapse of each cell's seeds to their
+precision-weighted mean, recomputed here from its formula (`scheduler/factors.py`, `_collapse` and `_reml`)."""
+from __future__ import annotations
+
+import itertools
+import math
+from collections.abc import Mapping, Sequence
+
+import numpy as np
+import pytest
+
+from epistemetry.models.declarations import (
+    AbsentLevel, Categorical, Covariate, Declarations, Factor, FixedEffect, Flat, Intercept, Normal, Observation,
+    Ordered, Part, Spread,
+)
+from epistemetry.models.kernels import Exponential, Identity, Log2, SquaredExponential
+from epistemetry.models.lgm import CarryAll, Design, ExactGaussian, FoldCheapest, fit_reml
+from epistemetry.models.likelihoods import KnownVariance, VarianceFunction
+
+
+def cat(name: str) -> Categorical:
+    return Categorical(name=name, absent=AbsentLevel())
+
+
+SIZE = Ordered(name="size", coordinate=Log2(), absent=AbsentLevel())
+
+
+def _declarations(*, draw: bool, normal: bool) -> Declarations:
+    size_se = Part(attribute="size", kernel=SquaredExponential(length="size_length"))
+    factors = [
+        Factor(name="arm", parts=(Part(attribute="arm", kernel=Identity()), size_se), spread=Spread(name="arm_sd")),
+        Factor(name="venue", parts=(Part(attribute="venue", kernel=Identity()),), spread=Spread(name="venue_sd")),
+        Factor(name="interaction", parts=(Part(attribute="arm", kernel=Identity()),
+                                          Part(attribute="venue", kernel=Identity()), size_se),
+               spread=Spread(name="interaction_sd")),
+    ]
+    if draw:
+        factors.append(Factor(name="draw", parts=(Part(attribute="venue", kernel=Identity()),
+                                                  Part(attribute="seed", kernel=Identity()),
+                                                  Part(attribute="size", kernel=Exponential(length="draw_length"))),
+                              spread=Spread(name="draw_sd")))
+    fixed = [FixedEffect(name="mean", columns=Intercept(), prior=Flat())]
+    if normal:
+        fixed.append(FixedEffect(name="slope", columns=Covariate(name="x"), prior=Normal(sd=0.5)))
+    return Declarations(attributes=(cat("arm"), cat("venue"), cat("seed"), SIZE), implications=(), nestings=(),
+                        factors=tuple(factors), fixed=tuple(fixed), covariates=("x",) if normal else ())
+
+
+def _units(rows: Sequence[Mapping[str, str]], *, normal: bool) -> list[Observation]:
+    rng = np.random.default_rng(7)
+    return [Observation(levels=dict(r), covariates={"x": float(rng.normal())} if normal else {}) for r in rows]
+
+
+OBSERVED_ROWS = [{"arm": a, "venue": v, "size": z, "seed": s}
+                 for a in ("a", "b", "c") for v in ("v1", "v2") for z in ("2", "8", "32") for s in ("1", "2")
+                 if not (a == "c" and v == "v2" and z == "32")]
+TARGET_ROWS = [{"arm": "a", "venue": "v1", "size": "16", "seed": "1"},
+               {"arm": "c", "venue": "v2", "size": "32", "seed": "3"},
+               {"arm": "d", "venue": "v1", "size": "8", "seed": "1"}]
+
+THETA = {"arm_sd": 0.3, "venue_sd": 0.2, "interaction_sd": 0.07, "size_length": 1.6}
+DRAW = {"draw_sd": 0.05, "draw_length": 2.0}
+
+
+def _model(*, draw: bool, normal: bool, folding: CarryAll | FoldCheapest,
+           noise: KnownVariance | VarianceFunction | None = None) -> tuple[ExactGaussian, np.ndarray]:
+    rows = OBSERVED_ROWS + TARGET_ROWS
+    design = Design.of(_declarations(draw=draw, normal=normal), _units(rows, normal=normal))
+    observed = np.arange(len(OBSERVED_ROWS))
+    y = np.random.default_rng(3).normal(0.4, 0.2, len(observed))
+    if noise is None:
+        noise = KnownVariance(values=np.random.default_rng(5).uniform(0.001, 0.004, len(observed)))
+    model = ExactGaussian.of(design=design, observed=observed, y=y, noise=noise, folding=folding)
+    return model, np.arange(len(OBSERVED_ROWS), len(rows))
+
+
+def _dense(model: ExactGaussian, theta: Mapping[str, float]) -> tuple[np.ndarray, np.ndarray, np.ndarray,
+                                                                     np.ndarray, np.ndarray]:
+    """The latent covariance over every unit (factors and normal-prior columns), the noise, the flat columns over the
+    observations, and the normal columns."""
+    design = model.design
+    dt = {h: theta[h] for h in design.hyperparameters}
+    latent = design.covariance(dt)
+    flat = [k for k, p in enumerate(design.fixed.priors) if isinstance(p, Flat)]
+    normal = [k for k, p in enumerate(design.fixed.priors) if isinstance(p, Normal)]
+    sd = np.array([p.sd for p in design.fixed.priors if isinstance(p, Normal)])
+    xn = design.fixed.x[:, normal]
+    latent = latent + xn @ np.diag(sd ** 2) @ xn.T
+    noise = model.noise.variance({h: theta[h] for h in model.noise.hyperparameters})
+    return latent, noise, design.fixed.x[:, flat], xn, sd
+
+
+def _dense_reml(model: ExactGaussian, theta: Mapping[str, float]) -> tuple[float, np.ndarray]:
+    latent, noise, xf, _, _ = _dense(model, theta)
+    o = model.observed
+    s = latent[np.ix_(o, o)] + np.diag(noise)
+    x = xf[o]
+    si = np.linalg.inv(s)
+    xsx = x.T @ si @ x
+    beta = np.linalg.solve(xsx, x.T @ si @ model.y)
+    r = model.y - x @ beta
+    m, p = len(o), x.shape[1]
+    reml = -0.5 * ((m - p) * math.log(2 * math.pi) + np.linalg.slogdet(s)[1] + np.linalg.slogdet(xsx)[1]
+                   + r @ si @ r)
+    return reml, beta
+
+
+THETAS = {False: THETA, True: {**THETA, **DRAW}}
+
+
+@pytest.mark.parametrize("folding", [CarryAll(), FoldCheapest()])
+@pytest.mark.parametrize("draw", [False, True])
+@pytest.mark.parametrize("normal", [False, True])
+def test_reml_and_gls_match_the_dense_formulas(folding: CarryAll | FoldCheapest, draw: bool, normal: bool) -> None:
+    model, _ = _model(draw=draw, normal=normal, folding=folding)
+    theta = THETAS[draw]
+    want, beta = _dense_reml(model, theta)
+    assert model.restricted(theta) == pytest.approx(want, rel=1e-12, abs=1e-9)
+    assert np.allclose(model.gls(theta), beta, rtol=1e-10, atol=1e-12)
+
+
+@pytest.mark.parametrize("folding", [CarryAll(), FoldCheapest()])
+def test_the_log_likelihood_matches_the_dense_normal(folding: CarryAll | FoldCheapest) -> None:
+    model, _ = _model(draw=True, normal=True, folding=folding)
+    theta = THETAS[True]
+    latent, noise, xf, _, _ = _dense(model, theta)
+    o = model.observed
+    s = latent[np.ix_(o, o)] + np.diag(noise)
+    beta = np.array([0.37])
+    r = model.y - xf[o] @ beta
+    want = -0.5 * (len(o) * math.log(2 * math.pi) + np.linalg.slogdet(s)[1] + r @ np.linalg.solve(s, r))
+    assert model.log_likelihood(theta, beta=beta) == pytest.approx(want, rel=1e-12)
+
+
+@pytest.mark.parametrize("folding", [CarryAll(), FoldCheapest()])
+@pytest.mark.parametrize("draw", [False, True])
+def test_the_posterior_at_targets_matches_dense_conditioning(folding: CarryAll | FoldCheapest, draw: bool) -> None:
+    model, targets = _model(draw=draw, normal=True, folding=folding)
+    theta = THETAS[draw]
+    beta = model.gls(theta)
+    latent, noise, xf, _, _ = _dense(model, theta)
+    o = model.observed
+    s = latent[np.ix_(o, o)] + np.diag(noise)
+    cty = latent[np.ix_(targets, o)]
+    want_mean = xf[targets] @ beta + cty @ np.linalg.solve(s, model.y - xf[o] @ beta)
+    want_cov = latent[np.ix_(targets, targets)] - cty @ np.linalg.solve(s, cty.T)
+    mean, cov = model.posterior(theta, beta=beta, targets=targets)
+    assert np.allclose(mean, want_mean, rtol=1e-10, atol=1e-12)
+    assert np.allclose(cov, want_cov, rtol=1e-9, atol=1e-12)
+    assert np.array_equal(cov, cov.T)
+
+
+def test_folding_changes_nothing_at_a_non_zero_draw_spread() -> None:
+    """Whatever the cheapest structure folds into block noise, carried as latent units instead every number is the
+    same (spec §5), the shared draw's spread non-zero."""
+    folded, targets = _model(draw=True, normal=True, folding=FoldCheapest())
+    carried, _ = _model(draw=True, normal=True, folding=CarryAll())
+    assert folded.folded and folded.blocks
+    assert carried.folded == frozenset()
+    theta = THETAS[True]
+    assert theta["draw_sd"] > 0
+    assert folded.restricted(theta) == pytest.approx(carried.restricted(theta), rel=1e-12)
+    beta = folded.gls(theta)
+    for a, b in zip(folded.posterior(theta, beta=beta, targets=targets),
+                    carried.posterior(theta, beta=beta, targets=targets), strict=True):
+        assert np.allclose(a, b, rtol=1e-10, atol=1e-13)
+
+
+#: A design shaped like consumer's: each arm run at many venues, so an arm's observations are many and folding a
+#: population factor would make large noise blocks, while the seed draw splits every cell by seed.
+WIDE_ROWS = [{"arm": a, "venue": v, "size": z, "seed": s}
+             for a in ("a", "b", "c") for v in ("v1", "v2", "v3", "v4", "v5", "v6") for z in ("2", "8", "32")
+             for s in ("1", "2", "3")]
+
+
+def _wide(*, draw: bool) -> ExactGaussian:
+    design = Design.of(_declarations(draw=draw, normal=False), _units(WIDE_ROWS, normal=False))
+    n = len(WIDE_ROWS)
+    return ExactGaussian.of(design=design, observed=np.arange(n), y=np.random.default_rng(17).normal(0.4, 0.2, n),
+                            noise=KnownVariance(values=np.full(n, 0.002)), folding=FoldCheapest())
+
+
+def test_the_cheapest_folding_folds_the_seed_draw() -> None:
+    """Carried, the seed draw splits every cell by seed (162 cells against 54), so the cheapest structure folds it."""
+    assert "draw" in _wide(draw=True).folded
+
+
+@pytest.mark.parametrize("draw", [False, True])
+def test_no_single_or_pair_of_further_folds_is_cheaper(draw: bool) -> None:
+    """The greedy search's guarantee: its choice costs no more than carrying everything, and folding any further
+    factor or pair of factors would not lower its cost."""
+    model = _wide(draw=draw)
+    rule = FoldCheapest()
+    factors, observed = model.design.factors, model.observed
+    chosen = rule.cost(factors, observed, model.folded)
+    assert chosen <= rule.cost(factors, observed, frozenset())
+    rest = [f.name for f in factors if f.name not in model.folded]
+    for more in [*({a} for a in rest), *(set(p) for p in itertools.combinations(rest, 2))]:
+        assert rule.cost(factors, observed, model.folded | frozenset(more)) >= chosen
+
+
+def test_a_carried_draw_at_zero_spread_is_a_singular_prior_and_still_exact() -> None:
+    carried, _ = _model(draw=True, normal=False, folding=CarryAll())
+    folded, _ = _model(draw=True, normal=False, folding=FoldCheapest())
+    theta = {**THETAS[True], "draw_sd": 0.0}
+    assert carried.restricted(theta) == pytest.approx(folded.restricted(theta), rel=1e-12)
+
+
+def _collapsed_reml(model: ExactGaussian, rows: Sequence[Mapping[str, str]], theta: Mapping[str, float]) -> float:
+    """consumer's `_reml` (scheduler/factors.py): each cell's seeds collapsed to their precision-weighted mean and a
+    within-cell term, Gaussian algebra over cells, the constant mean restricted out; it omits the (p/2) log 2 pi a
+    standard REML carries, so that is added back."""
+    latent, noise, _, _, _ = _dense(model, theta)
+    o = model.observed
+    keys = [tuple(sorted((k, v) for k, v in rows[u].items() if k != "seed")) for u in o]
+    cells = sorted(set(keys))
+    rep = [keys.index(c) for c in cells]
+    ybar, var, within = np.empty(len(cells)), np.empty(len(cells)), 0.0
+    for i, c in enumerate(cells):
+        idx = [j for j, k in enumerate(keys) if k == c]
+        y, w = model.y[idx], 1.0 / noise[idx]
+        big_w = w.sum()
+        ybar[i], var[i] = (w @ y) / big_w, 1.0 / big_w
+        within += (-0.5 * (len(y) - 1) * math.log(2 * math.pi) + 0.5 * np.log(w).sum() - 0.5 * math.log(big_w)
+                   - 0.5 * float(w @ (y - ybar[i]) ** 2))
+    s = latent[np.ix_(o[rep], o[rep])] + np.diag(var)
+    chol = np.linalg.cholesky(s)
+    one = np.linalg.solve(chol, np.ones(len(cells)))
+    yb = np.linalg.solve(chol, ybar)
+    info = float(one @ one)
+    mu = float(one @ yb) / info
+    r = yb - mu * one
+    ll = within - np.log(np.diag(chol)).sum() - 0.5 * float(r @ r) - 0.5 * len(r) * math.log(2 * math.pi)
+    return ll - 0.5 * math.log(info) + 0.5 * math.log(2 * math.pi)
+
+
+def test_with_the_draw_at_zero_spread_the_block_likelihood_is_the_collapsed_one() -> None:
+    model = _wide(draw=True)
+    assert "draw" in model.folded
+    theta = {**THETAS[True], "draw_sd": 0.0}
+    assert model.restricted(theta) == pytest.approx(_collapsed_reml(model, WIDE_ROWS, theta), rel=1e-12)
+
+
+def test_a_variance_function_is_fitted_with_the_spreads() -> None:
+    """The noise variance as a function of hyperparameters and covariates (consumer's seed noise): its hyperparameters
+    join the model's, and the likelihood reads them."""
+    level = np.random.default_rng(11).uniform(0.0, 0.8, len(OBSERVED_ROWS))
+    noise = VarianceFunction(hyperparameters=("floor", "peak"), covariates={"level": level},
+                             function=lambda t, c: t["floor"] ** 2 + t["peak"] ** 2 * np.exp(-(c["level"] - 0.4) ** 2
+                                                                                             / 0.02))
+    model, _ = _model(draw=False, normal=False, folding=FoldCheapest(), noise=noise)
+    assert model.hyperparameters == tuple(sorted([*THETA, "floor", "peak"]))
+    theta = {**THETA, "floor": 0.01, "peak": 0.06}
+    want, _ = _dense_reml(model, theta)
+    assert model.restricted(theta) == pytest.approx(want, rel=1e-12)
+    assert model.restricted(theta) != pytest.approx(model.restricted({**theta, "peak": 0.03}), rel=1e-6)
+
+
+def test_theta_must_name_exactly_the_hyperparameters() -> None:
+    model, _ = _model(draw=False, normal=False, folding=FoldCheapest())
+    with pytest.raises(ValueError, match="missing"):
+        model.restricted({k: v for k, v in THETA.items() if k != "venue_sd"})
+    with pytest.raises(ValueError, match="not declared"):
+        model.restricted({**THETA, "stray": 1.0})
+
+
+def test_the_noise_may_not_reuse_a_design_hyperparameter() -> None:
+    noise = VarianceFunction(hyperparameters=("venue_sd",), covariates={"z": np.zeros(len(OBSERVED_ROWS))},
+                             function=lambda t, c: np.full(len(c["z"]), t["venue_sd"] ** 2))
+    with pytest.raises(ValueError, match="names hyperparameters the design declares"):
+        _model(draw=False, normal=False, folding=FoldCheapest(), noise=noise)
+
+
+def test_observations_are_validated() -> None:
+    design = Design.of(_declarations(draw=False, normal=False), _units(OBSERVED_ROWS, normal=False))
+    n = len(OBSERVED_ROWS)
+    noise = KnownVariance(values=np.full(n, 0.01))
+    with pytest.raises(ValueError, match="distinct units"):
+        ExactGaussian.of(design=design, observed=np.zeros(n, dtype=np.int64), y=np.zeros(n), noise=noise,
+                         folding=FoldCheapest())
+    with pytest.raises(ValueError, match="units of the design"):
+        ExactGaussian.of(design=design, observed=np.arange(1, n + 1), y=np.zeros(n), noise=noise,
+                         folding=FoldCheapest())
+    with pytest.raises(ValueError, match="one response per observed unit"):
+        ExactGaussian.of(design=design, observed=np.arange(n), y=np.zeros(n - 1), noise=noise,
+                         folding=FoldCheapest())
+    with pytest.raises(ValueError, match="one noise variance per observed unit"):
+        ExactGaussian.of(design=design, observed=np.arange(n), y=np.zeros(n),
+                         noise=KnownVariance(values=np.full(n - 1, 0.01)), folding=FoldCheapest())
+    with pytest.raises(ValueError, match="finite"):
+        ExactGaussian.of(design=design, observed=np.arange(n), y=np.full(n, np.nan), noise=noise,
+                         folding=FoldCheapest())
+
+
+def test_the_posterior_refuses_a_beta_of_the_wrong_length() -> None:
+    model, targets = _model(draw=False, normal=False, folding=FoldCheapest())
+    with pytest.raises(ValueError, match="one value per flat-prior column"):
+        model.posterior(THETA, beta=np.zeros(2), targets=targets)
+
+
+def _simulated() -> tuple[ExactGaussian, dict[str, float]]:
+    """A larger design drawn from the model at known hyperparameters, for the fit."""
+    rows = [{"arm": a, "venue": v, "size": z, "seed": s}
+            for a in "abcdefgh" for v in ("v1", "v2", "v3", "v4") for z in ("2", "4", "8", "16", "32") for s in "12"]
+    design = Design.of(_declarations(draw=False, normal=False), _units(rows, normal=False))
+    truth = {"arm_sd": 0.25, "venue_sd": 0.15, "interaction_sd": 0.05, "size_length": 1.5}
+    rng = np.random.default_rng(13)
+    latent = design.covariance(truth)
+    noise = np.full(len(rows), 0.02 ** 2)
+    y = 0.4 + rng.multivariate_normal(np.zeros(len(rows)), latent + np.diag(noise))
+    model = ExactGaussian.of(design=design, observed=np.arange(len(rows)), y=y, noise=KnownVariance(values=noise),
+                             folding=FoldCheapest())
+    return model, truth
+
+
+def test_the_reml_fit_climbs_past_the_truth_and_stays_in_bounds() -> None:
+    model, truth = _simulated()
+    start = {"arm_sd": 0.1, "venue_sd": 0.1, "interaction_sd": 0.1, "size_length": 1.0}
+    lower = {"arm_sd": 1e-3, "venue_sd": 1e-3, "interaction_sd": 1e-4, "size_length": 0.3}
+    upper = {"arm_sd": 2.0, "venue_sd": 2.0, "interaction_sd": 2.0, "size_length": 10.0}
+    fit = fit_reml(model, start=start, lower=lower, upper=upper, log_scale=frozenset(start), max_iterations=200)
+    assert fit.reml >= model.restricted(truth) - 1e-6
+    assert fit.reml >= model.restricted(start)
+    assert fit.reml == pytest.approx(model.restricted(fit.theta), rel=1e-14)
+    assert all(lower[k] <= fit.theta[k] <= upper[k] for k in start)
+    assert np.allclose(fit.beta, model.gls(fit.theta))
+
+
+def test_the_reml_fit_needs_every_bound_and_positive_log_scale_bounds() -> None:
+    model, truth = _simulated()
+    lower = {k: 1e-3 for k in truth}
+    upper = {k: 10.0 for k in truth}
+    with pytest.raises(ValueError, match="start, lower and upper must each name"):
+        fit_reml(model, start=truth, lower={k: v for k, v in lower.items() if k != "arm_sd"}, upper=upper,
+                 log_scale=frozenset(), max_iterations=5)
+    with pytest.raises(ValueError, match="log scale"):
+        fit_reml(model, start=truth, lower={**lower, "arm_sd": 0.0}, upper=upper, log_scale=frozenset({"arm_sd"}),
+                 max_iterations=5)
+    with pytest.raises(ValueError, match="log scale names"):
+        fit_reml(model, start=truth, lower=lower, upper=upper, log_scale=frozenset({"nope"}), max_iterations=5)

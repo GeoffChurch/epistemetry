@@ -193,7 +193,8 @@ v  = Consensus().present(op)                  # identical to consensus_anomaly a
 
 `models` is the layer `docs/superpowers/specs/2026-10-15-latent-gaussian-model-design.md` designs: one latent
 Gaussian model over declared factors, of which consumer's ratings and consumer's run beliefs are instances. Built so
-far (the spec's step 1): what a model is declared from, and the design it compiles to.
+far (the spec's steps 1 and 2): what a model is declared from, the design it compiles to, and its exact Gaussian
+inference.
 
 - `declarations`: attributes, categorical or ordered (`Log2`, a `Table` of coordinates), each with its rule for an
   observation that lacks it (`AbsentLevel`, `NotApplicable`); implications (`Implied`, from one or more sources,
@@ -207,6 +208,13 @@ far (the spec's step 1): what a model is declared from, and the design it compil
   gives the latent covariance for a `theta` naming every declared hyperparameter (`covariance`), the fixed columns,
   and the aliasing readout (`aliasing(threshold=...)`): which levels no number of observations can separate, read
   before any are spent.
+- `likelihoods`: the Gaussian sampling distribution's variance, a Strategy: `KnownVariance` per observation, or a
+  `VarianceFunction` of hyperparameters and per-observation covariates fitted with the spreads (consumer's seed noise).
+- `lgm.ExactGaussian.of(design=, observed=, y=, noise=, folding=)`: the exact Gaussian Strategy. Its restricted
+  log-likelihood (`restricted`, the flat-prior columns restricted out), `gls`, `log_likelihood` and the posterior at
+  any units (`posterior`) are computed through Woodbury over latent cells, with the factors a `Folding` Strategy picks
+  folded into block-diagonal noise (`FoldCheapest`: the cheapest structure, the seed draws in practice; `CarryAll`);
+  the numbers are the same either way. `fit_reml` maximises the restricted log-likelihood within bounds.
 
 ```python
 from epistemetry.models.declarations import (Categorical, Declarations, Factor, NotApplicable, Observation, Part,
@@ -428,7 +436,7 @@ Corpus loaders, embedders, translators and run machinery live in the consumers; 
 aggregator serve MT quality control and LLM-judge pooling without modification.
 
 **Dependencies are numpy, scipy and threadpoolctl.** `ratings` needs scipy (sparse Cholesky, L-BFGS-B) and
-threadpoolctl (one BLAS thread around the pairwise fit), and `models` will for its inference Strategies; importing
+threadpoolctl (one BLAS thread around a fit), and `models` does for its inference Strategies; importing
 `stats`, `panel` or `design` loads numpy alone, which `tests/test_layout.py` checks. CI installs the package with only its declared dependencies, so a module importing
 anything undeclared fails there. That is a fact about today, not a design commitment: a torch backend for the
 panel's batched reductions is a live option.
