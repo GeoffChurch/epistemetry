@@ -360,7 +360,8 @@ functionals of the units (`docs/superpowers/specs/2026-10-11-decision-layer-desi
   compared order by order. A design, an order, a truth, a run and a replay compare by value (arrays element by
   element, an order's stream by its state), so "every policy was scored against one truth" is `==`, and every rule
   records itself as data that `stats.records.revive` rebuilds. Calls are scored by a `Scoring`: `Exact`, or `AsksApart`, which counts a call that asks
-  the owner as a question rather than an error. `ValueOfMoreUnits` is this layer's own policy: after a floor of
+  the owner as a question rather than an error. `ValueOfMoreUnits` is this layer's own policy, recordable (its
+  functionals a small recorded matrix, its cost model configuration), so its record is a run's identity: after a floor of
   units, KG* for each live arm over horizons of the next h units, on a belief of that arm's own prefix (a Strategy;
   `Bootstrap`: the finite-population Bayesian bootstrap), at a `CostModel`'s predicted marginal cost (`MeanSoFar`, or
   `ProportionalTo(covariate)`, which scales by a per-unit size the `Design` states for every unit in `covariates`, so

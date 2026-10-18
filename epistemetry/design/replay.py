@@ -582,8 +582,8 @@ class _Take:
     reading: Recorded
 
 
-@dataclass(frozen=True, eq=False, kw_only=True)
-class ValueOfMoreUnits:
+@dataclass(frozen=True, kw_only=True)
+class ValueOfMoreUnits(Recordable, namespace="epistemetry"):
     """Observe `floor` units on every arm, then, for each live arm, while `stop` is not met: value observing it on the
     next h units for every horizon h (`kg_star` over `horizons`, each capped at the units left) on `belief` of its
     own prefix, at its marginal cost (`CostModel`), and go on with the arms whose rule is not met, each for at most
@@ -601,10 +601,15 @@ class ValueOfMoreUnits:
     `step` is how far the policy commits before deciding again. Value of information is not concave in the units, so
     the best horizon is often a long one, the rest of the design included; run whole, it commits to all of it on one
     valuation. `step = 1` is KG*'s standard policy (value by horizons, measure one unit), and a step at least the
-    longest horizon runs each chosen horizon whole. Not comparable with `==`: it holds an array."""
+    longest horizon runs each chosen horizon whole.
+
+    `functionals` is a small matrix, p rows over the c outcome columns, usually the identity: it maps an arm's columns
+    to what its target reads, so it is the problem's layout, not the target's (the same target reads differently laid
+    out designs through different functionals). It is a tuple of rows so the policy holds no data: with every Strategy
+    recordable, the policy records and revives as itself, compares by value, and its record is a run's identity."""
 
     belief: BeliefOf
-    functionals: Float[np.ndarray, "p c"]
+    functionals: tuple[tuple[float, ...], ...]
     target: TargetOf
     horizons: tuple[int, ...]
     step: int
@@ -617,6 +622,11 @@ class ValueOfMoreUnits:
     draws: int
 
     def __post_init__(self) -> None:
+        widths = {len(row) for row in self.functionals}
+        if (not self.functionals or widths == {0} or len(widths) != 1
+                or not all(math.isfinite(x) for row in self.functionals for x in row)):
+            raise ValueError(f"functionals must be a non-empty rectangular matrix of finite numbers (rows over the "
+                             f"outcome columns), got {self.functionals}")
         if self.floor < 1:
             raise ValueError(f"floor must be at least 1 (a belief needs a unit seen), got {self.floor}")
         if not self.horizons or min(self.horizons) < 1:
@@ -627,6 +637,10 @@ class ValueOfMoreUnits:
     @property
     def covariates(self) -> frozenset[str]:
         return self.cost.covariates
+
+    @property
+    def _matrix(self) -> Float[np.ndarray, "p c"]:
+        return np.asarray(self.functionals, dtype=float)
 
     def next(self, seen: Seen, *, rng: np.random.Generator) -> Judgement:
         live, left, n = sorted(seen.live), len(seen.upcoming), len(seen.base)
@@ -658,10 +672,10 @@ class ValueOfMoreUnits:
         b = self.belief.of(mine.outcomes, population=seen.population)
         acts = [Action(label=f"+{h}", take=h, cost=self.cost.predict(seen, arm=arm, upcoming=seen.upcoming[:h]))
                 for h in horizons]
-        _, vals = kg_star(b, self.functionals, target, acts, rng=rng, outer=self.outer, inner=self.inner,
+        _, vals = kg_star(b, self._matrix, target, acts, rng=rng, outer=self.outer, inner=self.inner,
                           blocks=self.blocks)
         return _Valued(horizons=horizons, valuations=tuple(vals),
-                       draws=b.draw(self.functionals, rng, draws=self.draws), price=target.price)
+                       draws=b.draw(self._matrix, rng, draws=self.draws), price=target.price)
 
     def _base(self, seen: Seen, valued: _Valued) -> np.ndarray:
         """The base's predicted cost over each of `valued`'s horizons."""
@@ -682,5 +696,5 @@ class ValueOfMoreUnits:
     def calls(self, seen: Seen, *, rng: np.random.Generator) -> np.ndarray:
         return np.stack([np.asarray(self.target.of(seen, arm=j).decide(
                              self.belief.of(a.outcomes, population=seen.population)
-                             .draw(self.functionals, rng, draws=self.draws)))
+                             .draw(self._matrix, rng, draws=self.draws)))
                          for j, a in enumerate(seen.arms)])

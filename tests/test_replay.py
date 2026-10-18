@@ -3,6 +3,9 @@ known, so a policy can be run over many orders of the units and charged what it 
 prefix of the order, its calls compared with the ones it makes on the whole design."""
 from __future__ import annotations
 
+import dataclasses
+import json
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import NamedTuple
@@ -10,13 +13,19 @@ from typing import NamedTuple
 import numpy as np
 import pytest
 
-from epistemetry.design.decide import (ASK, KEEP, AdoptKeepAsk, Evidence, Observed, Priced, Recorded, StandardErrors,
-                                       StopRule, ThreeWay, Valuation, ValueOfInformation, recorded)
+from epistemetry.design.decide import (ASK, KEEP, AdoptKeepAsk, AdoptKeepAskByStake, Evidence, Observed, Priced,
+                                       Recorded, StandardErrors, StopRule, ThreeWay, Valuation, ValueOfInformation,
+                                       recorded)
 from epistemetry.design.replay import (STOP, AsksApart, Bootstrap, Decision, Design, DropRule, Exact, Judgement,
                                        MeanSoFar, NoVeto, Order, Policy, Prefix, ProportionalTo, Replay, SameTarget,
                                        Scoring, Seen, Step, Truth, ValueOfMoreUnits, VetoBelow, random_orders, replay)
 from epistemetry.stats.records import revive
 from epistemetry.stats.urn import FinitePopulation
+
+
+def _identity(c: int) -> tuple[tuple[float, ...], ...]:
+    """The functionals that read each of c outcome columns as it is."""
+    return tuple(tuple(float(x) for x in row) for row in np.eye(c))
 
 
 def _one_arm(outcomes: np.ndarray, costs: np.ndarray) -> Design:
@@ -243,7 +252,7 @@ def _clear_design(n: int, effect: float) -> Design:
 
 
 def _policy(stop: StopRule, *, price: float, floor: int, step: int) -> ValueOfMoreUnits:
-    return ValueOfMoreUnits(belief=Bootstrap(), functionals=np.eye(1),
+    return ValueOfMoreUnits(belief=Bootstrap(), functionals=_identity(1),
                             target=SameTarget(target=Priced(target=ThreeWay(margin=0.1), price=price)),
                             horizons=(1, 4, 16), step=step, cost=MeanSoFar(), stop=stop, floor=floor,
                             outer=200,
@@ -335,7 +344,7 @@ def _golden_case(name: str, *, step: int) -> tuple[Design, ValueOfMoreUnits, Sco
     outcomes, costs = {"one": (one, c1), "pair": (np.column_stack([gain, extra]), c2), "two": (two, c3)}[name]
     price = {"one": 3e-3, "pair": 3e-4, "two": 2e-2}[name]
     target = Priced(target=AdoptKeepAsk(low=0.01, high=0.1) if name == "pair" else ThreeWay(margin=0.1), price=price)
-    policy = ValueOfMoreUnits(belief=Bootstrap(), functionals=np.eye(outcomes.shape[1]),
+    policy = ValueOfMoreUnits(belief=Bootstrap(), functionals=_identity(outcomes.shape[1]),
                               target=SameTarget(target=target), horizons=(1, 4, 16), step=step, cost=MeanSoFar(),
                               stop=VALUE_STOP, floor=5,
                               outer=200, inner=50, blocks=10, draws=1000)
@@ -450,7 +459,7 @@ def _arms(effects: list[float], noise: list[float], *, u: int, seed: int) -> np.
 
 
 def _per_arm(stop: StopRule, *, price: float, step: int, cost: MeanSoFar | _Recording) -> ValueOfMoreUnits:
-    return ValueOfMoreUnits(belief=Bootstrap(), functionals=np.eye(1),
+    return ValueOfMoreUnits(belief=Bootstrap(), functionals=_identity(1),
                             target=SameTarget(target=Priced(target=ThreeWay(margin=0.1), price=price)),
                             horizons=(1, 4, 16), step=step, cost=cost, stop=stop, floor=5, outer=200, inner=50,
                             blocks=10, draws=1000)
@@ -547,7 +556,7 @@ def test_the_base_is_charged_to_the_last_live_arm_alone() -> None:
     met, or the veto on the order's ninth unit) both screens decide alike, and then with the base dear the other arm
     stops at once, where with it free it goes on."""
     u, at = 40, 8
-    policy = ValueOfMoreUnits(belief=Bootstrap(), functionals=np.array([[1.0, 0.0]]),
+    policy = ValueOfMoreUnits(belief=Bootstrap(), functionals=((1.0, 0.0),),
                               target=SameTarget(target=Priced(target=ThreeWay(margin=0.1), price=1e-4)),
                               horizons=(1, 4, 16), step=1, cost=MeanSoFar(), stop=VALUE_STOP, floor=5, outer=200,
                               inner=50, blocks=10, draws=1000)
@@ -615,7 +624,7 @@ def _own_stake_design(u: int) -> Design:
 
 
 def _own_stake_policy(targets: _OwnStake, *, step: int) -> ValueOfMoreUnits:
-    return ValueOfMoreUnits(belief=Bootstrap(), functionals=np.eye(2), target=targets, horizons=(1, 4, 16), step=step,
+    return ValueOfMoreUnits(belief=Bootstrap(), functionals=_identity(2), target=targets, horizons=(1, 4, 16), step=step,
                             cost=MeanSoFar(), stop=VALUE_STOP, floor=5, outer=200, inner=50, blocks=10, draws=1000)
 
 
@@ -694,7 +703,7 @@ def test_the_value_policy_s_fields_are_keyword_only() -> None:
     """Twelve required fields, several of one type (outer, inner; step, floor): positionally they could be swapped
     silently."""
     with pytest.raises(TypeError):
-        ValueOfMoreUnits(Bootstrap(), np.eye(1),  # type: ignore[call-arg]
+        ValueOfMoreUnits(Bootstrap(), _identity(1),  # type: ignore[call-arg]
                          SameTarget(target=Priced(target=ThreeWay(margin=0.1), price=1e-3)), (1, 4), 1,
                          MeanSoFar(), VALUE_STOP, 5, 200, 50, 10, 1000)
 
@@ -920,7 +929,7 @@ def test_a_replay_whose_policy_reads_a_covariate_the_design_lacks_is_refused_bef
     u = 12
     design = Design(outcomes=_arms([0.1], [0.4], u=u, seed=80), costs=np.ones((u, 1)), base_costs=np.zeros(u),
                     covariates={"other": np.ones(u)})
-    policy = ValueOfMoreUnits(belief=_NeverValued(), functionals=np.eye(1),
+    policy = ValueOfMoreUnits(belief=_NeverValued(), functionals=_identity(1),
                               target=SameTarget(target=Priced(target=ThreeWay(margin=0.1), price=1e-3)),
                               horizons=(1, 4), step=1, cost=ProportionalTo(covariate="base_seconds"), stop=VALUE_STOP,
                               floor=2, outer=50, inner=20, blocks=5, draws=100)
@@ -928,3 +937,35 @@ def test_a_replay_whose_policy_reads_a_covariate_the_design_lacks_is_refused_bef
     with pytest.raises(ValueError, match="base_seconds"):
         replay(design, policy, orders=[Order(units=np.arange(u), rng=np.random.default_rng(81))], truth=truth,
                scoring=Exact())
+
+
+# ---- the policy is its configuration (GeoffChurch/epistemetry#2) -----------------------------------------------------
+# With the cost model's data on the design and the functionals a recorded matrix, the policy holds no data: it is
+# recordable, compared by value, and its record is a run's identity.
+
+def _reblock_preset() -> ValueOfMoreUnits:
+    """Built as reblock's realized-loss preset builds its policy."""
+    return ValueOfMoreUnits(belief=Bootstrap(), functionals=_identity(2),
+                            target=SameTarget(target=AdoptKeepAskByStake(rates=(2e-6, 6e-6, 1.9e-5),
+                                                                         weights=(0.25, 0.5, 0.25), uses=820.0)),
+                            horizons=(1, 4, 16), step=1, cost=ProportionalTo(covariate="base_seconds"),
+                            stop=ValueOfInformation(margin=StandardErrors(k=1.0)), floor=5, outer=200, inner=50,
+                            blocks=10, draws=1000)
+
+
+def test_the_value_policy_records_and_revives_as_itself_through_strict_json() -> None:
+    policy = _reblock_preset()
+    assert revive(json.loads(json.dumps(policy.record(), allow_nan=False))) == policy
+    assert policy == _reblock_preset() and policy != dataclasses.replace(policy, floor=6)
+
+
+def test_a_policy_holding_a_strategy_that_cannot_record_refuses_to_record_naming_the_field() -> None:
+    policy = dataclasses.replace(_reblock_preset(), cost=_Recording())
+    with pytest.raises(TypeError, match=r"ValueOfMoreUnits\.cost"):
+        policy.record()
+
+
+def test_functionals_are_a_rectangular_finite_matrix() -> None:
+    for bad in ((), ((1.0, 0.0), (1.0,)), ((math.nan,),), ((),)):
+        with pytest.raises(ValueError, match="functionals"):
+            dataclasses.replace(_reblock_preset(), functionals=bad)

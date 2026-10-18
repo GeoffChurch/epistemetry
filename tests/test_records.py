@@ -20,7 +20,7 @@ from epistemetry.design.decide import (AdoptKeepAsk, AdoptKeepAskByStake, AtLeve
                                        ValueOfInformation)
 from epistemetry.design.escalate import (AnyOf, CalibrationDrift, DecisionChange, LevelShift, SettledFlip, Surprise)
 from epistemetry.design.replay import (STOP, AsksApart, Bootstrap, Decision, Exact, Judgement, MeanSoFar, NoVeto,
-                                       ProportionalTo, SameTarget, Step, VetoBelow)
+                                       ProportionalTo, SameTarget, Step, ValueOfMoreUnits, VetoBelow)
 from epistemetry.ratings import spread_priors
 from epistemetry.ratings.spread_priors import PenalizedComplexity, Pooled
 from epistemetry.stats.records import Recordable, revive
@@ -49,6 +49,9 @@ EXAMPLES: tuple[Recordable, ...] = (
     PenalizedComplexity(rate=2.0), Pooled(mean=math.log(0.25), mean_sd=1.5, scale=1.0),
     Step(units=4, arms=frozenset({0, 1})), STOP, JUDGED, Judgement.unjudged(STOP),
     Decision(at=5, arm_units=(5, 5), live=frozenset({0, 1}), judgement=JUDGED),
+    ValueOfMoreUnits(belief=Bootstrap(), functionals=((1.0, 0.0), (0.0, 1.0)), target=SameTarget(target=STAKE),
+                     horizons=(1, 4, 16), step=1, cost=ProportionalTo(covariate="base_seconds"), stop=VALUE_STOP,
+                     floor=5, outer=200, inner=50, blocks=10, draws=1000),
 )
 
 
@@ -165,12 +168,12 @@ def test_every_recordable_class_the_package_defines_is_in_its_namespace() -> Non
     assert {x.record()["type"] for x in EXAMPLES} == {f"epistemetry.{c.__name__}" for c in recordable}
 
 
-#: The dataclasses of these modules that are data rather than configuration: results, records of what was seen, and
-#: a policy holding its functionals' array. Every other dataclass there is recordable: configuration, or a ledger's
-#: entry (a step, a judgement, a decision).
+#: The dataclasses of these modules that are data rather than configuration: results, and records of what was seen.
+#: Every other dataclass there is recordable: configuration (a policy included), or a ledger's entry (a step, a
+#: judgement, a decision).
 DATA = {decide.Value, decide.Action, decide.Valuation, decide.Pick, decide.Evidence, escalate.Outcome,
         replay.Design, replay.Order, replay.Prefix, replay.Seen, replay.Run, replay.Replay, replay.Truth,
-        replay._Valued, replay._Take, replay.ValueOfMoreUnits}
+        replay._Valued, replay._Take}
 
 
 def _dataclasses(module: ModuleType) -> set[type]:
