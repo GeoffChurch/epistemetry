@@ -344,7 +344,7 @@ functionals of the units (`docs/superpowers/specs/2026-10-11-decision-layer-desi
 - **`replay`.** The adoption test for a policy. A finished `Design` is a screen of arms against a shared base: every
   unit's outcome under every arm (already over the base: `GeoffChurch/reblock`'s gain and extra cost, in columns),
   what observing each arm on each unit cost, and what the base cost there. `replay` runs a `Policy` over many orders
-  of the units (`Order`s, each carrying the random stream its run draws from; `random_orders` spawns them), each arm
+  of the units (`Order`s, each carrying a seed; `random_orders` makes them), each arm
   on its own prefix of the order: each `Step` names the live arms that
   observe the next units, and an arm left out is dropped for good, never shown or charged again, so an arm whose call
   is settled stops costing while the others go on. It is charged what it observed (the base once a unit, while any
@@ -353,12 +353,13 @@ functionals of the units (`docs/superpowers/specs/2026-10-11-decision-layer-desi
   every replay compared on it, so every policy is judged against the same calls. Each `Run` carries its `Order` and
   records its decisions (`Decision`, recordable, so a run's ledger round-trips through JSON: the units seen, each arm's prefix then, the live arms, the step taken, and for
   each arm a rule judged, the rule and the reading that decided it, from the policy's `Judgement`, so a verdict is
-  re-derived from the record alone). A run draws from a copy of its order's stream, which the harness never advances,
-  so policies replayed on the same orders see the same random numbers. A `DropRule` drops an arm at once on a unit,
+  re-derived from the record alone). Every draw is keyed by the order's seed and the draw's place (`stream`: decision
+  k's, the calls'), so policies replayed on the same orders see the same random numbers, and a screen resumed in
+  another process draws what it would have. A `DropRule` drops an arm at once on a unit,
   for every policy and the truth alike, and travels with the truth (`Truth.drop`): `VetoBelow` (seqscreen's collapse
   veto, the arm called `KEEP`) or `NoVeto`. Two policies replayed on the same orders are
   compared order by order. A design, an order, a truth, a run and a replay compare by value (arrays element by
-  element, an order's stream by its state), so "every policy was scored against one truth" is `==`, and every rule
+  element, an order by its units and seed), so "every policy was scored against one truth" is `==`, and every rule
   records itself as data that `stats.records.revive` rebuilds. Calls are scored by a `Scoring`: `Exact`, or `AsksApart`, which counts a call that asks
   the owner as a question rather than an error. `ValueOfMoreUnits` is this layer's own policy, recordable (its
   functionals a small recorded matrix, its cost model configuration), so its record is a run's identity: after a floor of

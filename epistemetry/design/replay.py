@@ -7,11 +7,12 @@ in that order and says which arms observe how many more, until it stops; it is c
 and its calls are scored against the TRUTH, the calls made on the whole design (`Truth.of`, computed once and passed to
 every replay compared on it, so two policies are judged against the same calls by construction), by a `Scoring`:
 `Exact`, or `AsksApart` for a target that can ask the owner, such as `epistemetry.design.decide.AdoptKeepAsk`, whose
-asks are questions rather than errors. Each `Order` carries the random stream its run starts from, so a caller that
-needs a particular generator per order (one that reproduces an earlier harness's runs) supplies it; the run draws from
-a copy, and the harness draws nothing from it, so an order's stream is never advanced. Two policies replayed on the
-same orders therefore see the same random numbers and are compared order by order, which is what an adoption test
-reads ("does the new policy beat the one in use, at what cost"). A run carries its order and records each of its
+asks are questions rather than errors. Each `Order` carries a seed, and every draw a run makes is keyed by that seed
+and the draw's place (`stream`: decision k's from `NEXT, k`, the final calls' from `CALLS`; the truth's from its own
+seed and `TRUTH`), so no generator is carried from one draw to the next: decision k draws the same numbers whatever
+earlier decisions drew, and a live screen resumed in another process draws what it would have drawn in one. Two
+policies replayed on the same orders therefore see the same random numbers and are compared order by order, which is
+what an adoption test reads ("does the new policy beat the one in use, at what cost"). A run carries its order and records each of its
 decisions (`Decision`: each arm's prefix then, the step, and for each arm a rule judged, the rule and the reading that
 decided it, from the policy's `Judgement`), so a verdict is re-derived from the record alone; its calls are one row
 per arm whatever the policy.
@@ -60,7 +61,6 @@ which arms: a policy that chose units by anything correlated with their outcomes
 """
 from __future__ import annotations
 
-import copy
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -116,20 +116,38 @@ class Design(ByValue):
                 raise ValueError(f"covariate {name!r} must be finite")
 
 
-@dataclass(frozen=True, eq=False, kw_only=True)
-class Order(ByValue):
-    """One order of a design's units, and the random stream the policy's run over it starts from: the run draws from a
-    copy (`replay`), so the stream here is never advanced and every policy replayed on this order sees the same
-    numbers. Compared by value: its units element by element, its stream by its state (`ByValue`)."""
-
-    units: Int[np.ndarray, "u"]
-    rng: np.random.Generator
+#: The places a screen draws from under one seed, kept apart (`stream`): each decision's (with its index), the final
+#: calls', the truth's, and a random order's permutation (with its index).
+NEXT, CALLS, TRUTH, PERMUTE = 0, 1, 2, 3
 
 
-def random_orders(units: int, *, count: int, rng: np.random.Generator) -> list[Order]:
-    """`count` uniformly random orders of `units` units, each with its own stream spawned from `rng`."""
-    perms = [rng.permutation(units) for _ in range(count)]
-    return [Order(units=p, rng=s) for p, s in zip(perms, rng.spawn(count), strict=True)]
+def stream(seed: tuple[int, ...], *place: int) -> np.random.Generator:
+    """The random stream at `place` under `seed`, a pure function of both. The seed is written with its length,
+    because `numpy.random.SeedSequence` reads [1] and [1, 0] as one entropy, and the place is its spawn key; the bit
+    generator is named (PCG64) rather than taken from `default_rng`, whose choice NumPy may change (NEP 19)."""
+    if not seed or any(w < 0 for w in seed):
+        raise ValueError(f"a seed is one or more non-negative integers, got {seed}")
+    return np.random.Generator(np.random.PCG64(np.random.SeedSequence([len(seed), *seed], spawn_key=place)))
+
+
+@dataclass(frozen=True, kw_only=True)
+class Order(Recordable, namespace="epistemetry"):
+    """One order of a design's units, and the seed every draw of a run over it is keyed by (`stream`), so every policy
+    replayed on this order sees the same numbers. Recordable: a run's order is part of its record."""
+
+    units: tuple[int, ...]
+    seed: tuple[int, ...]
+
+    def __post_init__(self) -> None:
+        if not self.seed or any(w < 0 for w in self.seed):
+            raise ValueError(f"a seed is one or more non-negative integers, got {self.seed}")
+
+
+def random_orders(units: int, *, count: int, seed: tuple[int, ...]) -> list[Order]:
+    """`count` uniformly random orders of `units` units: order o's permutation from `stream(seed, PERMUTE, o)`, and its
+    seed `(*seed, o)`."""
+    return [Order(units=tuple(int(x) for x in stream(seed, PERMUTE, o).permutation(units)), seed=(*seed, o))
+            for o in range(count)]
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -391,20 +409,19 @@ class Truth(ByValue):
     drop: DropRule
 
     @classmethod
-    def of(cls, design: Design, policy: Policy, *, rng: np.random.Generator, drop: DropRule) -> Truth:
-        """`policy`'s calls on the whole of `design`, drawn from `rng`, under the drop rule `drop`."""
+    def of(cls, design: Design, policy: Policy, *, seed: tuple[int, ...], drop: DropRule) -> Truth:
+        """`policy`'s calls on the whole of `design`, drawn from `stream(seed, TRUTH)`, under the drop rule `drop`."""
         u, k = design.costs.shape
         every = np.arange(u)
         vetoed = {j: c for j in range(k) if (c := _vetoed(design, every, j, drop)) is not None}
-        calls = policy.calls(_seen(design, every, [u] * k, u, frozenset(range(k))), rng=rng)
+        calls = policy.calls(_seen(design, every, [u] * k, u, frozenset(range(k))), rng=stream(seed, TRUTH))
         return cls(calls=_overruled(_rows(calls, k, of="the truth's calls"), vetoed), drop=drop)
 
 
 def replay(design: Design, policy: Policy, *, orders: Sequence[Order], truth: Truth, scoring: Scoring) -> Replay:
     """`policy` over each order of `design`'s units, the truth's drop rule dropping an arm at once on a unit whatever
-    the step, its calls scored against `truth` (`Truth.of`) by `scoring`. Each run draws from a copy of its order's
-    stream, and the harness itself draws nothing from it, so an order's stream is never advanced and every policy
-    replayed on the same orders sees the same random numbers."""
+    the step, its calls scored against `truth` (`Truth.of`) by `scoring`. Each run's draws are keyed by its order's
+    seed and their place (`stream`), so every policy replayed on the same orders sees the same random numbers."""
     u, k = design.costs.shape
     if not orders:
         raise ValueError("replay needs at least one order")
@@ -417,14 +434,14 @@ def replay(design: Design, policy: Policy, *, orders: Sequence[Order], truth: Tr
     drop = truth.drop
     runs = []
     for o in orders:
-        order, r = o.units, copy.deepcopy(o.rng)
-        if sorted(order.tolist()) != list(range(u)):
+        order = np.asarray(o.units, dtype=int)
+        if sorted(o.units) != list(range(u)):
             raise ValueError(f"an order must be a permutation of the {u} units")
         n, reach, live = 0, [0] * k, frozenset(range(k))
         vetoed: dict[int, int] = {}
         decisions: list[Decision] = []
         while live and n < u:
-            judged = policy.next(_seen(design, order, reach, n, live), rng=r)
+            judged = policy.next(_seen(design, order, reach, n, live), rng=stream(o.seed, NEXT, len(decisions)))
             if not set(judged.rules) <= live:
                 raise ValueError(f"a judgement names live arms only; {sorted(set(judged.rules) - live)} are not live")
             step = judged.step
@@ -446,8 +463,8 @@ def replay(design: Design, policy: Policy, *, orders: Sequence[Order], truth: Tr
                 n += 1
                 if not live:
                     break
-        calls = _overruled(_rows(policy.calls(_seen(design, order, reach, n, live), rng=r), k, of="a run's calls"),
-                           vetoed)
+        calls = _overruled(_rows(policy.calls(_seen(design, order, reach, n, live), rng=stream(o.seed, CALLS)), k,
+                                 of="a run's calls"), vetoed)
         if calls.shape != truth.calls.shape:
             raise ValueError(f"a run's calls {calls.shape} and the truth {truth.calls.shape} must have one shape")
         wrong, asks = scoring.score(calls, truth.calls)
