@@ -2,20 +2,32 @@
 as data, and the object rebuilt from that data.
 
 A record is the object's dataclass fields by name, with `type` naming its class:
-`{"type": "ValueOfInformation", "price": 3e-05, "margin": {"type": "StandardErrors", "k": 1.0}}`. A field holding a
-recordable object is that object's record, a tuple or a frozenset is a list, and a number, a string, a bool or None
-is itself (a numpy scalar its Python number); anything else (an array, a generator) is data rather than
-configuration and raises, naming the field. So a record is complete by construction: a field added to a class is in
-its record, with no second list of fields to keep in step. The hand-written records this replaced each named their
-fields again, under keys of their own, and `ProbabilisticRegret` recorded its target as a repr nothing could read
-back. A record is JSON as it stands.
+`{"type": "ValueOfInformation", "price": 3e-05, "margin": {"type": "StandardErrors", "k": 1.0}}`. What a field
+becomes is read off its ANNOTATION, by one function that `record` and `revive` both go through, so the two cannot
+disagree about a field: a field annotated with a recordable class, or with a protocol a recordable class implements
+(a `StopRule`, a `DrawTarget`), is that object's record; `tuple[X, ...]` and `frozenset[X]` are lists of what X
+becomes (a frozenset's sorted); a number, a string, a bool or None, or a union of them, is itself (a numpy scalar its
+Python number). Any other annotation is refused, naming the class, the field and the annotation: an array or a
+generator is data rather than configuration; a NamedTuple would record as a bare list and lose its field names, so
+configuration that is a NamedTuple is made a recordable dataclass; and a bare `tuple`, or a `tuple[X, Y]` whose
+positions mean something, says nothing a list can be rebuilt as. A value its annotation does not describe is refused
+too. So a record that saves is one that revives: GeoffChurch/reblock's replay harness held its Monte Carlo sizes in
+a NamedTuple, which recorded as a list and failed only when the record was read back. A record is complete by
+construction: a field added to a class is in its record, with no second list of fields to keep in step. The
+hand-written records this replaced each named their fields again, under keys of their own, and `ProbabilisticRegret`
+recorded its target as a repr nothing could read back. A record is JSON as it stands.
+
+The annotations are read at a class's first record or revive, and kept, rather than when the class is defined:
+`Recordable.__init_subclass__` runs before `@dataclass` has made the fields, and under `from __future__ import
+annotations` an annotation is a string that may name a class its module defines later. A class whose annotations
+cannot hold a record is still refused before anything is stored.
 
 `revive` is the inverse, `revive(x.record()) == x`, so a verdict stored with its rule's record is re-derived from the
 record alone (GeoffChurch/reblock's fourth replay, its note 5). It rebuilds over every `Recordable` class: each
 registers its name when its class is defined, and a second class of the same name raises there, so a name always
-means one class. A list comes back as the tuple or frozenset its field is annotated as. A record naming no
-registered class (its module not imported), or with a field its class lacks or without one its class requires,
-raises. The name is the class's own: renaming a class changes its records, which are then migrated, never read under
+means one class. A record naming no registered class (its module not imported), or with a field its class lacks or
+without one its class requires, raises, as does a nested record of a class other than the one its field is annotated
+with. The name is the class's own: renaming a class changes its records, which are then migrated, never read under
 the old name.
 """
 from __future__ import annotations
@@ -23,7 +35,9 @@ from __future__ import annotations
 import dataclasses
 import typing
 from collections.abc import Mapping
-from typing import Any, ClassVar
+from dataclasses import dataclass
+from types import UnionType
+from typing import Any, ClassVar, Protocol, Union
 
 import numpy as np
 
@@ -32,6 +46,10 @@ import numpy as np
 _KINDS: dict[str, type[Recordable]] = {}
 
 _SCALARS = (bool, int, float, str, type(None))
+
+#: Each recordable class's fields and what each holds in a record (`_shapes`), filled at the class's first record or
+#: revive.
+_SHAPES: dict[type, dict[str, _Shape]] = {}
 
 
 class Recordable:
@@ -51,27 +69,141 @@ class Recordable:
         _KINDS[name] = cls
 
     def record(self) -> dict[str, object]:
-        """This object as data: its class's name under `type`, and every field."""
-        if not dataclasses.is_dataclass(self):
-            raise TypeError(f"{type(self).__name__} is recordable only as a dataclass: its fields are its record")
-        name = type(self).__name__
-        return {"type": name, **{f.name: _recorded(getattr(self, f.name), where=f"{name}.{f.name}")
-                                 for f in dataclasses.fields(self)}}
+        """This object as data: its class's name under `type`, and every field as its annotation says."""
+        cls = type(self)
+        return {"type": cls.__name__, **{n: shape.recorded(getattr(self, n)) for n, shape in _shapes(cls).items()}}
 
 
-def _recorded(v: object, *, where: str) -> object:
-    if isinstance(v, Recordable):
-        return v.record()
-    if isinstance(v, np.generic) and v.ndim == 0:
-        v = v.item()
-    if isinstance(v, _SCALARS):
+class _Shape(Protocol):
+    """What one field's value becomes in a record, and what a record's value becomes again: read off the field's
+    annotation (`_shape`)."""
+
+    def recorded(self, v: object) -> object: ...
+
+    def revived(self, v: object) -> object: ...
+
+
+@dataclass(frozen=True, kw_only=True)
+class _Plain:
+    """A number, a string, a bool or None: itself, a numpy scalar its Python number."""
+
+    where: str
+
+    def recorded(self, v: object) -> object:
+        if isinstance(v, np.generic) and v.ndim == 0:
+            v = v.item()
+        if not isinstance(v, _SCALARS):
+            raise TypeError(f"{self.where} holds a {type(v).__name__}, where its annotation declares a number, a "
+                            f"string, a bool or None")
         return v
-    if isinstance(v, tuple):
-        return [_recorded(x, where=where) for x in v]
-    if isinstance(v, frozenset):
-        return sorted(_recorded(x, where=where) for x in v)                          # type: ignore[type-var]
-    raise TypeError(f"{where} holds a {type(v).__name__}, which a record cannot hold: a record holds recordable "
-                    f"objects, tuples, frozensets, numbers, strings, bools and None")
+
+    def revived(self, v: object) -> object:
+        if not isinstance(v, _SCALARS):
+            raise TypeError(f"{self.where} is a {type(v).__name__} in the record, where its annotation declares a "
+                            f"number, a string, a bool or None")
+        return v
+
+
+@dataclass(frozen=True, kw_only=True)
+class _Nested:
+    """A recordable object: its record. `annotation` is a recordable class, which the revived object must be an
+    instance of, or a protocol, which a recordable object implements and nothing here can check at run time."""
+
+    where: str
+    annotation: type
+
+    def recorded(self, v: object) -> object:
+        if not isinstance(v, Recordable):
+            raise TypeError(f"{self.where} holds a {type(v).__name__}, which is not recordable, where its "
+                            f"annotation declares {self.annotation.__name__}")
+        return v.record()
+
+    def revived(self, v: object) -> object:
+        if not isinstance(v, Mapping):
+            raise TypeError(f"{self.where} is a {type(v).__name__} in the record, where its annotation declares "
+                            f"{self.annotation.__name__}, whose record is a mapping")
+        obj = revive(v)
+        if issubclass(self.annotation, Recordable) and not isinstance(obj, self.annotation):
+            raise TypeError(f"{self.where} is a record of {type(obj).__name__}, where its annotation declares "
+                            f"{self.annotation.__name__}")
+        return obj
+
+
+@dataclass(frozen=True, kw_only=True)
+class _Collection:
+    """A tuple or a frozenset (`kind`) of one shape of item: a list, a frozenset's sorted."""
+
+    where: str
+    kind: type[tuple[object, ...]] | type[frozenset[object]]
+    item: _Shape
+
+    def recorded(self, v: object) -> object:
+        if not isinstance(v, self.kind):
+            raise TypeError(f"{self.where} holds a {type(v).__name__}, where its annotation declares a "
+                            f"{self.kind.__name__}")
+        items = [self.item.recorded(x) for x in v]
+        return sorted(items) if self.kind is frozenset else items                  # type: ignore[type-var]
+
+    def revived(self, v: object) -> object:
+        if not isinstance(v, list):
+            raise TypeError(f"{self.where} is a {type(v).__name__} in the record, where its annotation declares a "
+                            f"{self.kind.__name__}, whose record is a list")
+        return self.kind(self.item.revived(x) for x in v)
+
+
+def _shape(hint: Any, *, where: str) -> _Shape:
+    """What a field annotated `hint` holds in a record (the module's doc), or a TypeError naming the field."""
+    refused = f"{where} is annotated {_spelled(hint)}, which a record cannot hold"
+    origin, args = typing.get_origin(hint), typing.get_args(hint)
+    if hint in _SCALARS or ((origin is Union or origin is UnionType) and all(a in _SCALARS for a in args)):
+        return _Plain(where=where)
+    if origin is tuple:
+        if len(args) != 2 or args[1] is not Ellipsis:
+            raise TypeError(f"{refused}: its positions mean something, so it is a recordable dataclass, or it is "
+                            f"tuple[X, ...]")
+        return _Collection(where=where, kind=tuple, item=_shape(args[0], where=where))
+    if origin is frozenset:
+        return _Collection(where=where, kind=frozenset, item=_shape(args[0], where=where))
+    if isinstance(hint, type):
+        if issubclass(hint, tuple) and hint is not tuple:
+            raise TypeError(f"{refused}: a NamedTuple records as a bare list and loses its field names; make it a "
+                            f"Recordable dataclass")
+        if hint in (tuple, frozenset):
+            raise TypeError(f"{refused}: annotate tuple[X, ...] or frozenset[X], saying what it holds")
+        if issubclass(hint, Recordable) or _is_protocol(hint):
+            return _Nested(where=where, annotation=hint)
+    raise TypeError(f"{refused}: a record holds recordable objects, tuple[X, ...], frozenset[X], numbers, strings, "
+                    f"bools and None")
+
+
+def _is_protocol(c: type) -> bool:
+    """`c` is a protocol class: one listing `Protocol` among its bases, as PEP 544 requires of every protocol
+    (Python 3.13's `typing.is_protocol`)."""
+    bases: tuple[object, ...] = c.__bases__
+    return Protocol in bases
+
+
+def _spelled(hint: Any) -> str:
+    """An annotation as its source spells it: a class by its name, anything else by its repr."""
+    return hint.__qualname__ if isinstance(hint, type) else repr(hint)
+
+
+def _shapes(cls: type) -> dict[str, _Shape]:
+    """Each of `cls`'s fields by name, and what it holds in a record, read off its annotation once per class."""
+    if cls not in _SHAPES:
+        _SHAPES[cls] = _derived(cls)
+    return _SHAPES[cls]
+
+
+def _derived(cls: type) -> dict[str, _Shape]:
+    if not dataclasses.is_dataclass(cls):
+        raise TypeError(f"{cls.__name__} is recordable only as a dataclass: its fields are its record")
+    try:
+        hints = typing.get_type_hints(cls)
+    except NameError as e:
+        raise TypeError(f"{cls.__name__}'s annotations do not resolve in its module ({e}): a record is read back "
+                        f"through them") from e
+    return {f.name: _shape(hints[f.name], where=f"{cls.__name__}.{f.name}") for f in dataclasses.fields(cls)}
 
 
 def revive(record: Mapping[str, object]) -> Recordable:
@@ -83,6 +215,7 @@ def revive(record: Mapping[str, object]) -> Recordable:
     if not isinstance(name, str) or name not in _KINDS:
         raise ValueError(f"no recordable class is named {name!r} (is the module defining it imported?)")
     cls = _KINDS[name]
+    shapes = _shapes(cls)
     declared = {f.name: f for f in dataclasses.fields(cls)}
     extra = sorted(set(fields) - set(declared))
     if extra:
@@ -91,19 +224,4 @@ def revive(record: Mapping[str, object]) -> Recordable:
                      and f.default_factory is dataclasses.MISSING)
     if missing:
         raise ValueError(f"a record of {name} is missing {missing}")
-    hints = typing.get_type_hints(cls)
-    return cls(**{n: _revived(v, hints[n], where=f"{name}.{n}") for n, v in fields.items()})
-
-
-def _revived(v: object, hint: Any, *, where: str) -> object:
-    if isinstance(v, Mapping):
-        return revive(v)
-    if isinstance(v, list):
-        origin, args = typing.get_origin(hint), typing.get_args(hint)
-        items = [_revived(x, args[0] if args else Any, where=where) for x in v]
-        if origin is tuple:
-            return tuple(items)
-        if origin is frozenset:
-            return frozenset(items)
-        raise TypeError(f"{where} is annotated {hint}, which a list cannot become")
-    return v
+    return cls(**{n: shapes[n].revived(v) for n, v in fields.items()})

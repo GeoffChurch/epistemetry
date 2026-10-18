@@ -4,14 +4,19 @@ name, and `revive` rebuilds the object from it, so a stored verdict is re-derive
 from __future__ import annotations
 
 import dataclasses
+import importlib
 import inspect
 import json
 import math
+import pkgutil
+import sys
 from types import ModuleType
+from typing import NamedTuple
 
 import numpy as np
 import pytest
 
+import epistemetry
 from epistemetry.design import decide, escalate, replay
 from epistemetry.design.decide import (AdoptKeepAsk, AdoptKeepAskByStake, AtLevel, BestArm, GittinsIndex, LevelSet,
                                        Observed, ProbabilisticRegret, StandardErrors, ThreeWay, ValueOfInformation)
@@ -123,3 +128,83 @@ def test_every_configuration_class_is_recordable_with_an_example(module: ModuleT
     assert not any(issubclass(c, Recordable) for c in _dataclasses(module) & DATA)
     assert config <= {type(x) for x in EXAMPLES}
     assert not any("record" in vars(c) for c in config), "a record is the fields: no class writes its own"
+
+
+# ---- a record that saves must revive (GeoffChurch/epistemetry#5) ---------------------------------------------------
+# Record and revive derive a field's shape from its annotation, through one function, so they cannot disagree: an
+# annotation a record cannot be revived as is refused at the class's first record, before anything is stored.
+
+class MC(NamedTuple):
+    """reblock's Monte Carlo sizes, as its replay harness first held them."""
+
+    outer: int
+    inner: int
+    blocks: int
+    draws: int
+
+
+@dataclasses.dataclass(frozen=True)
+class HoldsANamedTuple(Recordable):
+    mc: MC
+
+
+@dataclasses.dataclass(frozen=True)
+class HoldsABareTuple(Recordable):
+    sizes: tuple                                                       # type: ignore[type-arg]
+
+
+@dataclasses.dataclass(frozen=True)
+class HoldsAFixedTuple(Recordable):
+    bracket: tuple[float, float]
+
+
+@dataclasses.dataclass(frozen=True)
+class HoldsAMargin(Recordable):
+    margin: StandardErrors
+
+
+def test_a_named_tuple_field_is_refused_before_anything_is_stored() -> None:
+    """reblock's case: `MC` recorded as a bare list, and revive could not rebuild it. A NamedTuple of configuration is
+    a Recordable dataclass, and the refusal says so, naming the class, the field and the annotation."""
+    with pytest.raises(TypeError, match=r"HoldsANamedTuple\.mc is annotated .*MC.*NamedTuple.*Recordable dataclass"):
+        HoldsANamedTuple(mc=MC(outer=200, inner=50, blocks=10, draws=1000)).record()
+
+
+def test_a_record_of_a_class_with_an_unrevivable_annotation_is_refused_by_revive_too() -> None:
+    """The same derivation refuses on the way back, for a record written by hand."""
+    with pytest.raises(TypeError, match=r"HoldsANamedTuple\.mc is annotated"):
+        revive({"type": "HoldsANamedTuple", "mc": [200, 50, 10, 1000]})
+
+
+def test_a_bare_or_fixed_length_tuple_annotation_is_refused() -> None:
+    """A bare `tuple` says nothing a list can become, and a tuple whose positions mean something is a NamedTuple's
+    case: `tuple[X, ...]` and `frozenset[X]` are the collections a record holds."""
+    with pytest.raises(TypeError, match=r"HoldsABareTuple\.sizes is annotated .*tuple\[X, \.\.\.\]"):
+        HoldsABareTuple(sizes=(1, 2)).record()
+    with pytest.raises(TypeError, match=r"HoldsAFixedTuple\.bracket is annotated tuple\[float, float\]"):
+        HoldsAFixedTuple(bracket=(0.01, 0.1)).record()
+
+
+def test_a_value_its_annotation_does_not_describe_is_refused() -> None:
+    """The shape is the annotation's: a number where a recordable object is declared is refused at record, and a
+    record of another class where one class is declared is refused at revive."""
+    with pytest.raises(TypeError, match=r"HoldsAMargin\.margin"):
+        HoldsAMargin(margin=1.0).record()                                  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match=r"HoldsAMargin\.margin"):
+        revive({"type": "HoldsAMargin", "margin": {"type": "Surprise", "bound": 3.0}})
+
+
+def _package_classes() -> set[type]:
+    """Every class the package defines, every module imported."""
+    for m in pkgutil.walk_packages(epistemetry.__path__, "epistemetry."):
+        importlib.import_module(m.name)
+    return {c for name, module in sys.modules.items() if name == "epistemetry" or name.startswith("epistemetry.")
+            for _, c in inspect.getmembers(module, inspect.isclass) if c.__module__ == name}
+
+
+def test_every_recordable_class_the_package_defines_has_an_example_that_round_trips() -> None:
+    """With an example above, each is checked by `test_a_record_revives_as_its_object`; a new class without one
+    fails here."""
+    recordable = {c for c in _package_classes() if issubclass(c, Recordable) and c is not Recordable}
+    assert recordable
+    assert recordable <= {type(x) for x in EXAMPLES}
