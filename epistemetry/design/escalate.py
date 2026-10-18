@@ -68,7 +68,7 @@ class EscalateRule(Protocol):
 
 
 @dataclass(frozen=True, kw_only=True)
-class Surprise(Recordable):
+class Surprise(Recordable, namespace="epistemetry"):
     """Met when some new measurement lies more than `bound` predictive standard deviations from what the belief
     expected."""
 
@@ -86,7 +86,7 @@ class Surprise(Recordable):
 
 
 @dataclass(frozen=True, kw_only=True)
-class DecisionChange(Recordable):
+class DecisionChange(Recordable, namespace="epistemetry"):
     """Met when any call the target makes differs after the result."""
 
     def reading(self, o: Outcome) -> dict[str, float]:
@@ -101,7 +101,7 @@ class DecisionChange(Recordable):
 
 
 @dataclass(frozen=True, kw_only=True)
-class SettledFlip(Recordable):
+class SettledFlip(Recordable, namespace="epistemetry"):
     """Met when a call whose decision had at least `confidence` of the draws behind it before the result changed with
     it: a finding, where `DecisionChange` also counts the open calls a wide belief keeps reshuffling."""
 
@@ -121,7 +121,7 @@ class SettledFlip(Recordable):
 
 
 @dataclass(frozen=True, kw_only=True)
-class LevelShift(Recordable):
+class LevelShift(Recordable, namespace="epistemetry"):
     """Met when one result moved the target's level by more than `fraction` of the level before it."""
 
     fraction: float
@@ -140,7 +140,7 @@ class LevelShift(Recordable):
 
 
 @dataclass(frozen=True, kw_only=True)
-class CalibrationDrift(Recordable):
+class CalibrationDrift(Recordable, namespace="epistemetry"):
     """Met when the root mean square of the last `window` standardized errors lies more than `too_sure` above 1 (a
     calibrated belief's: the belief is too sure, and calls settle early) or more than `too_unsure` below it (too unsure:
     runs spent where they teach little). The sides are separate because they cost differently: a campaign that keeps
@@ -170,7 +170,7 @@ class CalibrationDrift(Recordable):
 
 
 @dataclass(frozen=True, kw_only=True)
-class AnyOf(Recordable):
+class AnyOf(Recordable, namespace="epistemetry"):
     """Records every rule's reading; met when any rule is."""
 
     rules: tuple[EscalateRule, ...]

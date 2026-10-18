@@ -54,15 +54,15 @@ def test_a_record_is_json_as_it_stands(x: Recordable) -> None:
 
 
 @pytest.mark.parametrize("x", EXAMPLES, ids=lambda x: type(x).__name__)
-def test_a_record_is_the_class_name_and_every_field(x: Recordable) -> None:
+def test_a_record_is_the_qualified_class_name_and_every_field(x: Recordable) -> None:
     rec = x.record()
-    assert rec["type"] == type(x).__name__
+    assert rec["type"] == f"epistemetry.{type(x).__name__}"
     assert set(rec) == {"type"} | {f.name for f in dataclasses.fields(x)}
 
 
 def test_nested_objects_are_records_and_tuples_come_back_as_tuples() -> None:
     rec = ProbabilisticRegret(target=STAKE, epsilon=0.01, delta=0.05, margin=StandardErrors(k=2.0)).record()
-    assert rec["target"] == {"type": "AdoptKeepAskByStake", "rates": [2e-6, 6e-6, 1.9e-5],
+    assert rec["target"] == {"type": "epistemetry.AdoptKeepAskByStake", "rates": [2e-6, 6e-6, 1.9e-5],
                              "weights": [0.25, 0.5, 0.25], "uses": 820.0}
     back = revive(json.loads(json.dumps(rec)))
     assert isinstance(back, ProbabilisticRegret) and isinstance(back.target, AdoptKeepAskByStake)
@@ -79,29 +79,80 @@ def test_numpy_scalars_record_as_numbers() -> None:
 
 def test_a_record_naming_no_class_or_the_wrong_fields_raises() -> None:
     with pytest.raises(ValueError, match="no recordable class"):
-        revive({"type": "NoSuchRule", "price": 1.0})
+        revive({"type": "epistemetry.NoSuchRule", "price": 1.0})
     with pytest.raises(ValueError, match="type"):
         revive({"price": 1.0})
     with pytest.raises(ValueError, match="not a field"):
-        revive({"type": "Surprise", "bound": 3.0, "margin_k": 1.0})
+        revive({"type": "epistemetry.Surprise", "bound": 3.0, "margin_k": 1.0})
     with pytest.raises(ValueError, match="missing"):
-        revive({"type": "Surprise"})
+        revive({"type": "epistemetry.Surprise"})
 
 
 def test_a_field_a_record_cannot_hold_raises_naming_it() -> None:
     @dataclasses.dataclass(frozen=True)
-    class HoldsAnArray(Recordable):
+    class HoldsAnArray(Recordable, namespace="tests"):
         values: np.ndarray
 
     with pytest.raises(TypeError, match=r"HoldsAnArray\.values"):
         HoldsAnArray(values=np.zeros(3)).record()
 
 
-def test_two_recordable_classes_cannot_share_a_name() -> None:
-    with pytest.raises(TypeError, match="Surprise"):
+def test_two_recordable_classes_cannot_share_a_name_in_one_namespace() -> None:
+    with pytest.raises(TypeError, match="epistemetry.Surprise"):
         @dataclasses.dataclass(frozen=True)
-        class Surprise(Recordable):        # noqa: F811 -- the collision is the point
+        class Surprise(Recordable, namespace="epistemetry"):        # noqa: F811 -- the collision is the point
             bound: float
+
+
+# ---- namespaced record types (GeoffChurch/epistemetry#8) ------------------------------------------------------------
+# A record's type is "<namespace>.<ClassName>", each consumer declaring its own namespace, so a class a later
+# epistemetry adds, or another consumer imported in the same process, cannot collide with a consumer's.
+
+def test_two_consumers_classes_of_one_name_coexist_and_each_revives_as_itself() -> None:
+    @dataclasses.dataclass(frozen=True, kw_only=True)
+    class MonteCarlo(Recordable, namespace="reblock"):
+        draws: int
+
+    reblock_s = MonteCarlo
+
+    @dataclasses.dataclass(frozen=True, kw_only=True)
+    class MonteCarlo(Recordable, namespace="consumer"):                       # type: ignore[no-redef]
+        draws: int
+
+    @dataclasses.dataclass(frozen=True, kw_only=True)
+    class Surprise(Recordable, namespace="reblock"):                         # epistemetry has a Surprise too
+        bound: float
+
+    for x in (reblock_s(draws=10), MonteCarlo(draws=10), Surprise(bound=3.0),
+              escalate.Surprise(bound=3.0)):
+        assert type(revive(json.loads(json.dumps(x.record())))) is type(x)
+    assert reblock_s(draws=10).record()["type"] == "reblock.MonteCarlo"
+    assert MonteCarlo(draws=10).record()["type"] == "consumer.MonteCarlo"
+
+
+def test_a_recordable_class_without_a_namespace_is_refused_where_it_is_defined() -> None:
+    with pytest.raises(TypeError, match="namespace"):
+        class Unplaced(Recordable):                                            # type: ignore[call-arg]
+            pass
+
+
+def test_a_namespace_is_dotted_names() -> None:
+    for bad in ("", "re block", "reblock.", ".reblock"):
+        with pytest.raises(ValueError, match="namespace"):
+            class Misplaced(Recordable, namespace=bad):
+                pass
+
+
+def test_a_record_naming_an_unregistered_or_unqualified_type_raises() -> None:
+    with pytest.raises(ValueError, match="no recordable class"):
+        revive({"type": "reblock.NoSuchRule"})
+    with pytest.raises(ValueError, match="<namespace>.<ClassName>"):
+        revive({"type": "Surprise", "bound": 3.0})
+
+
+def test_every_recordable_class_the_package_defines_is_in_its_namespace() -> None:
+    recordable = {c for c in package_classes() if issubclass(c, Recordable) and c is not Recordable}
+    assert {x.record()["type"] for x in EXAMPLES} == {f"epistemetry.{c.__name__}" for c in recordable}
 
 
 #: The dataclasses of these modules that are data rather than configuration: results, records of what was seen, and
@@ -142,22 +193,22 @@ class MC(NamedTuple):
 
 
 @dataclasses.dataclass(frozen=True)
-class HoldsANamedTuple(Recordable):
+class HoldsANamedTuple(Recordable, namespace="tests"):
     mc: MC
 
 
 @dataclasses.dataclass(frozen=True)
-class HoldsABareTuple(Recordable):
+class HoldsABareTuple(Recordable, namespace="tests"):
     sizes: tuple                                                       # type: ignore[type-arg]
 
 
 @dataclasses.dataclass(frozen=True)
-class HoldsAFixedTuple(Recordable):
+class HoldsAFixedTuple(Recordable, namespace="tests"):
     bracket: tuple[float, float]
 
 
 @dataclasses.dataclass(frozen=True)
-class HoldsAMargin(Recordable):
+class HoldsAMargin(Recordable, namespace="tests"):
     margin: StandardErrors
 
 
@@ -171,7 +222,7 @@ def test_a_named_tuple_field_is_refused_before_anything_is_stored() -> None:
 def test_a_record_of_a_class_with_an_unrevivable_annotation_is_refused_by_revive_too() -> None:
     """The same derivation refuses on the way back, for a record written by hand."""
     with pytest.raises(TypeError, match=r"HoldsANamedTuple\.mc is annotated"):
-        revive({"type": "HoldsANamedTuple", "mc": [200, 50, 10, 1000]})
+        revive({"type": "tests.HoldsANamedTuple", "mc": [200, 50, 10, 1000]})
 
 
 def test_a_bare_or_fixed_length_tuple_annotation_is_refused() -> None:
@@ -189,7 +240,7 @@ def test_a_value_its_annotation_does_not_describe_is_refused() -> None:
     with pytest.raises(TypeError, match=r"HoldsAMargin\.margin"):
         HoldsAMargin(margin=1.0).record()                                  # type: ignore[arg-type]
     with pytest.raises(TypeError, match=r"HoldsAMargin\.margin"):
-        revive({"type": "HoldsAMargin", "margin": {"type": "Surprise", "bound": 3.0}})
+        revive({"type": "tests.HoldsAMargin", "margin": {"type": "epistemetry.Surprise", "bound": 3.0}})
 
 
 def test_every_recordable_class_the_package_defines_has_an_example_that_round_trips() -> None:

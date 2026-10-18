@@ -410,7 +410,7 @@ through `value` and every target).
 | `diagnostics` | did the chains mix? rank-normalized split R-hat, bulk and tail ESS, and a gate | `r_hat`, `effective_sample_size`, `diagnose`, `Gate` |
 | `belief` | the protocol every belief the decision layer reads meets, and its Gaussian core | `Belief`, `Revision`, `LinearGaussian`, `GaussianRevision` |
 | `urn` | a finite population's arm means under the Bayesian bootstrap: no parametric form, exact once every unit is seen | `FinitePopulation`, `UrnRevision` |
-| `records` | a configuration object (a target, a stopping or escalation rule, a drop rule, a spread prior) as data: its fields and its class's name, rebuilt by `revive` | `Recordable`, `revive` |
+| `records` | a configuration object (a target, a stopping or escalation rule, a drop rule, a spread prior) as data: its fields, each as its annotation says, and its type, `<namespace>.<ClassName>` (each class declares its namespace: `class Rule(Recordable, namespace="reblock")`), rebuilt by `revive` | `Recordable`, `revive` |
 
 `checks` is shared by every consumer: consumer runs `calibration` on its audit picks, a consumer on held-out claims, and
 consumer's scheduler checks its forecasts with `pit` over `held_out_folds`, which never split a group's units (their

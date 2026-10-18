@@ -208,7 +208,7 @@ class DropRule(Protocol):
 
 
 @dataclass(frozen=True, kw_only=True)
-class NoVeto(Recordable):
+class NoVeto(Recordable, namespace="epistemetry"):
     """No unit drops an arm; only the policy does."""
 
     def verdict(self, outcome: Float[np.ndarray, "c"]) -> int | None:
@@ -216,7 +216,7 @@ class NoVeto(Recordable):
 
 
 @dataclass(frozen=True, kw_only=True)
-class VetoBelow(Recordable):
+class VetoBelow(Recordable, namespace="epistemetry"):
     """seqscreen's collapse veto: an arm whose outcome's `column` on a unit falls below `threshold` is dropped at once
     and called `call` (GeoffChurch/reblock's: a gain over the base below -0.1 keeps the base, `KEEP`)."""
 
@@ -241,7 +241,7 @@ class Scoring(Protocol):
 
 
 @dataclass(frozen=True, kw_only=True)
-class Exact(Recordable):
+class Exact(Recordable, namespace="epistemetry"):
     """Every call that differs from the whole design's is wrong; nothing is an ask."""
 
     def score(self, calls: np.ndarray, full: np.ndarray) -> tuple[int, int]:
@@ -249,7 +249,7 @@ class Exact(Recordable):
 
 
 @dataclass(frozen=True, kw_only=True)
-class AsksApart(Recordable):
+class AsksApart(Recordable, namespace="epistemetry"):
     """A call of `ask` (`epistemetry.design.decide.ASK`, say) is a question for the owner, counted apart and never
     wrong; a definite call is wrong when it differs from the whole design's, including where the whole design asks
     (it answered a question that turns on what only the owner knows)."""
@@ -444,7 +444,7 @@ class BeliefOf(Protocol):
 
 
 @dataclass(frozen=True, kw_only=True)
-class Bootstrap(Recordable):
+class Bootstrap(Recordable, namespace="epistemetry"):
     """The finite-population Bayesian bootstrap (`epistemetry.stats.urn.FinitePopulation`)."""
 
     def of(self, seen: Float[np.ndarray, "n c"], *, population: int) -> FinitePopulation:
@@ -466,7 +466,7 @@ class CostModel(Protocol):
 
 
 @dataclass(frozen=True, kw_only=True)
-class MeanSoFar(Recordable):
+class MeanSoFar(Recordable, namespace="epistemetry"):
     """Each upcoming unit costs the mean of the units seen, for each arm and for the base."""
 
     def predict(self, arm: int, seen: Int[np.ndarray, "n"], seen_costs: Float[np.ndarray, "n"],
@@ -492,7 +492,7 @@ class StopOf(Protocol):
 
 
 @dataclass(frozen=True, kw_only=True)
-class EveryArm(Recordable):
+class EveryArm(Recordable, namespace="epistemetry"):
     """One rule for every arm at every decision."""
 
     rule: StopRule

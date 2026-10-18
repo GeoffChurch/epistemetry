@@ -53,7 +53,7 @@ class SpreadPrior(Protocol):
 
 
 @dataclass(frozen=True, kw_only=True)
-class PenalizedComplexity(Recordable):
+class PenalizedComplexity(Recordable, namespace="epistemetry"):
     rate: float = PC_RATE
 
     def n_params(self, n_inst: int) -> int:
@@ -79,7 +79,7 @@ PENALIZED_COMPLEXITY = PenalizedComplexity()
 
 
 @dataclass(frozen=True, kw_only=True)
-class Pooled(Recordable):
+class Pooled(Recordable, namespace="epistemetry"):
     """Each term's log spread has a population: `log sigma_ks = m_k + s_k * eps_ks`, with
     `m_k ~ N(mean, mean_sd^2)` (the default centres at 0.25), `s_k` half-normal with `scale`, and
     `eps_ks ~ N(0, 1)`. Instruments then borrow strength: one with little data has a spread

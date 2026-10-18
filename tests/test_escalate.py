@@ -61,14 +61,15 @@ def test_calibration_drift_has_a_tolerance_on_each_side() -> None:
     assert not rule.met_reading(recorded(rule.reading(_outcome([0.0], recent=(1.4, -1.4, 1.4, -1.4)))))
     assert not rule.met_reading(recorded(rule.reading(_outcome([0.0], recent=(0.3, -0.3, 0.3, -0.3)))))    # 0.3 > 0.1
     assert rule.met_reading(recorded(rule.reading(_outcome([0.0], recent=(0.05, -0.05, 0.05, 0.0)))))      # < 0.1
-    assert rule.record() == {"type": "CalibrationDrift", "window": 4, "too_sure": 0.5, "too_unsure": 0.9}
+    assert rule.record() == {"type": "epistemetry.CalibrationDrift", "window": 4, "too_sure": 0.5, "too_unsure": 0.9}
 
 
 def test_any_of_records_every_rule_s_reading_and_is_met_when_one_is() -> None:
     rule = AnyOf(rules=(Surprise(bound=3.0), DecisionChange()))
     r = rule.reading(_outcome([0.2], before=(0,), after=(1,)))
     assert set(r) == {"max_abs_z", "decisions_changed"} and rule.met_reading(recorded(r))
-    assert rule.record()["rules"] == [{"type": "Surprise", "bound": 3.0}, {"type": "DecisionChange"}]
+    assert rule.record()["rules"] == [{"type": "epistemetry.Surprise", "bound": 3.0},
+                                      {"type": "epistemetry.DecisionChange"}]
 
 
 def test_a_reading_that_could_not_be_computed_never_escalates() -> None:

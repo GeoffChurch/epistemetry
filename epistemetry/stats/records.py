@@ -1,21 +1,23 @@
 """Records: a configuration object (a stopping or escalation rule, a target, a drop rule, a scoring, a spread prior)
 as data, and the object rebuilt from that data.
 
-A record is the object's dataclass fields by name, with `type` naming its class:
-`{"type": "AtLevel", "level": 0.05, "margin": {"type": "StandardErrors", "k": 1.0}}`. What a field
-becomes is read off its ANNOTATION, by one function that `record` and `revive` both go through, so the two cannot
-disagree about a field: a field annotated with a recordable class, or with a protocol a recordable class implements
-(a `StopRule`, a `DrawTarget`), is that object's record; `tuple[X, ...]` and `frozenset[X]` are lists of what X
-becomes (a frozenset's sorted); a number, a string, a bool or None, or a union of them, is itself (a numpy scalar its
-Python number). Any other annotation is refused, naming the class, the field and the annotation: an array or a
-generator is data rather than configuration; a NamedTuple would record as a bare list and lose its field names, so
-configuration that is a NamedTuple is made a recordable dataclass; and a bare `tuple`, or a `tuple[X, Y]` whose
-positions mean something, says nothing a list can be rebuilt as. A value its annotation does not describe is refused
-too. So a record that saves is one that revives: GeoffChurch/reblock's replay harness held its Monte Carlo sizes in
-a NamedTuple, which recorded as a list and failed only when the record was read back. A record is complete by
-construction: a field added to a class is in its record, with no second list of fields to keep in step. The
-hand-written records this replaced each named their fields again, under keys of their own, and `ProbabilisticRegret`
-recorded its target as a repr nothing could read back. A record is JSON as it stands.
+A record is the object's dataclass fields by name, with `type` naming its class within its namespace (below):
+
+    {"type": "epistemetry.AtLevel", "level": 0.05, "margin": {"type": "epistemetry.StandardErrors", "k": 1.0}}
+
+What a field becomes is read off its ANNOTATION, by one function that `record` and `revive` both go through, so the two
+cannot disagree about a field: a field annotated with a recordable class, or with a protocol a recordable class
+implements (a `StopRule`, a `DrawTarget`), is that object's record; `tuple[X, ...]` and `frozenset[X]` are lists of what
+X becomes (a frozenset's sorted); a number, a string, a bool or None, or a union of them, is itself (a numpy scalar its
+Python number). Any other annotation is refused, naming the class, the field and the annotation: an array or a generator
+is data rather than configuration; a NamedTuple would record as a bare list and lose its field names, so configuration
+that is a NamedTuple is made a recordable dataclass; and a bare `tuple`, or a `tuple[X, Y]` whose positions mean
+something, says nothing a list can be rebuilt as. A value its annotation does not describe is refused too. So a record
+that saves is one that revives: GeoffChurch/reblock's replay harness held its Monte Carlo sizes in a NamedTuple, which
+recorded as a list and failed only when the record was read back. A record is complete by construction: a field added to
+a class is in its record, with no second list of fields to keep in step. The hand-written records this replaced each
+named their fields again, under keys of their own, and `ProbabilisticRegret` recorded its target as a repr nothing could
+read back. A record is JSON as it stands.
 
 The annotations are read at a class's first record or revive, and kept, rather than when the class is defined:
 `Recordable.__init_subclass__` runs before `@dataclass` has made the fields, and under `from __future__ import
@@ -24,11 +26,20 @@ cannot hold a record is still refused before anything is stored.
 
 `revive` is the inverse, `revive(x.record()) == x`, so a verdict stored with its rule's record is re-derived from the
 record alone (GeoffChurch/reblock's fourth replay, its note 5). It rebuilds over every `Recordable` class: each
-registers its name when its class is defined, and a second class of the same name raises there, so a name always
+registers its type when its class is defined, and a second class of the same type raises there, so a type always
 means one class. A record naming no registered class (its module not imported), or with a field its class lacks or
 without one its class requires, raises, as does a nested record of a class other than the one its field is annotated
-with. The name is the class's own: renaming a class changes its records, which are then migrated, never read under
+with. The type is the class's own: renaming a class changes its records, which are then migrated, never read under
 the old name.
+
+A record's type is NAMESPACED, `"<namespace>.<ClassName>"`, and every recordable class declares its namespace as a
+class keyword: `class ValueOfInformation(Recordable, namespace="epistemetry")`. There is no default, so a class
+without one is refused where it is defined, and a consumer declares its own (`namespace="reblock"`). Two classes of
+one name collide only within one namespace: with one flat namespace a consumer's class could not be loaded beside
+another consumer's of the same name, and a class a later epistemetry added under a consumer's name would break that
+consumer's import at a pin move (GeoffChurch/reblock's `MonteCarlo`, `Screening` and the like). A namespace is one or
+more names joined by dots. A recordable dataclass is declared without `slots=True`, which rebuilds the class without
+its class keywords.
 """
 from __future__ import annotations
 
@@ -41,8 +52,9 @@ from typing import Any, ClassVar, Protocol, Union
 
 import numpy as np
 
-#: Every recordable class by name: filled as each class is defined (`Recordable.__init_subclass__`), read only by
-#: `revive`, which converts a record's name into its class once, at the boundary.
+#: Every recordable class by its type, "<namespace>.<ClassName>": filled as each class is defined
+#: (`Recordable.__init_subclass__`), read only by `revive`, which converts a record's type into its class once, at the
+#: boundary.
 _KINDS: dict[str, type[Recordable]] = {}
 
 _SCALARS = (bool, int, float, str, type(None))
@@ -57,21 +69,28 @@ class Recordable:
 
     #: Declared so a type checker knows a recordable is a dataclass: its fields are its record.
     __dataclass_fields__: ClassVar[dict[str, dataclasses.Field[Any]]]
+    #: The class's record type, "<namespace>.<ClassName>", set where the class is defined.
+    _record_type: ClassVar[str]
 
-    def __init_subclass__(cls, **kwargs: Any) -> None:
+    def __init_subclass__(cls, *, namespace: str, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
-        name = cls.__name__
-        seen = _KINDS.get(name)
-        # The same class defined again (a module reloaded, a dataclass rebuilt with slots) replaces itself.
+        if not all(part.isidentifier() for part in namespace.split(".")):
+            raise ValueError(f"{cls.__qualname__}'s namespace must be one or more names joined by dots, got "
+                             f"{namespace!r}")
+        kind = f"{namespace}.{cls.__name__}"
+        seen = _KINDS.get(kind)
+        # The same class defined again (a module reloaded) replaces itself.
         if seen is not None and (seen.__module__, seen.__qualname__) != (cls.__module__, cls.__qualname__):
-            raise TypeError(f"two recordable classes are named {name!r}, {seen.__module__}.{seen.__qualname__} and "
-                            f"{cls.__module__}.{cls.__qualname__}: a record names its class by name alone")
-        _KINDS[name] = cls
+            raise TypeError(f"two recordable classes are {kind!r}, {seen.__module__}.{seen.__qualname__} and "
+                            f"{cls.__module__}.{cls.__qualname__}: a record names its class by namespace and name")
+        cls._record_type = kind
+        _KINDS[kind] = cls
 
     def record(self) -> dict[str, object]:
-        """This object as data: its class's name under `type`, and every field as its annotation says."""
+        """This object as data: its class's type under `type`, and every field as its annotation says."""
         cls = type(self)
-        return {"type": cls.__name__, **{n: shape.recorded(getattr(self, n)) for n, shape in _shapes(cls).items()}}
+        return {"type": cls._record_type,
+                **{n: shape.recorded(getattr(self, n)) for n, shape in _shapes(cls).items()}}
 
 
 class _Shape(Protocol):
@@ -212,8 +231,10 @@ def revive(record: Mapping[str, object]) -> Recordable:
     if "type" not in fields:
         raise ValueError(f"a record names its class under 'type'; this one has {sorted(fields)}")
     name = fields.pop("type")
-    if not isinstance(name, str) or name not in _KINDS:
-        raise ValueError(f"no recordable class is named {name!r} (is the module defining it imported?)")
+    if not isinstance(name, str) or "." not in name:
+        raise ValueError(f"a record's type is '<namespace>.<ClassName>'; this one's is {name!r}")
+    if name not in _KINDS:
+        raise ValueError(f"no recordable class is {name!r} (is the module defining it imported?)")
     cls = _KINDS[name]
     shapes = _shapes(cls)
     declared = {f.name: f for f in dataclasses.fields(cls)}

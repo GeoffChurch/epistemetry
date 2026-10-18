@@ -99,9 +99,9 @@ def test_the_rule_refuses_impossible_parameters_and_records_itself() -> None:
             ProbabilisticRegret(target=BestArm(price=UNREAD), epsilon=0.0, delta=bad, margin=StandardErrors(k=2.0))
     rule = ProbabilisticRegret(target=ThreeWay(margin=0.5, price=UNREAD), epsilon=0.0, delta=0.05,
                                margin=StandardErrors(k=2.0))
-    assert rule.record() == {"type": "ProbabilisticRegret",
-                             "target": {"type": "ThreeWay", "margin": 0.5, "price": UNREAD},
-                             "epsilon": 0.0, "delta": 0.05, "margin": {"type": "StandardErrors", "k": 2.0}}
+    assert rule.record() == {"type": "epistemetry.ProbabilisticRegret",
+                             "target": {"type": "epistemetry.ThreeWay", "margin": 0.5, "price": UNREAD},
+                             "epsilon": 0.0, "delta": 0.05, "margin": {"type": "epistemetry.StandardErrors", "k": 2.0}}
 
 
 def test_a_belief_s_draws_read_the_posterior_now() -> None:

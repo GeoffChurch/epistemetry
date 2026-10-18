@@ -83,7 +83,7 @@ class DrawTarget(Protocol):
 
 
 @dataclass(frozen=True, kw_only=True)
-class BestArm(Recordable):
+class BestArm(Recordable, namespace="epistemetry"):
     """Choose the functional with the highest value; the risk is the expected opportunity loss E[max] - max E. Its
     value under a Bayesian revision is the knowledge gradient (Frazier, Powell, Dayanik 2008). `price` is what a unit
     of cost is worth in the functionals' units."""
@@ -105,7 +105,7 @@ class BestArm(Recordable):
 
 
 @dataclass(frozen=True, kw_only=True)
-class ThreeWay(Recordable):
+class ThreeWay(Recordable, namespace="epistemetry"):
     """Class each functional worse (<= -margin), within, or better (>= margin); the risk is the sum over
     functionals of 1 - the likeliest class's probability. `price` is what a unit of cost is worth in that
     probability."""
@@ -135,7 +135,7 @@ class ThreeWay(Recordable):
 
 
 @dataclass(frozen=True, kw_only=True)
-class LevelSet(Recordable):
+class LevelSet(Recordable, namespace="epistemetry"):
     """Class each functional above or not above `threshold`; the risk is the sum of the minority probabilities.
     `price` is what a unit of cost is worth in that probability."""
 
@@ -165,7 +165,7 @@ KEEP, ASK, ADOPT = -1, 0, 1
 
 
 @dataclass(frozen=True, kw_only=True)
-class AdoptKeepAsk(Recordable):
+class AdoptKeepAsk(Recordable, namespace="epistemetry"):
     """Adopt an arm over the base when its gain is worth its extra cost at every rate in [low, high], keep the base
     when it is worth it at none, and ask when the call turns on the rate: a question for the owner in units they can
     judge, this much gain for this much more cost (GeoffChurch/REU_Slum_Optimization's seqscreen, whose rate in
@@ -212,7 +212,7 @@ class AdoptKeepAsk(Recordable):
 
 
 @dataclass(frozen=True, kw_only=True)
-class AdoptKeepAskByStake(Recordable):
+class AdoptKeepAskByStake(Recordable, namespace="epistemetry"):
     """`AdoptKeepAsk`'s calls, judged by what a wrong call loses rather than by whether it is wrong
     (GeoffChurch/reblock's realized loss, its item 7). At rate r an arm's net value is v_r = g_j - r c_j; the right call
     at r is `ADOPT` when v_r > 0, else `KEEP`, and a wrong one loses |v_r|. The owner's rate is known only within a
@@ -441,7 +441,7 @@ class Evidence(ByValue):
 
 
 @dataclass(frozen=True, kw_only=True)
-class StandardErrors(Recordable):
+class StandardErrors(Recordable, namespace="epistemetry"):
     """A reading must clear its threshold by `k` Monte Carlo standard errors (consumer's rule: k = 2)."""
 
     k: float
@@ -463,7 +463,7 @@ class StopRule(Protocol):
 
 
 @dataclass(frozen=True, kw_only=True)
-class ValueOfInformation(Recordable):
+class ValueOfInformation(Recordable, namespace="epistemetry"):
     """Met when every valued action's value per cost, plus the margin, is below the target's price (the exchange rate
     between one unit of cost and the target's risk, `Evidence.price`); nothing valued is never met. The rule holds no
     price of its own, so it cannot be paired with another target's: its reading records the price it compared
@@ -492,7 +492,7 @@ class ValueOfInformation(Recordable):
 
 
 @dataclass(frozen=True, kw_only=True)
-class AtLevel(Recordable):
+class AtLevel(Recordable, namespace="epistemetry"):
     """Met when the target's level plus the margin is at or below `level`, in the target's own units."""
 
     level: float
@@ -510,7 +510,7 @@ class AtLevel(Recordable):
 
 
 @dataclass(frozen=True, kw_only=True)
-class ProbabilisticRegret(Recordable):
+class ProbabilisticRegret(Recordable, namespace="epistemetry"):
     """Wilson's rule (NeurIPS 2024): met when the posterior probability that the decision's regret exceeds `epsilon`
     is at most `delta`, estimated over the evidence's joint draws, which must be independent. The estimate must
     clear `delta` by the margin's standard errors, the standard error taken at `delta` itself (the score interval of
@@ -541,7 +541,7 @@ class ProbabilisticRegret(Recordable):
 
 
 @dataclass(frozen=True, kw_only=True)
-class Observed(Recordable):
+class Observed(Recordable, namespace="epistemetry"):
     """Records every rule's reading and is never met: the replay's rule."""
 
     rules: tuple[StopRule, ...]
@@ -582,7 +582,7 @@ def pandora_index(draws: Float[np.ndarray, "n d"], costs: Float[np.ndarray, "n"]
 
 
 @dataclass(frozen=True, kw_only=True)
-class GittinsIndex(Recordable):
+class GittinsIndex(Recordable, namespace="epistemetry"):
     """Screening by Pandora's-box indices (the spec's §2): open the unit whose reservation value is highest while it
     beats the best value found, and stop once the best found beats every unopened unit's index. For units whose
     values are independent this order is optimal among adaptive searches (Weitzman 1979). `price` converts the

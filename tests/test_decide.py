@@ -158,7 +158,7 @@ def test_at_level_and_observed() -> None:
     assert not at.met_reading(recorded({"level": 0.04, "level_se": 0.01}))
     obs = Observed(rules=(at, ValueOfInformation(margin=StandardErrors(k=2.0))))
     assert not obs.met_reading(recorded({"level": 0.0, "level_se": 0.0}))
-    assert obs.record()["type"] == "Observed" and len(obs.record()["rules"]) == 2  # type: ignore[arg-type]
+    assert obs.record()["type"] == "epistemetry.Observed" and len(obs.record()["rules"]) == 2  # type: ignore[arg-type]
 
 
 def test_recorded_turns_non_finite_numbers_into_none() -> None:
