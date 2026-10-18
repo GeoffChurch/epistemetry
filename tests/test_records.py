@@ -14,13 +14,14 @@ from typing import NamedTuple
 import numpy as np
 import pytest
 
-from epistemetry.design import decide, escalate, replay
+from epistemetry.design import decide, escalate, replay, screen
 from epistemetry.design.decide import (AdoptKeepAsk, AdoptKeepAskByStake, AtLevel, BestArm, GittinsIndex, LevelSet,
                                        Observed, Priced, ProbabilisticRegret, StandardErrors, ThreeWay,
                                        ValueOfInformation)
+from epistemetry.design.replay import AsksApart, Design, Exact, Order
+from epistemetry.design.screen import (STOP, Bootstrap, Decision, Judgement, MeanSoFar, NoVeto, ProportionalTo, Running,
+                                       SameTarget, Screen, Step, Stopped, ValueOfMoreUnits, VetoBelow)
 from epistemetry.design.escalate import (AnyOf, CalibrationDrift, DecisionChange, LevelShift, SettledFlip, Surprise)
-from epistemetry.design.replay import (STOP, AsksApart, Bootstrap, Decision, Exact, Judgement, MeanSoFar, NoVeto,
-                                       Order, ProportionalTo, SameTarget, Step, ValueOfMoreUnits, VetoBelow)
 from epistemetry.ratings import spread_priors
 from epistemetry.ratings.spread_priors import PenalizedComplexity, Pooled
 from epistemetry.stats.records import Recordable, revive
@@ -31,6 +32,10 @@ VALUE_STOP = ValueOfInformation(margin=StandardErrors(k=1.0))
 JUDGED = Judgement(step=Step(units=4, arms=frozenset({1})), rules={0: VALUE_STOP, 1: VALUE_STOP},
                    readings={0: {"price": 3e-5, "value_per_cost[+4]": 1e-6, "value_per_cost_se[+4]": None},
                              1: {"price": 3e-5, "value_per_cost[+4]": 4e-5, "value_per_cost_se[+4]": 1e-6}})
+
+POLICY = ValueOfMoreUnits(belief=Bootstrap(), functionals=((1.0, 0.0), (0.0, 1.0)), target=SameTarget(target=STAKE),
+                          horizons=(1, 4, 16), step=1, cost=ProportionalTo(covariate="base_seconds"), stop=VALUE_STOP,
+                          floor=5, outer=200, inner=50, blocks=10, draws=1000)
 
 #: One instance of every recordable configuration class, nested ones included.
 EXAMPLES: tuple[Recordable, ...] = (
@@ -49,9 +54,13 @@ EXAMPLES: tuple[Recordable, ...] = (
     PenalizedComplexity(rate=2.0), Pooled(mean=math.log(0.25), mean_sd=1.5, scale=1.0),
     Step(units=4, arms=frozenset({0, 1})), STOP, JUDGED, Judgement.unjudged(STOP),
     Decision(at=5, arm_units=(5, 5), live=frozenset({0, 1}), judgement=JUDGED), Order(units=(2, 0, 1), seed=(7, 0)),
-    ValueOfMoreUnits(belief=Bootstrap(), functionals=((1.0, 0.0), (0.0, 1.0)), target=SameTarget(target=STAKE),
-                     horizons=(1, 4, 16), step=1, cost=ProportionalTo(covariate="base_seconds"), stop=VALUE_STOP,
-                     floor=5, outer=200, inner=50, blocks=10, draws=1000),
+    POLICY,
+    Screen(policy=POLICY, drop=VetoBelow(threshold=-0.1, column=0, call=-1), seed=(0, 3)),
+    Running(decisions=(Decision(at=0, arm_units=(0,), live=frozenset({0}),
+                                judgement=Judgement.unjudged(Step(units=5, arms=frozenset({0})))),),
+            want={0: (4, 1, 0, 3, 2)}),
+    Stopped(decisions=(Decision(at=5, arm_units=(5, 5), live=frozenset({0, 1}), judgement=JUDGED),),
+            arm_units=(5, 9), vetoed={0: -1}, calls=((-1,), (1,))),
 )
 
 
@@ -172,8 +181,8 @@ def test_every_recordable_class_the_package_defines_is_in_its_namespace() -> Non
 #: Every other dataclass there is recordable: configuration (a policy included), or a ledger's entry (a step, a
 #: judgement, a decision).
 DATA = {decide.Value, decide.Action, decide.Valuation, decide.Pick, decide.Evidence, escalate.Outcome,
-        replay.Design, replay.Prefix, replay.Seen, replay.Run, replay.Replay, replay.Truth,
-        replay._Valued, replay._Take}
+        replay.Design, screen.Arrived, screen.Prefix, screen.Seen, replay.Run, replay.Replay, replay.Truth,
+        screen._Valued, screen._Take}
 
 
 def _dataclasses(module: ModuleType) -> set[type]:
@@ -181,7 +190,7 @@ def _dataclasses(module: ModuleType) -> set[type]:
             if c.__module__ == module.__name__ and dataclasses.is_dataclass(c)}
 
 
-@pytest.mark.parametrize("module", [decide, escalate, replay, spread_priors], ids=lambda m: m.__name__)
+@pytest.mark.parametrize("module", [decide, escalate, replay, screen, spread_priors], ids=lambda m: m.__name__)
 def test_every_configuration_class_is_recordable_with_an_example(module: ModuleType) -> None:
     """Each dataclass is classed here, so a new one is a decision: configuration (recordable, with an example above)
     or data."""
@@ -312,7 +321,6 @@ def test_a_non_finite_number_is_refused_at_record() -> None:
 def test_a_replay_s_decisions_round_trip_through_strict_json() -> None:
     """Built as `replay` builds them: every decision of a two-arm run, floor and judgements alike."""
     from tests.test_replay import VALUE_STOP as STOP_RULE, _arms, _per_arm, _replay
-    from epistemetry.design.replay import Design
     u = 30
     design = Design(outcomes=_arms([0.1, 2.0], [0.4, 0.1], u=u, seed=60), costs=np.ones((u, 2)),
                     base_costs=np.zeros(u), covariates={})

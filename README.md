@@ -16,7 +16,7 @@ refactor.
 | [`panel`](#panel-many-instruments-one-verdict) | which items are anomalous, how much competent attention was on each, and did the competent instruments disagree? | `residual`, `spectral`, `coherence`, `anchor`, `opinion`, `aggregate`, `verdict`, `redundancy`, `moments` | numpy | `a consumer`, `a consumer` |
 | [`models`](#models-latent-gaussian-models-over-declared-factors) | what is a result made of, which of its causes can the data separate, and how do its parts covary? | `declarations`, `kernels`, `lgm` | numpy (scipy from its inference Strategies on) | `a consumer`, `a consumer` (both to come) |
 | [`ratings`](#ratings-items-judged-in-pairs) | which item wins, net of each judge's biases, how sure is that, and which comparison should be made next? | `pairwise`, `posterior`, `selection`, `candidate`, `spread_priors` | scipy | `a consumer` |
-| [`design`](#design-what-to-measure-next-and-when-to-stop) | which action is worth its cost, how to fill parallel capacity, when to stop, and what can be claimed afterwards? | `decide`, `calibrate`, `adaptive`, `replay` | numpy | `a consumer` |
+| [`design`](#design-what-to-measure-next-and-when-to-stop) | which action is worth its cost, how to fill parallel capacity, when to stop, and what can be claimed afterwards? | `decide`, `calibrate`, `adaptive`, `screen`, `replay` | numpy | `a consumer` |
 | [`stats`](#stats-shared-underneath) | how far should a sparse estimate shrink, is the model telling the truth, and did the sampler mix? | `priors`, `shares`, `checks`, `nuts`, `diagnostics`, `belief`, `urn`, `records` | numpy | all of the above, and `a consumer` |
 
 ## Install and use
@@ -341,6 +341,13 @@ functionals of the units (`docs/superpowers/specs/2026-10-11-decision-layer-desi
   joint error records (one held-out group's errors at one state), which keeps a shared component such as arms
   measured against one base. A pool too small for its key follows the declared fallback; a gap no fallback covers
   raises, naming the key.
+- **`screen`.** A policy run over a population of units in one order, live as units arrive: `advance(screen, *,
+  ledger, arrived)` is a pure function of the screen's configuration (`Screen`: the policy, the drop rule and a seed,
+  recordable, a run's identity), the decisions it has already made (its ledger) and what has arrived (`Arrived`), and
+  returns the units it needs next (`Running`) or its calls (`Stopped`), both records that round-trip through JSON.
+  Decision k draws from `stream(seed, NEXT, k)`, so a screen resumed from its ledger in another process continues as
+  it would have, and a ledger decision the data place elsewhere is refused. `replay` is `advance` on a finished design,
+  so a live screen and its replay are one loop.
 - **`replay`.** The adoption test for a policy. A finished `Design` is a screen of arms against a shared base: every
   unit's outcome under every arm (already over the base: `GeoffChurch/reblock`'s gain and extra cost, in columns),
   what observing each arm on each unit cost, and what the base cost there. `replay` runs a `Policy` over many orders

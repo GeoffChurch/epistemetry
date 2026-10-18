@@ -57,6 +57,7 @@ files = [
     "tests/test_decide.py",
     "tests/test_urn.py",
     "tests/test_replay.py",
+    "tests/test_screen.py",
     "tests/test_adopt_keep_ask.py",
     "tests/test_adopt_keep_ask_by_stake.py",
     "tests/test_calibrate.py",
