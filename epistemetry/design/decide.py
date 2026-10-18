@@ -11,19 +11,20 @@ max of sample means (`BestArm`) is biased up by ~sigma / sqrt(d) after but not i
 that adds nothing came out worth +7 standard errors (measured). Shared, the bias enters now and after alike and
 cancels. The standard error is by batch means over blocks of outer draws, as `selection.level_reading` does.
 
-A target's risk is in its own units: the probability of a wrong class for `ThreeWay`, `LevelSet` and `AdoptKeepAsk`,
-and an opportunity loss in the functionals' units for `BestArm` and `AdoptKeepAskByStake` (what a wrong call forgoes,
-so a near-tie risks little). A target a stopping rule reads has a PRICE, what a unit of cost is worth in those units
-(`PricedTarget`), and the price is the target's, not the rule's: whoever builds the `Evidence` a rule reads takes the
-price from the priced target the values were computed for, and `ValueOfInformation` holds none of its own and records
-the one it compared against in its reading. So no stop can be paired with another target's price
-(GeoffChurch/reblock once priced a stop at a per-use rate beside a target whose risk was over 820 uses, and its
-screens ran past their stops), and a verdict is still re-derived from the rule's record and its reading alone. For
-the first four targets the price is the owner's to state, a preference between a unit of cost and a unit of risk,
-stated beside the target by `Priced`; `AdoptKeepAskByStake`'s loss already holds the owner's exchange between gain
-and cost, so it derives its own price from its rates and is priced as it stands. A target that only decides or
-computes a risk (`kg_star`, `value`, an escalation's `outcome`, `ProbabilisticRegret`) takes a plain `DrawTarget`,
-with no price to state.
+A target's risk is in its own units: the probability of a wrong class for `ThreeWay`, `LevelSet` and `AdoptKeepAsk`, and
+an opportunity loss in the functionals' units for `BestArm` and `AdoptKeepAskByStake` (what a wrong call forgoes, so a
+near-tie risks little). A target a stopping rule reads has a PRICE, what a unit of cost is worth in those units
+(`PricedTarget`). The evidence a rule reads carries the priced target its values are of (`Evidence.target`), set by
+whoever builds the evidence, and every rule reads the decision from there: `ValueOfInformation` its price (recorded in
+its reading), `ProbabilisticRegret` its regret, `AtLevel` its risk. No rule holds a target or a price of its own, so
+none can be paired with another target's (GeoffChurch/reblock once priced a stop at a per-use rate beside a target whose
+risk was over 820 uses, and its screens ran past their stops), and a verdict is still re-derived from the rule's record
+and its reading alone. A rule's tolerances (`AtLevel.level`, `ProbabilisticRegret.epsilon`) are in its target's units,
+stated for a kind of target as a margin is. For the first four targets the price is the owner's to state, a preference
+between a unit of cost and a unit of risk, stated beside the target by `Priced`; `AdoptKeepAskByStake`'s loss already
+holds the owner's exchange between gain and cost, so it derives its own price from its rates and is priced as it stands.
+A target that only decides or computes a risk (`kg_star`, `value`, an escalation's `outcome`) takes a plain
+`DrawTarget`, with no price to state.
 
 Every target, stopping rule and escalation rule here records itself as data and is rebuilt from that record
 (`epistemetry.stats.records`), so a verdict stored with its rule's record is re-derived from it alone.
@@ -35,7 +36,8 @@ every valuation, which is what a stopping rule reads and a ledger records.
 
 STOPPING turns evidence into a flat READING and decides from the reading alone (a consumer's
 `consumer/stopping.py`, generalised from value per call to value per unit cost), so a live run and a replay of its
-recorded readings cannot disagree about a rule. Every result-affecting number (price, level, margin) is required.
+recorded readings cannot disagree about a rule. Every result-affecting number (price, level, margin, blocks) is
+required.
 """
 from __future__ import annotations
 
@@ -415,8 +417,7 @@ def greedy_batch(b: Belief[T], functionals: Float[np.ndarray, "p n"], target: Pr
             break
         best, vals = kg_star(believed, functionals, target, [a for _, a in offered], rng=rng, outer=outer,
                              inner=inner, blocks=blocks)
-        evidence = Evidence(valuations=tuple(vals), level=math.nan, level_se=math.nan, price=target.price,
-                            draws=believed.draw(functionals, rng, draws=inner))
+        evidence = Evidence(valuations=tuple(vals), target=target, draws=believed.draw(functionals, rng, draws=inner))
         if stop.met_reading(recorded(stop.reading(evidence))):
             break
         j = next(k for k, (_, a) in enumerate(offered) if a is best)
@@ -440,15 +441,14 @@ def recorded(reading: Mapping[str, float]) -> dict[str, float | None]:
 
 @dataclass(frozen=True, eq=False, kw_only=True)
 class Evidence(ByValue):
-    """What a rule reads at one decision point: the actions' valuations, the target's level (NaN when not
-    computed), the target's price (`PricedTarget.price`, taken from the target the values are of, by whoever builds
-    the evidence), and the decision's joint draws now, d draws of the p functionals it reads (`Belief.draw`). Compared
-    by value, its draws element by element (`ByValue`)."""
+    """What a rule reads at one decision point: the actions' valuations, the priced target they are values of (set by
+    whoever builds the evidence, from the target the values were computed for), and the decision's joint draws now, d
+    draws of the p functionals it reads (`Belief.draw`). A rule reads the target's price (`ValueOfInformation`), its
+    regret (`ProbabilisticRegret`) or its risk (`AtLevel`) from here, so no rule holds a target or a price of its own
+    that could disagree with the decision's. Compared by value, its draws element by element (`ByValue`)."""
 
     valuations: tuple[Valuation, ...]
-    level: float
-    level_se: float
-    price: float
+    target: PricedTarget
     draws: Float[np.ndarray, "d p"]
 
 
@@ -476,16 +476,16 @@ class StopRule(Protocol):
 
 @dataclass(frozen=True, kw_only=True)
 class ValueOfInformation(Recordable, namespace="epistemetry"):
-    """Met when every valued action's value per cost, plus the margin, is below the target's price (the exchange rate
-    between one unit of cost and the target's risk, `Evidence.price`); nothing valued is never met. The rule holds no
-    price of its own, so it cannot be paired with another target's: its reading records the price it compared
-    against, and `met_reading` reads it from there, so the verdict is re-derived from the rule's record and the
-    reading alone."""
+    """Met when every valued action's value per cost, plus the margin, is below the target's price (the exchange
+    rate between one unit of cost and the target's risk, the evidence's `target.price`); nothing valued is never
+    met. The rule holds no price of its own, so it cannot be paired with another target's: its reading records the
+    price it compared against, and `met_reading` reads it from there, so the verdict is re-derived from the rule's
+    record and the reading alone."""
 
     margin: StandardErrors
 
     def reading(self, e: Evidence) -> dict[str, float]:
-        out: dict[str, float] = {"price": e.price}
+        out: dict[str, float] = {"price": e.target.price}
         for v in e.valuations:
             out[f"value_per_cost[{v.label}]"] = v.value / v.cost
             out[f"value_per_cost_se[{v.label}]"] = v.se / v.cost
@@ -505,16 +505,27 @@ class ValueOfInformation(Recordable, namespace="epistemetry"):
 
 @dataclass(frozen=True, kw_only=True)
 class AtLevel(Recordable, namespace="epistemetry"):
-    """Met when the target's level plus the margin is at or below `level`, in the target's own units."""
+    """Met when the target's level plus the margin is at or below `level`, in the target's own units. The level is the
+    evidence's target's risk on the evidence's draws, its standard error by batch means over `blocks` blocks of them,
+    as `value`'s is."""
 
     level: float
     margin: StandardErrors
+    blocks: int
 
     def __post_init__(self) -> None:
         _positive("level", self.level)
+        if self.blocks < 2:
+            raise ValueError(f"blocks must be at least 2 (a standard error needs two batches), got {self.blocks}")
 
     def reading(self, e: Evidence) -> dict[str, float]:
-        return {"level": e.level, "level_se": e.level_se}
+        d = len(e.draws)
+        if d < 2 * self.blocks:
+            raise ValueError(f"{d} draws cannot make {self.blocks} blocks of two or more")
+        size = d // self.blocks
+        batches = e.target.risk(e.draws[:size * self.blocks].reshape(self.blocks, size, -1))
+        return {"level": float(e.target.risk(e.draws)),
+                "level_se": float(np.std(batches, ddof=1) / math.sqrt(self.blocks))}
 
     def met_reading(self, r: Recorded) -> bool:
         lv, se = r["level"], r["level_se"]
@@ -528,9 +539,10 @@ class ProbabilisticRegret(Recordable, namespace="epistemetry"):
     clear `delta` by the margin's standard errors, the standard error taken at `delta` itself (the score interval of
     a proportion), so zero exceedances among d draws bound the probability only to about k^2 / d rather than to 0.
     Its own price-free rule, not a margin of `ValueOfInformation`: it asks whether the decision is good enough, not
-    whether more information is worth its cost."""
+    whether more information is worth its cost. The decision is the evidence's target's: the rule holds no target of
+    its own that could disagree with it, and `epsilon` is a tolerance in that target's regret units, as `AtLevel`'s
+    level is in its risk units."""
 
-    target: DrawTarget
     epsilon: float
     delta: float
     margin: StandardErrors
@@ -542,7 +554,7 @@ class ProbabilisticRegret(Recordable, namespace="epistemetry"):
             raise ValueError(f"delta must lie strictly between 0 and 1, got {self.delta}")
 
     def reading(self, e: Evidence) -> dict[str, float]:
-        regret = self.target.regret(e.draws)
+        regret = e.target.regret(e.draws)
         return {"regret_exceedance": float((regret > self.epsilon).mean()), "regret_draws": float(len(regret))}
 
     def met_reading(self, r: Recorded) -> bool:

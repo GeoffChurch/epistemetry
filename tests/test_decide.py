@@ -140,7 +140,7 @@ def test_value_of_information_is_met_only_when_every_value_clears_the_margin() -
     low = [Valuation(label="a", value=0.002, se=0.001, cost=1.0), Valuation(label="b", value=0.0, se=0.0, cost=2.0)]
     near = [Valuation(label="a", value=0.008, se=0.002, cost=1.0)]
     def ev(vals: list[Valuation]) -> Evidence:
-        return Evidence(valuations=tuple(vals), level=math.nan, level_se=math.nan, price=0.01,
+        return Evidence(valuations=tuple(vals), target=Priced(target=ThreeWay(margin=0.1), price=0.01),
                         draws=np.zeros((4, 2)))
     assert rule.met_reading(recorded(rule.reading(ev(low))))
     assert not rule.met_reading(recorded(rule.reading(ev(near))))       # 0.008 + 2 * 0.002 is not below 0.01
@@ -148,10 +148,33 @@ def test_value_of_information_is_met_only_when_every_value_clears_the_margin() -
     assert not rule.met_reading(recorded(rule.reading(ev([Valuation(label="a", value=math.nan, se=0.0, cost=1.0)]))))
 
 
+def test_at_level_reads_the_evidence_s_target_on_its_draws_by_batch_means() -> None:
+    """The level is the evidence's target's risk on its draws, its standard error by batch means over `blocks` blocks
+    of them, so the rule is met inside a loop that builds evidence (until 2026-10-18 the loops passed NaN, and it never
+    was)."""
+    target = Priced(target=ThreeWay(margin=0.5), price=0.01)
+    draws = np.random.default_rng(18).normal(0.3, 0.5, size=(4000, 2))
+    at = AtLevel(level=0.05, margin=StandardErrors(k=2.0), blocks=20)
+    r = at.reading(Evidence(valuations=(), target=target, draws=draws))
+    batches = target.risk(draws.reshape(20, 200, 2))
+    assert r["level"] == pytest.approx(float(target.risk(draws)))
+    assert r["level_se"] == pytest.approx(float(batches.std(ddof=1) / math.sqrt(20)))
+    with pytest.raises(ValueError, match="blocks"):
+        at.reading(Evidence(valuations=(), target=target, draws=draws[:30]))
+    with pytest.raises(ValueError, match="blocks"):
+        AtLevel(level=0.05, margin=StandardErrors(k=2.0), blocks=1)
+
+
+def test_greedy_batch_stops_at_a_level_its_target_has_reached() -> None:
+    b, acts = _three_units()
+    target = Priced(target=ThreeWay(margin=0.1), price=1e-12)
+    loose = AtLevel(level=3.0, margin=StandardErrors(k=0.0), blocks=4)      # three calls: a risk of at most 3
+    assert greedy_batch(b, np.eye(3), target, acts, loose, capacity=3, rng=np.random.default_rng(19), outer=64,
+                        inner=32, blocks=4) == []
+
+
 def test_at_level_and_observed() -> None:
-    at = AtLevel(level=0.05, margin=StandardErrors(k=2.0))
-    ev = Evidence(valuations=(), level=0.02, level_se=0.01, price=0.01, draws=np.zeros((4, 2)))
-    assert at.reading(ev) == {"level": 0.02, "level_se": 0.01}
+    at = AtLevel(level=0.05, margin=StandardErrors(k=2.0), blocks=4)
     assert at.met_reading(recorded({"level": 0.02, "level_se": 0.01}))
     assert not at.met_reading(recorded({"level": 0.04, "level_se": 0.01}))
     obs = Observed(rules=(at, ValueOfInformation(margin=StandardErrors(k=2.0))))
@@ -268,14 +291,14 @@ def test_a_location_scale_revision_is_valued_as_its_draws() -> None:
 
 
 def test_evidence_compares_by_value() -> None:
-    """Arrays element by element and a NaN level equal to a NaN level: the value an `Evidence` holds, not its
-    identity."""
+    """Arrays element by element and its target by value: the value an `Evidence` holds, not its identity."""
     v = (Valuation(label="+1", value=0.1, se=0.01, cost=1.0),)
-    a = Evidence(valuations=v, level=math.nan, level_se=math.nan, price=0.01, draws=np.ones((3, 2)))
-    assert a == Evidence(valuations=v, level=math.nan, level_se=math.nan, price=0.01, draws=np.ones((3, 2)))
-    assert a != Evidence(valuations=v, level=math.nan, level_se=math.nan, price=0.01, draws=np.zeros((3, 2)))
-    assert a != Evidence(valuations=(), level=math.nan, level_se=math.nan, price=0.01, draws=np.ones((3, 2)))
-    assert a != Evidence(valuations=v, level=math.nan, level_se=math.nan, price=0.02, draws=np.ones((3, 2)))
+    t = Priced(target=ThreeWay(margin=0.1), price=0.01)
+    a = Evidence(valuations=v, target=t, draws=np.ones((3, 2)))
+    assert a == Evidence(valuations=v, target=t, draws=np.ones((3, 2)))
+    assert a != Evidence(valuations=v, target=t, draws=np.zeros((3, 2)))
+    assert a != Evidence(valuations=(), target=t, draws=np.ones((3, 2)))
+    assert a != Evidence(valuations=v, target=Priced(target=ThreeWay(margin=0.1), price=0.02), draws=np.ones((3, 2)))
 
 
 # ---- the stop's price is its target's (GeoffChurch/epistemetry#6) ---------------------------------------------------
@@ -313,7 +336,8 @@ def test_value_of_information_holds_no_price_and_reads_the_evidence_s() -> None:
     vals = (Valuation(label="a", value=0.005, se=0.0, cost=1.0),)
 
     def ev(price: float) -> Evidence:
-        return Evidence(valuations=vals, level=math.nan, level_se=math.nan, price=price, draws=np.zeros((4, 2)))
+        return Evidence(valuations=vals, target=Priced(target=ThreeWay(margin=0.1), price=price),
+                        draws=np.zeros((4, 2)))
     cheap, dear = recorded(rule.reading(ev(0.01))), recorded(rule.reading(ev(0.001)))
     assert cheap["price"] == 0.01 and dear["price"] == 0.001
     assert rule.met_reading(cheap) and not rule.met_reading(dear)      # 0.005 per unit cost is below 0.01, not 0.001

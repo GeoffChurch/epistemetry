@@ -5,15 +5,17 @@ its records round-trip through strict JSON."""
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 
 import numpy as np
 import pytest
 
-from epistemetry.design.decide import Priced, ThreeWay
+from epistemetry.design.decide import (Evidence, Priced, PricedTarget, ProbabilisticRegret, StandardErrors,
+                                       ThreeWay)
 from epistemetry.design.replay import Design, Exact, Order, Run, Truth, random_orders, replay
 from epistemetry.design.screen import (Arrived, Bootstrap, Decision, DropRule, MeanSoFar, NoVeto, Policy, Prefix,
-                                       ProportionalTo, Running, SameTarget, Screen, Stopped, ValueOfMoreUnits,
-                                       VetoBelow, advance)
+                                       ProportionalTo, Running, SameTarget, Screen, Seen, Stopped,
+                                       ValueOfMoreUnits, VetoBelow, advance)
 from epistemetry.stats.records import revive
 from tests.test_replay import VALUE_STOP, _arms, _golden_case, _identity, _per_arm
 
@@ -182,3 +184,45 @@ def test_functionals_that_read_other_columns_than_the_screen_s_are_refused() -> 
                               inner=20, blocks=5, draws=100)
     with pytest.raises(ValueError, match="outcome columns"):
         advance(Screen(policy=policy, drop=NoVeto(), seed=SEED), ledger=(), arrived=design.arrived(np.arange(u)))
+
+
+class _ByArm:
+    """Arm j's target: three-way calls at margin `margins[j]`, at one price."""
+
+    def __init__(self, margins: tuple[float, ...]) -> None:
+        self.margins = margins
+
+    def of(self, seen: Seen, *, arm: int) -> Priced:
+        return Priced(target=ThreeWay(margin=self.margins[arm]), price=1e-3)
+
+
+class _TargetSpy:
+    """A regret bound that records the target each reading was taken on."""
+
+    def __init__(self) -> None:
+        self.rule = ProbabilisticRegret(epsilon=0.5, delta=0.2, margin=StandardErrors(k=0.0))
+        self.targets: list[PricedTarget] = []
+
+    def reading(self, e: Evidence) -> dict[str, float]:
+        self.targets.append(e.target)
+        return self.rule.reading(e)
+
+    def met_reading(self, r: Mapping[str, float | None]) -> bool:
+        return self.rule.met_reading(r)
+
+    def record(self) -> dict[str, object]:
+        return self.rule.record()
+
+
+def test_a_regret_bound_reads_each_arm_s_own_target() -> None:
+    """With a target per arm, the regret a rule bounds is the arm's own, from its evidence: no rule pairs a target."""
+    u = 30
+    design = Design(outcomes=_arms([0.1, 0.0], [0.4, 0.4], u=u, seed=82), costs=np.ones((u, 2)),
+                    base_costs=np.zeros(u), covariates={})
+    spy = _TargetSpy()
+    policy = ValueOfMoreUnits(belief=Bootstrap(), functionals=_identity(1), target=_ByArm((0.1, 0.3)),
+                              horizons=(1, 4), step=1, cost=MeanSoFar(), stop=spy, floor=5, outer=50, inner=20,
+                              blocks=5, draws=200)
+    advance(Screen(policy=policy, drop=NoVeto(), seed=SEED), ledger=(), arrived=design.arrived(np.arange(u)))
+    margins = {t.target.margin for t in spy.targets if isinstance(t, Priced) and isinstance(t.target, ThreeWay)}
+    assert len(spy.targets) >= 2 and margins == {0.1, 0.3}

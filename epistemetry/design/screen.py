@@ -492,12 +492,12 @@ class SameTarget(Recordable, namespace="epistemetry"):
 class _Valued:
     """One arm's valuation at a decision: its horizons, each one's value at the arm's own predicted cost (a value does
     not depend on what it costs, so the base can be priced in later without valuing again), the draws its stop reads,
-    and the price of the target it was valued by. Not comparable with `==`: it holds an array."""
+    and the target it was valued by. Not comparable with `==`: it holds an array."""
 
     horizons: tuple[int, ...]
     valuations: tuple[Valuation, ...]
     draws: Float[np.ndarray, "d p"]
-    price: float
+    target: PricedTarget
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -605,7 +605,7 @@ class ValueOfMoreUnits(Recordable, namespace="epistemetry"):
         _, vals = kg_star(b, self._matrix, target, acts, rng=rng, outer=self.outer, inner=self.inner,
                           blocks=self.blocks)
         return _Valued(horizons=horizons, valuations=tuple(vals),
-                       draws=b.draw(self._matrix, rng, draws=self.draws), price=target.price)
+                       draws=b.draw(self._matrix, rng, draws=self.draws), target=target)
 
     def _base(self, seen: Seen, valued: _Valued) -> np.ndarray:
         """The base's predicted cost over each of `valued`'s horizons."""
@@ -616,8 +616,7 @@ class ValueOfMoreUnits(Recordable, namespace="epistemetry"):
         `rule` is met, with the reading that decided it."""
         vals = tuple(Valuation(label=v.label, value=v.value, se=v.se, cost=v.cost + float(x))
                      for v, x in zip(valued.valuations, extra, strict=True))
-        evidence = Evidence(valuations=vals, level=math.nan, level_se=math.nan, price=valued.price,
-                            draws=valued.draws)
+        evidence = Evidence(valuations=vals, target=valued.target, draws=valued.draws)
         reading = recorded(rule.reading(evidence))
         if rule.met_reading(reading):
             return _Take(units=0, reading=reading)

@@ -131,8 +131,8 @@ def test_stopping_at_its_price_stops_when_the_owner_expects_to_lose_by_measuring
     target = AdoptKeepAskByStake(rates=(0.01, 0.1), weights=(0.5, 0.5), uses=820.0)
     rule = ValueOfInformation(margin=StandardErrors(k=0.0))
     for value, cost in ((10.0, 100.0), (10.0, 200.0), (60.0, 1000.0), (54.0, 1000.0)):
-        evidence = Evidence(valuations=(Valuation(label="+1", value=value, se=0.0, cost=cost),), level=math.nan,
-                            level_se=math.nan, price=target.price, draws=np.zeros((1, 2)))
+        evidence = Evidence(valuations=(Valuation(label="+1", value=value, se=0.0, cost=cost),), target=target,
+                            draws=np.zeros((1, 2)))
         assert rule.met_reading(recorded(rule.reading(evidence))) == (value - target.price * cost < 0)
 
 

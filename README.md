@@ -330,8 +330,10 @@ functionals of the units (`docs/superpowers/specs/2026-10-11-decision-layer-desi
   correlation in that mean). Stopping is a replayable `StopRule`, judged from recorded `Evidence`:
   `ValueOfInformation(margin)` (no action is worth its cost at the target's price, which the evidence carries from
   the target and the reading records, so no stop holds a price that could disagree with its target's),
-  `AtLevel(level, margin)`, `ProbabilisticRegret(target, epsilon, delta, margin)` (Wilson's rule: the decision's
-  regret exceeds epsilon with probability at most delta, over the joint draws `Evidence` carries; every target's risk
+  `AtLevel(level, margin, blocks)` (the evidence's target's risk on its draws, by batch means),
+  `ProbabilisticRegret(epsilon, delta, margin)` (Wilson's rule: the decision's
+  regret exceeds epsilon with probability at most delta, over the joint draws `Evidence` carries, the decision the
+  evidence's own target, as every rule reads it; every target's risk
   is the mean of its `regret`), or `Observed(rules)` around any of them.
   `GittinsIndex` screens units by Weitzman's Pandora's-box index of each one's predictive draws.
 - **`calibrate`.** The structural core gives each functional a centre and a scale; its error *shape* comes from

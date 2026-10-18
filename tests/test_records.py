@@ -42,9 +42,9 @@ EXAMPLES: tuple[Recordable, ...] = (
     StandardErrors(k=2.0),
     BestArm(), ThreeWay(margin=0.5), LevelSet(threshold=-0.1), AdoptKeepAsk(low=0.01, high=0.1), STAKE,
     Priced(target=ThreeWay(margin=0.5), price=3e-5),
-    VALUE_STOP, AtLevel(level=0.05, margin=StandardErrors(k=0.0)),
-    ProbabilisticRegret(target=STAKE, epsilon=0.01, delta=0.05, margin=StandardErrors(k=2.0)),
-    Observed(rules=(VALUE_STOP, AtLevel(level=0.05, margin=StandardErrors(k=1.0)))),
+    VALUE_STOP, AtLevel(level=0.05, margin=StandardErrors(k=0.0), blocks=10),
+    ProbabilisticRegret(epsilon=0.01, delta=0.05, margin=StandardErrors(k=2.0)),
+    Observed(rules=(VALUE_STOP, AtLevel(level=0.05, margin=StandardErrors(k=1.0), blocks=10))),
     Surprise(bound=3.0), DecisionChange(), SettledFlip(confidence=0.9), LevelShift(fraction=0.1),
     CalibrationDrift(window=20, too_sure=0.5, too_unsure=0.9),
     AnyOf(rules=(Surprise(bound=3.0), DecisionChange())),
@@ -83,11 +83,11 @@ def test_a_record_is_the_qualified_class_name_and_every_field(x: Recordable) -> 
 
 
 def test_nested_objects_are_records_and_tuples_come_back_as_tuples() -> None:
-    rec = ProbabilisticRegret(target=STAKE, epsilon=0.01, delta=0.05, margin=StandardErrors(k=2.0)).record()
+    rec = SameTarget(target=STAKE).record()
     assert rec["target"] == {"type": "epistemetry.AdoptKeepAskByStake", "rates": [2e-6, 6e-6, 1.9e-5],
                              "weights": [0.25, 0.5, 0.25], "uses": 820.0}
     back = revive(json.loads(json.dumps(rec)))
-    assert isinstance(back, ProbabilisticRegret) and isinstance(back.target, AdoptKeepAskByStake)
+    assert isinstance(back, SameTarget) and isinstance(back.target, AdoptKeepAskByStake)
     assert isinstance(back.target.rates, tuple)
 
 
