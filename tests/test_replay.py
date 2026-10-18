@@ -10,7 +10,7 @@ from typing import NamedTuple
 import numpy as np
 import pytest
 
-from epistemetry.design.decide import (ASK, KEEP, AdoptKeepAsk, DrawTarget, Evidence, Observed, ProbabilisticRegret,
+from epistemetry.design.decide import (ASK, KEEP, AdoptKeepAsk, Evidence, Observed, Priced, ProbabilisticRegret,
                                        Recorded, StandardErrors, StopRule, ThreeWay, Valuation, ValueOfInformation,
                                        recorded)
 from epistemetry.design.replay import (STOP, AsksApart, Bootstrap, Decision, Design, DropRule, EveryArm, Exact,
@@ -239,7 +239,8 @@ def _clear_design(n: int, effect: float) -> Design:
 
 
 def _policy(stop: StopRule, *, price: float, floor: int, step: int) -> ValueOfMoreUnits:
-    return ValueOfMoreUnits(belief=Bootstrap(), functionals=np.eye(1), target=ThreeWay(margin=0.1, price=price),
+    return ValueOfMoreUnits(belief=Bootstrap(), functionals=np.eye(1),
+                            target=Priced(target=ThreeWay(margin=0.1), price=price),
                             horizons=(1, 4, 16), step=step, cost=MeanSoFar(), stop=EveryArm(rule=stop), floor=floor,
                             outer=200,
                             inner=50, blocks=10, draws=2000)
@@ -247,9 +248,6 @@ def _policy(stop: StopRule, *, price: float, floor: int, step: int) -> ValueOfMo
 
 #: The value-of-information stop, at whatever price its policy's target states.
 VALUE_STOP = ValueOfInformation(margin=StandardErrors(k=1.0))
-
-#: The price a target states where no stop reads it (a rule never met, or one that reads no price).
-UNREAD = 1.0
 
 
 def test_the_value_policy_stops_early_on_a_clear_effect_and_calls_it_right() -> None:
@@ -264,7 +262,7 @@ def test_the_value_policy_stops_early_on_a_clear_effect_and_calls_it_right() -> 
 
 def test_the_value_policy_observes_its_floor_first_and_everything_under_a_rule_never_met() -> None:
     d = _clear_design(30, effect=0.05)
-    free = _replay(d, _policy(Observed(rules=()), price=UNREAD, floor=5, step=16),
+    free = _replay(d, _policy(Observed(rules=()), price=1e-3, floor=5, step=16),
                   orders=random_orders(30, count=2, rng=np.random.default_rng(7)), rng=np.random.default_rng(8),
                   scoring=Exact(), drop=NoVeto())
     assert [o.units for o in free.runs] == [30, 30] and free.wrong == 0.0
@@ -332,8 +330,7 @@ def _golden_case(name: str, *, step: int) -> tuple[Design, ValueOfMoreUnits, Sco
     c3 = rng.uniform(1.0, 2.0, u)
     outcomes, costs = {"one": (one, c1), "pair": (np.column_stack([gain, extra]), c2), "two": (two, c3)}[name]
     price = {"one": 3e-3, "pair": 3e-4, "two": 2e-2}[name]
-    target: DrawTarget = (AdoptKeepAsk(low=0.01, high=0.1, price=price) if name == "pair"
-                          else ThreeWay(margin=0.1, price=price))
+    target = Priced(target=AdoptKeepAsk(low=0.01, high=0.1) if name == "pair" else ThreeWay(margin=0.1), price=price)
     policy = ValueOfMoreUnits(belief=Bootstrap(), functionals=np.eye(outcomes.shape[1]), target=target,
                               horizons=(1, 4, 16), step=step, cost=MeanSoFar(), stop=EveryArm(rule=VALUE_STOP), floor=5,
                               outer=200, inner=50, blocks=10, draws=1000)
@@ -444,7 +441,8 @@ def _arms(effects: list[float], noise: list[float], *, u: int, seed: int) -> np.
 
 
 def _per_arm(stop: StopRule, *, price: float, step: int, cost: MeanSoFar | _Recording) -> ValueOfMoreUnits:
-    return ValueOfMoreUnits(belief=Bootstrap(), functionals=np.eye(1), target=ThreeWay(margin=0.1, price=price),
+    return ValueOfMoreUnits(belief=Bootstrap(), functionals=np.eye(1),
+                            target=Priced(target=ThreeWay(margin=0.1), price=price),
                             horizons=(1, 4, 16), step=step, cost=cost, stop=EveryArm(rule=stop), floor=5, outer=200,
                             inner=50,
                             blocks=10, draws=1000)
@@ -474,7 +472,7 @@ def test_the_step_is_the_shortest_of_the_going_arms_best_horizons() -> None:
     design = Design(outcomes=_arms([0.1, 0.0], [0.4, 0.4], u=u, seed=23), costs=np.full((u, 2), 1.0),
                     base_costs=np.zeros(u))
     stop = _Readings(Observed(rules=()))
-    spy = _Takes(_per_arm(stop, price=UNREAD, step=100, cost=MeanSoFar()))
+    spy = _Takes(_per_arm(stop, price=1e-3, step=100, cost=MeanSoFar()))
     _replay(design, spy, orders=random_orders(u, count=2, rng=np.random.default_rng(24)),
            rng=np.random.default_rng(25), scoring=Exact(), drop=NoVeto())
 
@@ -539,7 +537,8 @@ def test_the_base_is_charged_to_the_last_live_arm_alone() -> None:
     stops at once, where with it free it goes on."""
     u, at = 40, 8
     policy = ValueOfMoreUnits(belief=Bootstrap(), functionals=np.array([[1.0, 0.0]]),
-                              target=ThreeWay(margin=0.1, price=1e-4), horizons=(1, 4, 16), step=1, cost=MeanSoFar(),
+                              target=Priced(target=ThreeWay(margin=0.1), price=1e-4), horizons=(1, 4, 16), step=1,
+                              cost=MeanSoFar(),
                               stop=EveryArm(rule=VALUE_STOP), floor=5, outer=200, inner=50, blocks=10, draws=1000)
     left_by: set[str] = set()
     for seed in range(40, 48):
@@ -585,7 +584,7 @@ class _PerArm:
 
     def of(self, seen: Seen, *, arm: int) -> StopRule:
         self.asked.append((arm, len(seen.base), seen.live))
-        met = ProbabilisticRegret(target=ThreeWay(margin=0.1, price=UNREAD), epsilon=1e9, delta=0.5,
+        met = ProbabilisticRegret(target=ThreeWay(margin=0.1), epsilon=1e9, delta=0.5,
                                   margin=StandardErrors(k=0.0))
         return met if arm == 0 else Observed(rules=())
 
@@ -598,7 +597,8 @@ def test_each_arm_is_judged_by_its_own_rule_chosen_from_what_was_seen() -> None:
     design = Design(outcomes=_arms([0.1, 0.1], [0.4, 0.4], u=u, seed=50), costs=np.ones((u, 2)),
                     base_costs=np.zeros(u))
     rules = _PerArm()
-    policy = ValueOfMoreUnits(belief=Bootstrap(), functionals=np.eye(1), target=ThreeWay(margin=0.1, price=UNREAD),
+    policy = ValueOfMoreUnits(belief=Bootstrap(), functionals=np.eye(1),
+                              target=Priced(target=ThreeWay(margin=0.1), price=1e-3),
                               horizons=(1, 4, 16), step=4, cost=MeanSoFar(), stop=rules, floor=5, outer=200,
                               inner=50, blocks=10, draws=1000)
     orders = [Order(units=np.arange(u), rng=np.random.default_rng(51))]
@@ -650,8 +650,9 @@ def test_the_value_policy_s_fields_are_keyword_only() -> None:
     """Twelve required fields, several of one type (outer, inner; step, floor): positionally they could be swapped
     silently."""
     with pytest.raises(TypeError):
-        ValueOfMoreUnits(Bootstrap(), np.eye(1), ThreeWay(margin=0.1, price=1e-3), (1, 4), 1,  # type: ignore[call-arg]
-                         MeanSoFar(), EveryArm(rule=VALUE_STOP), 5, 200, 50, 10, 1000)
+        ValueOfMoreUnits(Bootstrap(), np.eye(1),  # type: ignore[call-arg]
+                         Priced(target=ThreeWay(margin=0.1), price=1e-3), (1, 4), 1, MeanSoFar(),
+                         EveryArm(rule=VALUE_STOP), 5, 200, 50, 10, 1000)
 
 
 def test_each_order_s_run_draws_from_a_copy_of_its_own_stream_and_the_truth_from_its_own() -> None:

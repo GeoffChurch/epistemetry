@@ -21,6 +21,7 @@ from epistemetry.design.decide import (
     Evidence,
     LevelSet,
     Observed,
+    Priced,
     StandardErrors,
     ThreeWay,
     Valuation,
@@ -32,9 +33,6 @@ from epistemetry.design.decide import (
     value,
 )
 from epistemetry.stats.records import revive
-
-#: The price the targets below state where no stop reads it (a risk, a value or KG*'s pick, which no price enters).
-UNREAD = 1.0
 
 GH_X, GH_W = np.polynomial.hermite_e.hermegauss(80)
 GH_W = GH_W / GH_W.sum()
@@ -59,7 +57,7 @@ def test_best_arm_value_is_the_knowledge_gradient() -> None:
     rev = _rev(mu, [0.8, 0.6, 0.9], [0.8 - s2, 0.6, 0.9])
     z = -abs(mu[0] - max(mu[1:])) / math.sqrt(s2)
     kg = math.sqrt(s2) * (z * norm.cdf(z) + norm.pdf(z))
-    v, se = _value(BestArm(price=UNREAD), rev, 0)
+    v, se = _value(BestArm(), rev, 0)
     assert abs(v - kg) < 4 * se + 1e-3, (v, kg, se)
 
 
@@ -73,7 +71,7 @@ def test_three_way_value_matches_its_gauss_hermite_integral() -> None:
     d, v_now, v_after, margin = 0.35, 0.09, 0.02, 0.5
     expected = _three_way_risk(d, v_now, margin) - sum(
         w * _three_way_risk(d + math.sqrt(v_now - v_after) * x, v_after, margin) for x, w in zip(GH_X, GH_W))
-    v, se = _value(ThreeWay(margin=margin, price=UNREAD), _rev([d], [v_now], [v_after]), 1)
+    v, se = _value(ThreeWay(margin=margin), _rev([d], [v_now], [v_after]), 1)
     assert abs(v - expected) < 4 * se + 2e-3, (v, expected, se)
 
 
@@ -84,12 +82,12 @@ def test_level_set_value_matches_its_gauss_hermite_integral() -> None:
     m, v_now, v_after = 0.1, 0.04, 0.01
     expected = risk(m, v_now) - sum(w * risk(m + math.sqrt(v_now - v_after) * x, v_after)
                                     for x, w in zip(GH_X, GH_W))
-    v, se = _value(LevelSet(threshold=0.2, price=UNREAD), _rev([m], [v_now], [v_after]), 2)
+    v, se = _value(LevelSet(threshold=0.2), _rev([m], [v_now], [v_after]), 2)
     assert abs(v - expected) < 4 * se + 2e-3, (v, expected, se)
 
 
 def test_an_action_that_adds_nothing_is_worth_nothing() -> None:
-    v, se = _value(BestArm(price=UNREAD), _rev([0.1, 0.0], [0.5, 0.5], [0.5, 0.5]), 3)
+    v, se = _value(BestArm(), _rev([0.1, 0.0], [0.5, 0.5], [0.5, 0.5]), 3)
     assert abs(v) < 4 * se + 1e-9
 
 
@@ -109,7 +107,7 @@ def test_kg_star_picks_the_best_value_per_cost_and_reports_every_action() -> Non
     b = _belief()
     cheap = Action(label="unit0", take=np.array([False, False, True, False]), cost=1.0)
     dear = Action(label="unit1", take=np.array([False, False, False, True]), cost=50.0)
-    pick, vals = kg_star(b, np.eye(2), BestArm(price=UNREAD), [cheap, dear], rng=np.random.default_rng(4), outer=2000,
+    pick, vals = kg_star(b, np.eye(2), BestArm(), [cheap, dear], rng=np.random.default_rng(4), outer=2000,
                          inner=200, blocks=20)
     assert pick.label == "unit0"
     assert {v.label for v in vals} == {"unit0", "unit1"}
@@ -133,7 +131,7 @@ def test_precedence_refuses_a_measurement_before_its_predecessor() -> None:
                         present=np.array([True, False, False, False]), predecessor=b.predecessor)
     jump = Action(label="unit1 later", take=np.array([False, False, False, True]), cost=1.0)
     with pytest.raises(ValueError, match="predecessor"):
-        kg_star(b0, np.eye(2), BestArm(price=UNREAD), [jump], rng=np.random.default_rng(5), outer=100, inner=20,
+        kg_star(b0, np.eye(2), BestArm(), [jump], rng=np.random.default_rng(5), outer=100, inner=20,
                 blocks=4)
 
 
@@ -186,7 +184,7 @@ def test_greedy_batch_of_one_is_kg_star() -> None:
     from epistemetry.design.decide import greedy_batch
     b, acts = _three_units()
     never = ValueOfInformation(margin=StandardErrors(k=0.0))
-    cheap = BestArm(price=1e-12)                                     # every action is worth its cost: never met
+    cheap = Priced(target=BestArm(), price=1e-12)                    # every action is worth its cost: never met
     single, _ = kg_star(b, np.eye(3), cheap, acts, rng=np.random.default_rng(6), outer=2000, inner=200,
                         blocks=20)
     batch = greedy_batch(b, np.eye(3), cheap, acts, never, capacity=1, rng=np.random.default_rng(6),
@@ -198,7 +196,8 @@ def test_greedy_batch_fills_capacity_without_repeating_an_action() -> None:
     from epistemetry.design.decide import greedy_batch
     b, acts = _three_units()
     never = ValueOfInformation(margin=StandardErrors(k=0.0))
-    batch = greedy_batch(b, np.eye(3), BestArm(price=1e-12), acts, never, capacity=3, rng=np.random.default_rng(7),
+    batch = greedy_batch(b, np.eye(3), Priced(target=BestArm(), price=1e-12), acts, never, capacity=3,
+                         rng=np.random.default_rng(7),
                          outer=2000, inner=200, blocks=20)
     labels = [p.action.label for p in batch]
     assert len(labels) == 3 and len(set(labels)) == 3
@@ -208,7 +207,7 @@ def test_greedy_batch_stops_filling_when_the_rule_is_met() -> None:
     from epistemetry.design.decide import greedy_batch
     b, acts = _three_units()
     stop = ValueOfInformation(margin=StandardErrors(k=0.0))
-    dear = BestArm(price=10.0)                                       # nothing is worth 10 per unit cost
+    dear = Priced(target=BestArm(), price=10.0)                      # nothing is worth 10 per unit cost
     assert greedy_batch(b, np.eye(3), dear, acts, stop, capacity=3, rng=np.random.default_rng(8),
                         outer=500, inner=100, blocks=10) == []
 
@@ -227,7 +226,7 @@ def test_a_gaussian_belief_s_values_and_draws_are_unchanged_by_the_revision_prot
     from epistemetry.design.decide import greedy_batch
     b, acts = _three_units()
     rng = np.random.default_rng(11)
-    pick, vals = kg_star(b, np.eye(3), BestArm(price=UNREAD), acts, rng=rng, outer=64, inner=32, blocks=4)
+    pick, vals = kg_star(b, np.eye(3), BestArm(), acts, rng=rng, outer=64, inner=32, blocks=4)
     assert pick.label == "unit0"
     np.testing.assert_allclose([(v.value, v.se) for v in vals],
                                [(0.0486102499447716, 0.0056041340688919574),
@@ -235,7 +234,7 @@ def test_a_gaussian_belief_s_values_and_draws_are_unchanged_by_the_revision_prot
                                 (0.069327081612906, 0.006230131680626692)], rtol=1e-12)
     assert rng.random() == pytest.approx(0.39731505992622806, rel=1e-15)
     rng = np.random.default_rng(12)
-    batch = greedy_batch(b, np.eye(3), ThreeWay(margin=0.1, price=1e-12), acts,
+    batch = greedy_batch(b, np.eye(3), Priced(target=ThreeWay(margin=0.1), price=1e-12), acts,
                          ValueOfInformation(margin=StandardErrors(k=0.0)), capacity=3, rng=rng, outer=64, inner=32,
                          blocks=4)
     assert [p.action.label for p in batch] == ["unit0", "unit1", "unit2"]
@@ -253,7 +252,7 @@ def test_kg_star_values_every_action_on_common_random_numbers() -> None:
     same valuation, exactly."""
     b, acts = _three_units()
     twin = Action(label="unit0 again", take=acts[0].take, cost=acts[0].cost)
-    _, vals = kg_star(b, np.eye(3), BestArm(price=UNREAD), [acts[0], acts[1], twin], rng=np.random.default_rng(14),
+    _, vals = kg_star(b, np.eye(3), BestArm(), [acts[0], acts[1], twin], rng=np.random.default_rng(14),
                       outer=64, inner=32, blocks=4)
     assert (vals[0].value, vals[0].se) == (vals[2].value, vals[2].se)
     assert vals[1].value != vals[0].value
@@ -280,19 +279,28 @@ def test_evidence_compares_by_value() -> None:
 
 
 # ---- the stop's price is its target's (GeoffChurch/epistemetry#6) ---------------------------------------------------
-# What a unit of cost is worth in a target's risk units belongs with the target: the evidence carries it from the
-# target, and the stop reads it there, so no stop can be paired with another target's price.
+# What a unit of cost is worth in a target's risk units belongs with the target a stop reads: the evidence carries it
+# from that target, and the stop reads it there, so no stop can be paired with another target's price. Only a target
+# a stop reads carries one (`PricedTarget`): `Priced` states it beside any target, and `AdoptKeepAskByStake` derives
+# its own; a target that only decides or computes a risk has none.
 
-def test_every_target_states_its_price_positive_and_finite() -> None:
-    assert ThreeWay(margin=0.1, price=0.01).price == 0.01
-    builds = (lambda p: BestArm(price=p), lambda p: ThreeWay(margin=0.1, price=p),
-              lambda p: LevelSet(threshold=0.0, price=p), lambda p: AdoptKeepAsk(low=0.01, high=0.1, price=p))
-    for build in builds:
-        for bad in (0.0, -1.0, math.inf, math.nan):
-            with pytest.raises(ValueError, match="price"):
-                build(bad)
-    with pytest.raises(TypeError):
-        ThreeWay(margin=0.1)                                                   # type: ignore[call-arg]
+def test_a_priced_target_is_its_target_with_a_price() -> None:
+    inner = ThreeWay(margin=0.1)
+    priced = Priced(target=inner, price=0.01)
+    draws = np.random.default_rng(17).normal(0.05, 0.2, size=(3, 50, 2))
+    np.testing.assert_array_equal(priced.risk(draws), inner.risk(draws))
+    np.testing.assert_array_equal(priced.regret(draws), inner.regret(draws))
+    np.testing.assert_array_equal(priced.decide(draws[0]), inner.decide(draws[0]))
+    assert priced.price == 0.01
+    assert revive(priced.record()) == priced
+
+
+def test_a_price_is_positive_and_finite_and_only_a_priced_target_has_one() -> None:
+    for bad in (0.0, -1.0, math.inf, math.nan):
+        with pytest.raises(ValueError, match="price"):
+            Priced(target=BestArm(), price=bad)
+    for plain in (BestArm(), ThreeWay(margin=0.1), LevelSet(threshold=0.0), AdoptKeepAsk(low=0.01, high=0.1)):
+        assert "price" not in {f.name for f in dataclasses.fields(plain)}
 
 
 def test_value_of_information_holds_no_price_and_reads_the_evidence_s() -> None:
@@ -335,6 +343,6 @@ class _Spy:
 def test_greedy_batch_prices_its_stop_at_its_target_s_price() -> None:
     b, acts = _three_units()
     spy = _Spy(ValueOfInformation(margin=StandardErrors(k=0.0)))
-    greedy_batch(b, np.eye(3), ThreeWay(margin=0.1, price=0.0123), acts, spy, capacity=3,
+    greedy_batch(b, np.eye(3), Priced(target=ThreeWay(margin=0.1), price=0.0123), acts, spy, capacity=3,
                  rng=np.random.default_rng(16), outer=64, inner=32, blocks=4)
     assert spy.readings and all(r["price"] == 0.0123 for r in spy.readings)

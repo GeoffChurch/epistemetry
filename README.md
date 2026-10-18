@@ -316,13 +316,14 @@ functionals of the units (`docs/superpowers/specs/2026-10-11-decision-layer-desi
 
 - **The belief** is any `epistemetry.stats.belief.Belief` (below, in `stats`): `decide` reads a belief only through
   that protocol, so the same targets, policies and stopping rules serve every belief that meets it.
-- **`decide`.** A target is a risk on joint draws of the functionals a decision reads, with its `price`, what a unit
-  of cost is worth in that risk's units: `BestArm(price)`, `ThreeWay(margin, price)` (better, worse or within the
-  margin), `LevelSet(threshold, price)`, `AdoptKeepAsk(low, high, price)` (adopt an arm whose gain is worth its extra
-  cost at every rate in a bracket, keep the base at none, ask the owner when the call turns on the rate),
-  `AdoptKeepAskByStake(rates, weights, uses)` (the same calls judged by what a wrong one loses, |gain - rate x extra
-  cost| averaged over the bracket's weighted rate points and summed over the `uses` the call governs, an ask free and
-  answered at the true rate; its loss holds the owner's exchange, so it derives its price, the mean rate). An action's
+- **`decide`.** A target is a risk on joint draws of the functionals a decision reads: `BestArm`,
+  `ThreeWay(margin)` (better, worse or within the margin), `LevelSet(threshold)`, `AdoptKeepAsk(low, high)` (adopt an
+  arm whose gain is worth its extra cost at every rate in a bracket, keep the base at none, ask the owner when the
+  call turns on the rate), `AdoptKeepAskByStake(rates, weights, uses)` (the same calls judged by what a wrong one
+  loses, |gain - rate x extra cost| averaged over the bracket's weighted rate points and summed over the `uses` the
+  call governs, an ask free and answered at the true rate). A target a stop reads is a `PricedTarget`, with its
+  `price`, what a unit of cost is worth in its risk's units: `Priced(target, price)` states one beside any target, and
+  `AdoptKeepAskByStake`, whose loss holds the owner's exchange, derives its own, the mean rate. An action's
   `value` is the risk now minus the expected risk after it. `kg_star` picks the action with the most value per unit
   cost over a menu that includes several horizons per unit, under `Precedence`. `greedy_batch` fills parallel
   capacity, treating pending measurements as taken at their predictive mean (the kriging believer, with the noise

@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 from epistemetry.design.decide import (ADOPT, ASK, KEEP, Action, AdoptKeepAsk, AdoptKeepAskByStake, Evidence,
-                                       StandardErrors, Valuation, ValueOfInformation, kg_star, recorded)
+                                       PricedTarget, StandardErrors, Valuation, ValueOfInformation, kg_star, recorded)
 from epistemetry.stats.urn import FinitePopulation
 
 ENDS = AdoptKeepAskByStake(rates=(0.01, 0.1), weights=(0.5, 0.5), uses=1.0)
@@ -52,7 +52,7 @@ def test_a_call_that_turns_on_the_rate_is_asked() -> None:
 def test_on_decisive_data_it_calls_as_adopt_keep_ask_does() -> None:
     """With the bracket's ends among its rate points, an exactly known arm gets AdoptKeepAsk's call (the net value
     is linear in the rate, so a call holds over the bracket exactly when it holds at both ends)."""
-    zero_one = AdoptKeepAsk(low=0.01, high=0.1, price=1.0)          # its price is not read: only its calls are
+    zero_one = AdoptKeepAsk(low=0.01, high=0.1)
     inner = AdoptKeepAskByStake(rates=(0.01, 0.03, 0.1), weights=(0.25, 0.5, 0.25), uses=1.0)
     for gains, extras in (([2.0, 0.5, -0.1], [10.0, 10.0, 10.0]), ([0.0, -0.5], [-10.0, -10.0])):
         exact = _draws((gains, extras))
@@ -119,7 +119,7 @@ def test_the_risk_is_the_loss_over_every_use_the_call_governs() -> None:
 
 
 def test_its_price_is_the_weighted_mean_rate() -> None:
-    skewed = AdoptKeepAskByStake(rates=(0.01, 0.1), weights=(0.9, 0.1), uses=820.0)
+    skewed: PricedTarget = AdoptKeepAskByStake(rates=(0.01, 0.1), weights=(0.9, 0.1), uses=820.0)  # priced natively
     assert skewed.price == pytest.approx(0.9 * 0.01 + 0.1 * 0.1)
 
 

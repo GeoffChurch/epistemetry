@@ -15,7 +15,8 @@ import pytest
 
 from epistemetry.design import decide, escalate, replay
 from epistemetry.design.decide import (AdoptKeepAsk, AdoptKeepAskByStake, AtLevel, BestArm, GittinsIndex, LevelSet,
-                                       Observed, ProbabilisticRegret, StandardErrors, ThreeWay, ValueOfInformation)
+                                       Observed, Priced, ProbabilisticRegret, StandardErrors, ThreeWay,
+                                       ValueOfInformation)
 from epistemetry.design.escalate import (AnyOf, CalibrationDrift, DecisionChange, LevelShift, SettledFlip, Surprise)
 from epistemetry.design.replay import AsksApart, Bootstrap, EveryArm, Exact, MeanSoFar, NoVeto, VetoBelow
 from epistemetry.ratings import spread_priors
@@ -29,8 +30,8 @@ VALUE_STOP = ValueOfInformation(margin=StandardErrors(k=1.0))
 #: One instance of every recordable configuration class, nested ones included.
 EXAMPLES: tuple[Recordable, ...] = (
     StandardErrors(k=2.0),
-    BestArm(price=3e-5), ThreeWay(margin=0.5, price=3e-5), LevelSet(threshold=-0.1, price=3e-5),
-    AdoptKeepAsk(low=0.01, high=0.1, price=3e-5), STAKE,
+    BestArm(), ThreeWay(margin=0.5), LevelSet(threshold=-0.1), AdoptKeepAsk(low=0.01, high=0.1), STAKE,
+    Priced(target=ThreeWay(margin=0.5), price=3e-5),
     VALUE_STOP, AtLevel(level=0.05, margin=StandardErrors(k=0.0)),
     ProbabilisticRegret(target=STAKE, epsilon=0.01, delta=0.05, margin=StandardErrors(k=2.0)),
     Observed(rules=(VALUE_STOP, AtLevel(level=0.05, margin=StandardErrors(k=1.0)))),

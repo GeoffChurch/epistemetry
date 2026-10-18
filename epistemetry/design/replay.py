@@ -40,7 +40,7 @@ marginal cost its `CostModel` predicts. An arm goes on while its rule, read over
 met (the reading recorded is the one that decided: for an arm that would go on alone, the one priced with the base),
 and every arm observes at most `step` units before deciding again. The rule is chosen per arm at each decision
 from what has been paid for (`StopOf`; `EveryArm` is one rule for all), but the price it compares a value per cost
-against is the target's (`epistemetry.design.decide.DrawTarget.price`), carried to it in the evidence, so no arm's
+against is the target's (`epistemetry.design.decide.PricedTarget.price`), carried to it in the evidence, so no arm's
 rule can hold a price of its own that disagrees with the target its values are of. A settled arm's value is near
 zero, so it stops by itself: there is no confidence threshold. This needs the target's risk to be the sum of the
 arms' own terms, and that is how it is stated rather than assumed: the policy's target is ONE arm's, applied to that
@@ -66,7 +66,7 @@ import numpy as np
 
 from epistemetry._shape import Float, Int
 from epistemetry._values import ByValue
-from epistemetry.design.decide import (Action, DrawTarget, Evidence, Recorded, StopRule, Valuation, best_per_cost,
+from epistemetry.design.decide import (Action, Evidence, PricedTarget, Recorded, StopRule, Valuation, best_per_cost,
                                        kg_star, recorded)
 from epistemetry.stats.belief import Belief
 from epistemetry.stats.records import Recordable
@@ -543,7 +543,7 @@ class ValueOfMoreUnits:
 
     belief: BeliefOf
     functionals: Float[np.ndarray, "p c"]
-    target: DrawTarget
+    target: PricedTarget
     horizons: tuple[int, ...]
     step: int
     cost: CostModel

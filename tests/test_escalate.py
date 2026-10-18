@@ -14,9 +14,6 @@ from epistemetry.design.escalate import (AnyOf, CalibrationDrift, DecisionChange
                                          outcome)
 from epistemetry.stats.belief import LinearGaussian
 
-#: The price the targets here state; no stop here compares a value per cost against it.
-UNREAD = 1.0
-
 
 def _outcome(z, *, before=(0,), after=(0,), level_before=1.0, level_after=1.0, recent=()) -> Outcome:
     return Outcome(label="m", z=np.array(z, dtype=float), decided_before=np.array(before),
@@ -97,7 +94,7 @@ def test_an_outcome_standardizes_each_result_by_the_belief_before_it_and_compare
     yes; the level (the call's risk) falls."""
     before, after = _one_unit(np.nan, present=False), _one_unit(8.0, present=True)
     take = np.array([True])
-    o = outcome(before, after, take, target=LevelSet(threshold=1.0, price=UNREAD), functionals=np.eye(1),
+    o = outcome(before, after, take, target=LevelSet(threshold=1.0), functionals=np.eye(1),
                 rng=np.random.default_rng(0), draws=4000, recent_z=np.array([0.3]), label="unit 0")
     assert o.z.tolist() == pytest.approx([4.0])
     assert o.decided_before.tolist() == [False] and o.decided_after.tolist() == [True]
@@ -123,7 +120,7 @@ def test_an_outcome_records_each_call_s_confidence_before_the_result() -> None:
     """The share of the draws before the result whose own decision is the decided one: one unit N(0, 4) against the
     level 1 is decided `not above` with probability P(X <= 1) = 0.69."""
     before, after = _one_unit(np.nan, present=False), _one_unit(8.0, present=True)
-    o = outcome(before, after, np.array([True]), target=LevelSet(threshold=1.0, price=UNREAD), functionals=np.eye(1),
+    o = outcome(before, after, np.array([True]), target=LevelSet(threshold=1.0), functionals=np.eye(1),
                 rng=np.random.default_rng(0), draws=20000, recent_z=np.array([]), label="u")
     assert o.confidence_before.tolist() == pytest.approx([0.6915], abs=0.01)
 

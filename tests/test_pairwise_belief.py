@@ -14,9 +14,6 @@ from epistemetry.ratings.pairwise import Comparison, ComparisonData, Design, Pai
 from epistemetry.ratings.selection import Candidate, PairwiseBelief, PercentileVariance
 from tests.pairwise_sim import data_of, simulate
 
-#: The price the targets here state; no stop here compares a value per cost against it.
-UNREAD = 1.0
-
 INST = "instrument0"
 
 
@@ -114,7 +111,7 @@ def test_kg_star_values_comparisons_on_the_pairwise_belief() -> None:
     centre, _ = b.moments(contrast)
     one = np.arange(len(scaled)) == 0                      # the first candidate compares the first two items
     acts = [Action(label="dear", take=one, cost=2.0), Action(label="cheap", take=one, cost=1.0)]
-    pick, vals = kg_star(b, contrast, LevelSet(threshold=float(centre[0]), price=UNREAD), acts,
+    pick, vals = kg_star(b, contrast, LevelSet(threshold=float(centre[0])), acts,
                          rng=np.random.default_rng(3), outer=400, inner=200, blocks=10)
     assert pick.label == "cheap" and vals[1].value > 4 * vals[1].se
 
