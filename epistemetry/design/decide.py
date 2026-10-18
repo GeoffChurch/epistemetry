@@ -11,11 +11,17 @@ max of sample means (`BestArm`) is biased up by ~sigma / sqrt(d) after but not i
 that adds nothing came out worth +7 standard errors (measured). Shared, the bias enters now and after alike and
 cancels. The standard error is by batch means over blocks of outer draws, as `selection.level_reading` does.
 
-A target's risk is in its own units, which a stopping rule's price converts a unit of cost into: the probability of
-a wrong class for `ThreeWay`, `LevelSet` and `AdoptKeepAsk`, and an opportunity loss in the functionals' units for
-`BestArm` and `AdoptKeepAskByStake` (what a wrong call forgoes, so a near-tie risks little). For the first four the
-price is the owner's to state, a preference between a unit of cost and a unit of risk; `AdoptKeepAskByStake`'s loss
-already holds the owner's exchange between gain and cost, so it carries its price (`AdoptKeepAskByStake.price`).
+A target's risk is in its own units, and its PRICE is what a unit of cost is worth in them: the probability of a
+wrong class for `ThreeWay`, `LevelSet` and `AdoptKeepAsk`, and an opportunity loss in the functionals' units for
+`BestArm` and `AdoptKeepAskByStake` (what a wrong call forgoes, so a near-tie risks little). The price is the
+target's, not a stopping rule's: whoever builds the `Evidence` a rule reads takes the price from the target the
+values were computed for, and `ValueOfInformation` holds none of its own and records the one it compared against in
+its reading. So no stop can be paired with another target's price (GeoffChurch/reblock once priced a stop at a
+per-use rate beside a target whose risk was over 820 uses, and its screens ran past their stops), and a verdict is
+still re-derived from the rule's record and its reading alone. For the first four targets the price is the owner's
+to state, a preference between a unit of cost and a unit of risk, so it is a required field;
+`AdoptKeepAskByStake`'s loss already holds the owner's exchange between gain and cost, so it derives its price from
+its rates.
 
 Every target, stopping rule and escalation rule here records itself as data and is rebuilt from that record
 (`epistemetry.stats.records`), so a verdict stored with its rule's record is re-derived from it alone.
@@ -54,7 +60,14 @@ Recorded = Mapping[str, float | None]
 # ---- targets -------------------------------------------------------------------------------------------------------
 
 class DrawTarget(Protocol):
-    """A decision on functionals, judged by a risk computed from joint draws."""
+    """A decision on functionals, judged by a risk computed from joint draws, with the price of a unit of cost in that
+    risk's units."""
+
+    @property
+    def price(self) -> float:
+        """What a unit of cost is worth in this target's risk units: what a stopping rule compares an action's value
+        per cost against."""
+        ...
 
     def risk(self, draws: np.ndarray) -> np.ndarray:
         """(..., d, p) draws of p functionals -> (...) risks: the mean of `regret`."""
@@ -72,7 +85,13 @@ class DrawTarget(Protocol):
 @dataclass(frozen=True, kw_only=True)
 class BestArm(Recordable):
     """Choose the functional with the highest value; the risk is the expected opportunity loss E[max] - max E. Its
-    value under a Bayesian revision is the knowledge gradient (Frazier, Powell, Dayanik 2008)."""
+    value under a Bayesian revision is the knowledge gradient (Frazier, Powell, Dayanik 2008). `price` is what a unit
+    of cost is worth in the functionals' units."""
+
+    price: float
+
+    def __post_init__(self) -> None:
+        _positive("price", self.price)
 
     def risk(self, draws: np.ndarray) -> np.ndarray:
         return np.asarray(draws.max(-1).mean(-1) - draws.mean(-2).max(-1))
@@ -88,12 +107,15 @@ class BestArm(Recordable):
 @dataclass(frozen=True, kw_only=True)
 class ThreeWay(Recordable):
     """Class each functional worse (<= -margin), within, or better (>= margin); the risk is the sum over
-    functionals of 1 - the likeliest class's probability."""
+    functionals of 1 - the likeliest class's probability. `price` is what a unit of cost is worth in that
+    probability."""
 
     margin: float
+    price: float
 
     def __post_init__(self) -> None:
         _positive("margin", self.margin)
+        _positive("price", self.price)
 
     def _fractions(self, draws: np.ndarray) -> np.ndarray:
         worse = (draws <= -self.margin).mean(-2)
@@ -114,13 +136,16 @@ class ThreeWay(Recordable):
 
 @dataclass(frozen=True, kw_only=True)
 class LevelSet(Recordable):
-    """Class each functional above or not above `threshold`; the risk is the sum of the minority probabilities."""
+    """Class each functional above or not above `threshold`; the risk is the sum of the minority probabilities.
+    `price` is what a unit of cost is worth in that probability."""
 
     threshold: float
+    price: float
 
     def __post_init__(self) -> None:
         if not math.isfinite(self.threshold):
             raise ValueError(f"threshold must be finite, got {self.threshold}")
+        _positive("price", self.price)
 
     def risk(self, draws: np.ndarray) -> np.ndarray:
         above = (draws > self.threshold).mean(-2)
@@ -148,14 +173,18 @@ class AdoptKeepAsk(Recordable):
     costs in the same order: 2m of them for m arms. Arm j is worth adopting at rate r when g_j > r c_j, which is
     linear in r, so it holds at every rate in the bracket exactly when it holds at both ends; a cheaper arm (c_j < 0)
     may be adopted at a small loss. Each arm's decision is its likeliest call (`KEEP`, `ASK`, `ADOPT`), and the risk
-    the sum over arms of the probability of the other calls, as `ThreeWay`'s."""
+    the sum over arms of the probability of the other calls, as `ThreeWay`'s. `price` is what a unit of cost is worth
+    in that probability: the owner's preference, which the bracket does not imply (`AdoptKeepAskByStake` derives
+    its own)."""
 
     low: float
     high: float
+    price: float
 
     def __post_init__(self) -> None:
         if not (math.isfinite(self.low) and math.isfinite(self.high) and 0.0 <= self.low < self.high):
             raise ValueError(f"the rate bracket must be finite, with 0 <= low < high; got [{self.low}, {self.high}]")
+        _positive("price", self.price)
 
     def _calls(self, draws: np.ndarray) -> np.ndarray:
         """(..., d, 2m) draws -> (..., d, m): each draw's call per arm."""
@@ -202,7 +231,7 @@ class AdoptKeepAskByStake(Recordable):
     (the risk now minus the expected risk after), and the target carries its own price (`price`), the exchange a
     stopping rule needs: what a unit of cost is worth in that gain. At the owner's rate r it is r, by the rate's
     definition; the owner's rate is one of the points, with its weight, and the cost is linear in r, so the expected
-    worth is exactly the mean rate sum_r w_r r. `ValueOfInformation(price=target.price, ...)` then stops when every
+    worth is exactly the mean rate sum_r w_r r. `ValueOfInformation` on this target's evidence then stops when every
     measurement's expected utility to the owner, its value less its cost at the true rate, is negative. The price is
     derived, not stated beside the target, so the loss and its exchange cannot disagree.
 
@@ -361,7 +390,8 @@ def greedy_batch(b: Belief[T], functionals: Float[np.ndarray, "p n"], target: Dr
     """Fill up to `capacity` slots (free GPUs, say) greedily: each pick the best value per cost given the picks
     before it as pending (`Belief.believe`), until the capacity is full, nothing measures anything new, or `stop` is
     met on what remains. A Gaussian belief's covariance after a batch does not depend on its outcomes, so the
-    approximation is only in valuing each pick by its own information rather than the batch's joint value."""
+    approximation is only in valuing each pick by its own information rather than the batch's joint value. `stop`
+    reads the values at `target`'s price."""
     if capacity < 1:
         raise ValueError(f"capacity must be at least 1, got {capacity}")
     picks: list[Pick] = []
@@ -373,7 +403,7 @@ def greedy_batch(b: Belief[T], functionals: Float[np.ndarray, "p n"], target: Dr
             break
         best, vals = kg_star(believed, functionals, target, [a for _, a in offered], rng=rng, outer=outer,
                              inner=inner, blocks=blocks)
-        evidence = Evidence(valuations=tuple(vals), level=math.nan, level_se=math.nan,
+        evidence = Evidence(valuations=tuple(vals), level=math.nan, level_se=math.nan, price=target.price,
                             draws=believed.draw(functionals, rng, draws=inner))
         if stop.met_reading(recorded(stop.reading(evidence))):
             break
@@ -399,12 +429,14 @@ def recorded(reading: Mapping[str, float]) -> dict[str, float | None]:
 @dataclass(frozen=True, eq=False, kw_only=True)
 class Evidence(ByValue):
     """What a rule reads at one decision point: the actions' valuations, the target's level (NaN when not
-    computed), and the decision's joint draws now, d draws of the p functionals it reads (`Belief.draw`). Compared
+    computed), the target's price (`DrawTarget.price`, taken from the target the values are of, by whoever builds the
+    evidence), and the decision's joint draws now, d draws of the p functionals it reads (`Belief.draw`). Compared
     by value, its draws element by element (`ByValue`)."""
 
     valuations: tuple[Valuation, ...]
     level: float
     level_se: float
+    price: float
     draws: Float[np.ndarray, "d p"]
 
 
@@ -432,17 +464,16 @@ class StopRule(Protocol):
 
 @dataclass(frozen=True, kw_only=True)
 class ValueOfInformation(Recordable):
-    """Met when every valued action's value per cost, plus the margin, is below `price` (the exchange rate between
-    one unit of cost and the target's risk); nothing valued is never met."""
+    """Met when every valued action's value per cost, plus the margin, is below the target's price (the exchange rate
+    between one unit of cost and the target's risk, `Evidence.price`); nothing valued is never met. The rule holds no
+    price of its own, so it cannot be paired with another target's: its reading records the price it compared
+    against, and `met_reading` reads it from there, so the verdict is re-derived from the rule's record and the
+    reading alone."""
 
-    price: float
     margin: StandardErrors
 
-    def __post_init__(self) -> None:
-        _positive("price", self.price)
-
     def reading(self, e: Evidence) -> dict[str, float]:
-        out: dict[str, float] = {}
+        out: dict[str, float] = {"price": e.price}
         for v in e.valuations:
             out[f"value_per_cost[{v.label}]"] = v.value / v.cost
             out[f"value_per_cost_se[{v.label}]"] = v.se / v.cost
@@ -450,11 +481,12 @@ class ValueOfInformation(Recordable):
 
     def met_reading(self, r: Recorded) -> bool:
         labels = [k[len("value_per_cost["):-1] for k in r if k.startswith("value_per_cost[")]
-        if not labels:
+        price = r["price"]
+        if not labels or price is None:
             return False
         for lab in labels:
             v, se = r[f"value_per_cost[{lab}]"], r[f"value_per_cost_se[{lab}]"]
-            if v is None or se is None or not v + self.margin.k * se < self.price:
+            if v is None or se is None or not v + self.margin.k * se < price:
                 return False
         return True
 
@@ -554,8 +586,9 @@ class GittinsIndex(Recordable):
     """Screening by Pandora's-box indices (the spec's §2): open the unit whose reservation value is highest while it
     beats the best value found, and stop once the best found beats every unopened unit's index. For units whose
     values are independent this order is optimal among adaptive searches (Weitzman 1979). `price` converts the
-    consumer's cost unit (consumer: a GPU-second) into the value's. Compared with `kg_star` in the consumer's replay
-    before either becomes its default."""
+    consumer's cost unit (consumer: a GPU-second) into a unit's value, the units' own scale, which is not a target's
+    risk: a search over units has no `DrawTarget`, so its price is its own and stays here. Compared with `kg_star` in
+    the consumer's replay before either becomes its default."""
 
     price: float
 

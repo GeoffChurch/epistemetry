@@ -8,7 +8,10 @@ import pytest
 from epistemetry.design.decide import ADOPT, ASK, KEEP, Action, AdoptKeepAsk, kg_star
 from epistemetry.stats.urn import FinitePopulation
 
-T = AdoptKeepAsk(low=0.01, high=0.1)
+#: The price the targets here state; no stop here compares a value per cost against it.
+UNREAD = 1.0
+
+T = AdoptKeepAsk(low=0.01, high=0.1, price=UNREAD)
 
 
 def _exact(gains: list[float], extras: list[float]) -> np.ndarray:
@@ -39,7 +42,7 @@ def test_the_decision_is_each_arm_s_likeliest_call_and_the_risk_its_miss_probabi
 def test_the_bracket_must_be_ordered_and_the_functionals_paired() -> None:
     for low, high in ((0.1, 0.01), (-0.1, 0.1), (0.1, float("inf"))):
         with pytest.raises(ValueError, match="bracket"):
-            AdoptKeepAsk(low=low, high=high)
+            AdoptKeepAsk(low=low, high=high, price=UNREAD)
     with pytest.raises(ValueError, match="gains"):
         T.risk(np.zeros((10, 3)))
 

@@ -52,7 +52,7 @@ def test_a_call_that_turns_on_the_rate_is_asked() -> None:
 def test_on_decisive_data_it_calls_as_adopt_keep_ask_does() -> None:
     """With the bracket's ends among its rate points, an exactly known arm gets AdoptKeepAsk's call (the net value
     is linear in the rate, so a call holds over the bracket exactly when it holds at both ends)."""
-    zero_one = AdoptKeepAsk(low=0.01, high=0.1)
+    zero_one = AdoptKeepAsk(low=0.01, high=0.1, price=1.0)          # its price is not read: only its calls are
     inner = AdoptKeepAskByStake(rates=(0.01, 0.03, 0.1), weights=(0.25, 0.5, 0.25), uses=1.0)
     for gains, extras in (([2.0, 0.5, -0.1], [10.0, 10.0, 10.0]), ([0.0, -0.5], [-10.0, -10.0])):
         exact = _draws((gains, extras))
@@ -126,12 +126,13 @@ def test_its_price_is_the_weighted_mean_rate() -> None:
 def test_stopping_at_its_price_stops_when_the_owner_expects_to_lose_by_measuring() -> None:
     """A measurement's expected utility to the owner is its value (the loss it removes over the uses, in gain) less
     its cost at the true rate, whose expectation over the bracket is the cost times the mean rate: so
-    `ValueOfInformation` at the target's own price is met exactly when every measurement's is negative."""
+    `ValueOfInformation` on evidence at the target's own price is met exactly when every measurement's is
+    negative."""
     target = AdoptKeepAskByStake(rates=(0.01, 0.1), weights=(0.5, 0.5), uses=820.0)
-    rule = ValueOfInformation(price=target.price, margin=StandardErrors(k=0.0))
+    rule = ValueOfInformation(margin=StandardErrors(k=0.0))
     for value, cost in ((10.0, 100.0), (10.0, 200.0), (60.0, 1000.0), (54.0, 1000.0)):
         evidence = Evidence(valuations=(Valuation(label="+1", value=value, se=0.0, cost=cost),), level=math.nan,
-                            level_se=math.nan, draws=np.zeros((1, 2)))
+                            level_se=math.nan, price=target.price, draws=np.zeros((1, 2)))
         assert rule.met_reading(recorded(rule.reading(evidence))) == (value - target.price * cost < 0)
 
 

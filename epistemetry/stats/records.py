@@ -2,7 +2,7 @@
 as data, and the object rebuilt from that data.
 
 A record is the object's dataclass fields by name, with `type` naming its class:
-`{"type": "ValueOfInformation", "price": 3e-05, "margin": {"type": "StandardErrors", "k": 1.0}}`. What a field
+`{"type": "AtLevel", "level": 0.05, "margin": {"type": "StandardErrors", "k": 1.0}}`. What a field
 becomes is read off its ANNOTATION, by one function that `record` and `revive` both go through, so the two cannot
 disagree about a field: a field annotated with a recordable class, or with a protocol a recordable class implements
 (a `StopRule`, a `DrawTarget`), is that object's record; `tuple[X, ...]` and `frozenset[X]` are lists of what X

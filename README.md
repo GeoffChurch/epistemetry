@@ -316,20 +316,22 @@ functionals of the units (`docs/superpowers/specs/2026-10-11-decision-layer-desi
 
 - **The belief** is any `epistemetry.stats.belief.Belief` (below, in `stats`): `decide` reads a belief only through
   that protocol, so the same targets, policies and stopping rules serve every belief that meets it.
-- **`decide`.** A target is a risk on joint draws of the functionals a decision reads: `BestArm`,
-  `ThreeWay(margin)` (better, worse or within the margin), `LevelSet(threshold)`, `AdoptKeepAsk(low, high)` (adopt
-  an arm whose gain is worth its extra cost at every rate in a bracket, keep the base at none, ask the owner when the
-  call turns on the rate), `AdoptKeepAskByStake(rates, weights, uses)` (the same calls judged by what a wrong one
-  loses, |gain - rate x extra cost| averaged over the bracket's weighted rate points and summed over the `uses` the call
-  governs, an ask free and answered at the true rate; its loss holds the owner's exchange, so it carries its own price,
-  the mean rate: `ValueOfInformation(price=target.price, ...)`). An action's `value` is the risk
-  now minus the expected risk after it. `kg_star` picks the action with the most value per unit cost over a menu
-  that includes several horizons per unit, under `Precedence`. `greedy_batch` fills parallel capacity, treating
-  pending measurements as taken at their predictive mean (the kriging believer, with the noise correlation in that
-  mean). Stopping is a replayable `StopRule`, judged from recorded `Evidence`: `ValueOfInformation(price, margin)`
-  (no action is worth its cost), `AtLevel(level, margin)`, `ProbabilisticRegret(target, epsilon, delta, margin)`
-  (Wilson's rule: the decision's regret exceeds epsilon with probability at most delta, over the joint draws
-  `Evidence` carries; every target's risk is the mean of its `regret`), or `Observed(rules)` around any of them.
+- **`decide`.** A target is a risk on joint draws of the functionals a decision reads, with its `price`, what a unit
+  of cost is worth in that risk's units: `BestArm(price)`, `ThreeWay(margin, price)` (better, worse or within the
+  margin), `LevelSet(threshold, price)`, `AdoptKeepAsk(low, high, price)` (adopt an arm whose gain is worth its extra
+  cost at every rate in a bracket, keep the base at none, ask the owner when the call turns on the rate),
+  `AdoptKeepAskByStake(rates, weights, uses)` (the same calls judged by what a wrong one loses, |gain - rate x extra
+  cost| averaged over the bracket's weighted rate points and summed over the `uses` the call governs, an ask free and
+  answered at the true rate; its loss holds the owner's exchange, so it derives its price, the mean rate). An action's
+  `value` is the risk now minus the expected risk after it. `kg_star` picks the action with the most value per unit
+  cost over a menu that includes several horizons per unit, under `Precedence`. `greedy_batch` fills parallel
+  capacity, treating pending measurements as taken at their predictive mean (the kriging believer, with the noise
+  correlation in that mean). Stopping is a replayable `StopRule`, judged from recorded `Evidence`:
+  `ValueOfInformation(margin)` (no action is worth its cost at the target's price, which the evidence carries from
+  the target and the reading records, so no stop holds a price that could disagree with its target's),
+  `AtLevel(level, margin)`, `ProbabilisticRegret(target, epsilon, delta, margin)` (Wilson's rule: the decision's
+  regret exceeds epsilon with probability at most delta, over the joint draws `Evidence` carries; every target's risk
+  is the mean of its `regret`), or `Observed(rules)` around any of them.
   `GittinsIndex` screens units by Weitzman's Pandora's-box index of each one's predictive draws.
 - **`calibrate`.** The structural core gives each functional a centre and a scale; its error *shape* comes from
   data. `ErrorPool` and `RevisionPool` hold standardized errors and revisions from held-out groups, keyed by an
@@ -361,7 +363,7 @@ functionals of the units (`docs/superpowers/specs/2026-10-11-decision-layer-desi
   units, KG* for each live arm over horizons of the next h units, on a belief of that arm's own prefix (a Strategy;
   `Bootstrap`: the finite-population Bayesian bootstrap), at a `CostModel`'s predicted marginal cost (`MeanSoFar`;
   the base falls on the last live arm). An arm goes on while its own `StopRule`, read over every horizon, is not met
-  (chosen per arm at each decision from what was seen, a `StopOf`: an arm's own price, or one computed from the data;
+  (chosen per arm at each decision from what was seen, a `StopOf`, at the target's price;
   `EveryArm` is one rule for all), so
   a settled arm, worth nothing more, stops by itself, and every arm observes at most `step` units before deciding
   again (1 is KG*'s standard policy; value of information is not concave, so the best horizon is often the rest of

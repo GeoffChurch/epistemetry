@@ -39,11 +39,12 @@ that arm on the next h units for each horizon h (KG*, `kg_star`) on a belief fro
 marginal cost its `CostModel` predicts. An arm goes on while its rule, read over every horizon's valuation, is not
 met (the reading recorded is the one that decided: for an arm that would go on alone, the one priced with the base),
 and every arm observes at most `step` units before deciding again. The rule is chosen per arm at each decision
-from what has been paid for (`StopOf`): one price for every arm cannot say what each arm's call is worth, and a
-price computed from the data seen would otherwise mean a new policy at every decision. `EveryArm` is one rule for
-all. A settled arm's value is near zero, so it
-stops by itself: there is no confidence threshold. This needs the target's risk to be the sum of the arms' own terms,
-and that is how it is stated rather than assumed: the policy's target is ONE arm's, applied to that arm's draws alone.
+from what has been paid for (`StopOf`; `EveryArm` is one rule for all), but the price it compares a value per cost
+against is the target's (`epistemetry.design.decide.DrawTarget.price`), carried to it in the evidence, so no arm's
+rule can hold a price of its own that disagrees with the target its values are of. A settled arm's value is near
+zero, so it stops by itself: there is no confidence threshold. This needs the target's risk to be the sum of the
+arms' own terms, and that is how it is stated rather than assumed: the policy's target is ONE arm's, applied to that
+arm's draws alone.
 A decision whose risk does not decompose over arms (the best of several variants) is a one-arm screen whose outcome
 columns are the variants, observed together, as every screen was before arms could stop on their own. Its belief is
 a Strategy (`BeliefOf`): `Bootstrap` is the finite-population Bayesian bootstrap (`epistemetry.stats.urn`), which
@@ -485,8 +486,8 @@ class MeanSoFar(Recordable):
 
 class StopOf(Protocol):
     def of(self, seen: Seen, *, arm: int) -> StopRule:
-        """The rule arm `arm`'s continuation is judged by at this decision, given what has been paid for (each arm's
-        own price, say, or one computed from the data seen)."""
+        """The rule arm `arm`'s continuation is judged by at this decision, given what has been paid for (its margin,
+        say, or which rule judges it). The price it compares against is the policy's target's, not the rule's."""
         ...
 
 
@@ -532,8 +533,8 @@ class ValueOfMoreUnits:
 
     `target` is one arm's: its risk on draws of `functionals` (rows over one arm's outcome columns) is that arm's term
     of the screen's risk, which is their sum. The calls are its decision per arm on `draws` joint draws from the
-    belief of that arm's prefix; the arm's rule reads every horizon's valuation and those draws, and is asked for only
-    past the floor (the calls need none).
+    belief of that arm's prefix; the arm's rule reads every horizon's valuation, those draws and the target's price,
+    and is asked for only past the floor (the calls need none).
 
     `step` is how far the policy commits before deciding again. Value of information is not concave in the units, so
     the best horizon is often a long one, the rest of the design included; run whole, it commits to all of it on one
@@ -605,7 +606,8 @@ class ValueOfMoreUnits:
         `rule` is met, with the reading that decided it."""
         vals = tuple(Valuation(label=v.label, value=v.value, se=v.se, cost=v.cost + float(x))
                      for v, x in zip(valued.valuations, extra, strict=True))
-        evidence = Evidence(valuations=vals, level=math.nan, level_se=math.nan, draws=valued.draws)
+        evidence = Evidence(valuations=vals, level=math.nan, level_se=math.nan, price=self.target.price,
+                            draws=valued.draws)
         reading = recorded(rule.reading(evidence))
         if rule.met_reading(reading):
             return _Take(units=0, reading=reading)

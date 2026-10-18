@@ -15,6 +15,9 @@ from epistemetry.design.calibrate import ErrorPool, RevisionPool, recalibrated_d
 from epistemetry.design.decide import ThreeWay, location_scale, value
 from epistemetry.stats.checks import held_out_folds, pit, pit_shares
 
+#: The price the targets here state; no stop here compares a value per cost against it.
+UNREAD = 1.0
+
 SPIKE_SD, SLAB_P = 0.3, 0.1
 SLAB_SD = math.sqrt((1 - (1 - SLAB_P) * SPIKE_SD ** 2) / SLAB_P)      # unit variance overall
 
@@ -83,7 +86,7 @@ def test_a_standard_normal_pool_reproduces_the_gaussian_value() -> None:
     err_rows = [("k", float(z), 0.0, 1.0) for z in rng.standard_normal(20000)]
     revisions = RevisionPool.build(rev_rows, fallback={}, min_count=50)
     errors = ErrorPool.build(err_rows, fallback={}, min_count=50)
-    target = ThreeWay(margin=0.5)
+    target = ThreeWay(margin=0.5, price=UNREAD)
     c, sc, inner = recalibrated_draws(np.array([centre]), np.array([s]), revision_keys=["k"], error_keys=["k"],
                                       revisions=revisions, errors=errors, rng=np.random.default_rng(3), outer=4000,
                                       inner=400)
