@@ -11,7 +11,7 @@ from scipy import stats
 from epistemetry.ratings.posterior import Sampling, sample
 from epistemetry.ratings.spread_priors import PENALIZED_COMPLEXITY, PenalizedComplexity, Pooled
 from epistemetry.stats.priors import PC_RATE
-from tests.pairwise_sim import data_of, simulate
+from tests.pairwise_sim import data_of, sampled, simulate
 
 S = 3
 
@@ -119,9 +119,9 @@ def test_pooling_pulls_a_data_poor_instruments_offset_spread_toward_the_populati
                      1500, su=1.2)
     poor = [c for c in cs if c.instrument == 5][:12]
     data = data_of([c for c in cs if c.instrument != 5] + poor, 8, 6)
-    s = Sampling(chains=2, warmup=400, draws=400)
-    pc = sample(data, s).terms(5).spreads.quality_offset.value
-    pooled = sample(data, s, WEAK).terms(5).spreads.quality_offset.value
+    s = Sampling(chains=2, warmup=400, draws=400, target_accept=0.9, max_depth=10)
+    pc = sampled(data, s).terms(5).spreads.quality_offset.value
+    pooled = sample(data, sampling=s, prior=WEAK, seed=None).terms(5).spreads.quality_offset.value
     assert pooled > 1.3 * pc, (pooled, pc)
 
 

@@ -10,7 +10,7 @@ import pytest
 
 from epistemetry.ratings.candidate import Candidate
 from epistemetry.ratings.pairwise import Comparison, ComparisonData
-from epistemetry.ratings.posterior import Posterior, Sampling, sample
+from epistemetry.ratings.posterior import Posterior, Sampling
 from epistemetry.ratings.selection import (
     COLLAPSE,
     Contrast,
@@ -23,9 +23,9 @@ from epistemetry.ratings.selection import (
     _effective_share,
     value_of_calls,
 )
-from tests.pairwise_sim import data_of, factor_store, simulate
+from tests.pairwise_sim import data_of, factor_store, sampled, simulate
 
-S = Sampling(chains=2, warmup=300, draws=1000)
+S = Sampling(chains=2, warmup=300, draws=1000, target_accept=0.9, max_depth=10)
 
 
 #: Every pair of six items but (0, 5), which the store never compares.
@@ -76,7 +76,7 @@ def _refit_agreement(which: str, sampling: Sampling, allowance: float) -> None:
     within 3 combined standard errors plus `allowance` of the refit value."""
     cs, data = _store_for(which)
     target = _target(which, data.items)
-    post = sample(data, sampling)
+    post = sampled(data, sampling)
     pair = (0, 5)
     cand = Candidate(instrument="instrument0", first=f"item{pair[0]:03d}",
                      second=f"item{pair[1]:03d}", first_affine=0.0, second_affine=0.0)
@@ -89,7 +89,7 @@ def _refit_agreement(which: str, sampling: Sampling, allowance: float) -> None:
         extended = ComparisonData.of(data.items, data.instruments,
                                      [*cs, Comparison(0, pair[0], pair[1], won, 0.0, 0.0)],
                                      data.factors)
-        after.append(_loss_and_se(target, sample(extended, sampling)))
+        after.append(_loss_and_se(target, sampled(extended, sampling)))
     exact = now - (win * after[0][0] + (1 - win) * after[1][0])
     se_exact = math.sqrt(se_now ** 2 + (win * after[0][1]) ** 2 + ((1 - win) * after[1][1]) ** 2)
     print(f"{which} (D={post.n_draws}): reweighted {h.value_per_call:.6f} +- {h.se:.6f}; "
@@ -118,7 +118,7 @@ def test_the_reweighted_value_agrees_with_large_refits(which: str) -> None:
     touched. Measured at 16 x 4,000 draws: excluding the new pair's effects moves the refit
     value from 0.000449 to 0.000421, about 6%. TopKMisorder reads no pair effects; it gets the
     same allowance for one test body, and measured 0.068065 vs 0.067771 there."""
-    _refit_agreement(which, Sampling(chains=8, warmup=500, draws=4000), 0.10)
+    _refit_agreement(which, Sampling(chains=8, warmup=500, draws=4000, target_accept=0.9, max_depth=10), 0.10)
 
 
 def _seen(cs: list[Comparison], items: tuple[str, ...]) -> list[Candidate[str, str]]:
@@ -142,7 +142,7 @@ def test_a_short_horizon_is_the_enumeration_of_its_verdict_patterns(which: str) 
     posterior predictive probability (the mean over draws of its likelihood)."""
     cs, data = _store_for(which)
     target = _target(which, data.items)
-    post = sample(data, S)
+    post = sampled(data, S)
     look = value_of_calls(post, target, _seen(cs, data.items))
     h4 = look.horizons[0]
     assert (h4.requested, h4.calls) == (4, 4) and math.isfinite(h4.se)
@@ -164,7 +164,7 @@ def test_the_picks_are_not_valued_on_the_patterns_that_chose_them() -> None:
     the reported standard errors (which include the draws' own) are a conservative bound."""
     cs, data = _store()
     target = _target("top3", data.items)
-    post = sample(data, S)
+    post = sampled(data, S)
     x = target.loss_draws(post)
     D = x.shape[0]
     diffs, variances = [], []
@@ -196,7 +196,7 @@ def test_a_pair_judged_many_times_is_worth_less_than_one_never_judged() -> None:
           for _ in range(40)]
     cs += [Comparison(0, a, b, 1.0, 0.0, 0.0) for a, b in ((1, 2), (2, 3), (3, 4))]
     data = data_of(cs, 5, 1)
-    post = sample(data, S)
+    post = sampled(data, S)
     target = PercentileVariance(instrument="instrument0", items=data.items)
     often = Candidate(instrument="instrument0", first="item000", second="item001",
                       first_affine=0.0, second_affine=0.0)
@@ -209,7 +209,7 @@ def test_a_pair_judged_many_times_is_worth_less_than_one_never_judged() -> None:
 
 def test_values_are_not_negative_beyond_their_error() -> None:
     _, data = _store()
-    post = sample(data, S)
+    post = sampled(data, S)
     target = PercentileVariance(instrument="instrument0", items=data.items)
     cands = [Candidate(instrument="instrument0", first=a, second=b, first_affine=0.0,
                        second_affine=0.0) for a in data.items for b in data.items if a != b]
@@ -221,7 +221,7 @@ def test_values_are_not_negative_beyond_their_error() -> None:
 
 def test_the_picks_are_distinct_and_in_greedy_order() -> None:
     _, data = _store()
-    post = sample(data, S)
+    post = sampled(data, S)
     target = PercentileVariance(instrument="instrument0", items=data.items)
     cands = [Candidate(instrument="instrument0", first=a, second=b, first_affine=0.0,
                        second_affine=0.0) for a in data.items for b in data.items if a != b]
@@ -236,7 +236,7 @@ def test_the_picks_are_distinct_and_in_greedy_order() -> None:
 def test_a_horizon_longer_than_the_candidates_uses_the_calls_there_are() -> None:
     """Review Focus 2."""
     _, data = _store()
-    post = sample(data, S)
+    post = sampled(data, S)
     target = PercentileVariance(instrument="instrument0", items=data.items)
     cands = [Candidate(instrument="instrument0", first="item000", second=b, first_affine=0.0,
                        second_affine=0.0) for b in data.items[1:4]]
@@ -264,7 +264,7 @@ def test_a_horizon_whose_weights_collapse_reports_an_infinite_error() -> None:
     finite error, while horizon 4 still does."""
     cs, _ = simulate(np.random.default_rng(21), 6, ((0.3, 0.0, 9),), 12, sq=0.8)
     data = data_of(cs, 6, 1)
-    post = sample(data, S)
+    post = sampled(data, S)
     target = PercentileVariance(instrument="instrument0", items=data.items)
     cands = [Candidate(instrument="instrument0", first=a, second=b, first_affine=0.0,
                        second_affine=0.0) for a in data.items for b in data.items if a != b]

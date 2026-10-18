@@ -249,7 +249,7 @@ penalized evidence that a warm start never leaves.
 
 ### Its posterior
 
-`sample(data, Sampling(...))` draws the pairwise model's posterior with a no-U-turn sampler and
+`sample(data, sampling=..., prior=..., seed=...)` draws the pairwise model's posterior with a no-U-turn sampler and
 returns a `Posterior`, which answers the questions that carry an interval (`percentiles`,
 `terms`, `quality_draws`, `predict`) from the draws: an interval is a quantile of the draws, so it
 carries the uncertainty of every spread at once. `pairwise.fit` is the mode: it ranks and chooses
@@ -263,8 +263,10 @@ from epistemetry.ratings.posterior import Posterior, Sampling, sample_gated
 from epistemetry.ratings.spread_priors import PENALIZED_COMPLEXITY
 from epistemetry.stats.diagnostics import Gate
 
-post = sample_gated(data, sampling=Sampling(chains=4, warmup=1000, draws=1000), prior=PENALIZED_COMPLEXITY,
-                    gate=Gate(), check=Posterior.diagnostics)   # retried once at twice the length, else NotMixed
+sampling = Sampling(chains=4, warmup=1000, draws=1000, target_accept=0.9, max_depth=10)
+gate = Gate(r_hat_max=1.05, ess_min=100.0, max_divergences=0)   # every setting stated: each changes a fit
+post = sample_gated(data, sampling=sampling, prior=PENALIZED_COMPLEXITY, gate=gate,
+                    check=Posterior.diagnostics)        # retried once at twice the length, else NotMixed
 est = post.percentiles(0)                              # {item: Estimate(mean, 2.5%, 97.5%)}
 terms = post.terms(0)                                  # order advantage, bonus, four spreads
 post.spread_prior_mass(0)                              # near 0.95: the data did not move it

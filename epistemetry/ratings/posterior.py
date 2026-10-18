@@ -48,7 +48,7 @@ from epistemetry.ratings.pairwise import (
     Spread,
     Spreads,
 )
-from epistemetry.ratings.spread_priors import PENALIZED_COMPLEXITY, SpreadPrior
+from epistemetry.ratings.spread_priors import SpreadPrior
 from epistemetry.stats import shares
 from epistemetry.stats.diagnostics import Diagnostics, Gate, diagnose
 from epistemetry.stats.nuts import ChainResult, run_chain
@@ -126,11 +126,15 @@ _CELLS = 4_000_000
 
 @dataclass(frozen=True, kw_only=True)
 class Sampling:
-    chains: int = 4
-    warmup: int = 1000
-    draws: int = 1000
-    target_accept: float = 0.9
-    max_depth: int = 10
+    """How the posterior is sampled: chains, warmup and draws per chain, and NUTS's target acceptance and maximum tree
+    depth. Every field changes a fit, so every one is stated where the caller is configured (consumer's stored ratings:
+    4 chains of 1000 warmup and 1000 draws, at 0.9 and depth 10)."""
+
+    chains: int
+    warmup: int
+    draws: int
+    target_accept: float
+    max_depth: int
 
     def __post_init__(self) -> None:
         if self.chains < 1:
@@ -164,12 +168,12 @@ def _run_one(job: tuple[Model, np.ndarray, np.random.SeedSequence, Sampling]) ->
                      target_accept=s.target_accept, max_depth=s.max_depth)
 
 
-def sample(data: ComparisonData[Item, Instrument], sampling: Sampling = Sampling(),
-           prior: SpreadPrior = PENALIZED_COMPLEXITY, *, seed: int | None = None,
+def sample(data: ComparisonData[Item, Instrument], *, sampling: Sampling, prior: SpreadPrior, seed: int | None,
            parallel: bool = True) -> Posterior[Item, Instrument]:
-    """Sample the posterior. The seed is derived from `input_digest` unless given. Chains run
-    in forked processes when `parallel` and there is more than one; a caller that is itself a
-    worker process passes `parallel=False`."""
+    """Sample the posterior. `seed=None` derives the seed from `input_digest`, so one machine reproduces a fit from
+    its inputs (a stored rating's choice); an int seeds it directly. Chains run in forked processes when `parallel` and
+    there is more than one; a caller that is itself a worker process passes `parallel=False`. `parallel` keeps a
+    default because it cannot change a result: each chain's seed is fixed whichever process runs it."""
     digest = input_digest(data, sampling, prior)
     root = np.random.SeedSequence(int(digest[:16], 16) if seed is None else seed)
     design = Design.of(data)
@@ -199,17 +203,18 @@ def sample_gated(data: ComparisonData[Item, Instrument], *, sampling: Sampling, 
                  check: Callable[[Posterior[Item, Instrument]], Diagnostics]) -> Posterior[Item, Instrument]:
     """The posterior of `data`, used only if its chains mixed: `check`'s diagnostics of it must pass `gate`. One that
     fails is sampled again with `sampling.longer()`, twice the warmup and twice the draws; if that fails too,
-    `NotMixed` names what did. `check` says which diagnostics the use reads: `Posterior.diagnostics` for everything
+    `NotMixed` names what did. Its chains are seeded from `input_digest` (`sample`'s `seed=None`). `check` says which
+    diagnostics the use reads: `Posterior.diagnostics` for everything
     a stored rating reads, `selection.target_diagnostics` for what one decision reads.
 
     A statistic read off chains that did not mix is chain noise. Where the data are rich, the non-centered geometry
     (module docstring) mixes a spread slowly: at 2 chains of 300 draws, a store with large offsets judged 700 times
     failed the default gate for 165 of 200 seeds, and an interval read off those fits wandered with the seed
     (tests/test_posterior.py, `test_the_prior_mass_marks_a_spread_the_data_did_not_move`)."""
-    post = sample(data, sampling, prior)
+    post = sample(data, sampling=sampling, prior=prior, seed=None)
     if not gate.violations(check(post)):
         return post
-    post = sample(data, sampling.longer(), prior)
+    post = sample(data, sampling=sampling.longer(), prior=prior, seed=None)
     bad = gate.violations(check(post))
     if bad:
         raise NotMixed(bad)

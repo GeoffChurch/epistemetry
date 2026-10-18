@@ -208,11 +208,13 @@ def diagnose(quantities: Mapping[str, np.ndarray], divergences: int) -> Diagnost
 
 @dataclass(frozen=True, kw_only=True)
 class Gate:
-    """What a fit must pass to be stored."""
+    """What a fit must pass to be stored: split R-hat at most `r_hat_max`, effective sample size at least `ess_min`,
+    at most `max_divergences` divergent transitions. Every bound decides whether a fit is used, so every one is stated
+    where the caller is configured (consumer's stored ratings: 1.05, 100 and 0)."""
 
-    r_hat_max: float = 1.05
-    ess_min: float = 100.0
-    max_divergences: int = 0
+    r_hat_max: float
+    ess_min: float
+    max_divergences: int
 
     def violations(self, d: Diagnostics) -> list[str]:
         out: list[str] = []

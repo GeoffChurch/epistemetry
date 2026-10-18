@@ -11,12 +11,12 @@ import pytest
 from scipy.special import expit
 
 import epistemetry.ratings.posterior as posterior
-from epistemetry.ratings.posterior import Posterior, Sampling, input_digest, sample, sample_gated
+from epistemetry.ratings.posterior import Posterior, Sampling, input_digest, sample_gated
 from epistemetry.ratings.spread_priors import PENALIZED_COMPLEXITY
 from epistemetry.stats.diagnostics import Diagnostics, Gate, diagnose
-from tests.pairwise_sim import factor_store, reference_problem_factors
+from tests.pairwise_sim import GATE, factor_store, reference_problem_factors, sampled
 
-SMALL = Sampling(chains=2, warmup=400, draws=400)
+SMALL = Sampling(chains=2, warmup=400, draws=400, target_accept=0.9, max_depth=10)
 REFERENCE = Path(__file__).parent / "data" / "autodiff_gradient_factors.json"
 
 
@@ -42,7 +42,7 @@ def test_the_gradient_with_factors_equals_finite_differences() -> None:
 @pytest.fixture(scope="module")
 def factors_post():  # type: ignore[no-untyped-def]
     data, truth = factor_store()
-    return data, truth, sample(data, SMALL)
+    return data, truth, sampled(data, SMALL)
 
 
 def test_contrasts_cover_the_simulated_truth(factors_post) -> None:  # type: ignore[no-untyped-def]
@@ -78,7 +78,7 @@ def test_a_null_factor_takes_little_of_the_variance() -> None:
     the null factor's median share stayed below `a`'s by 0.18 at the least, and the retry mixed every first fit
     the gate refused."""
     data, _ = factor_store(noise=True)
-    post = sample_gated(data, sampling=SMALL, prior=PENALIZED_COMPLEXITY, gate=Gate(), check=Posterior.diagnostics)
+    post = sample_gated(data, sampling=SMALL, prior=PENALIZED_COMPLEXITY, gate=GATE, check=Posterior.diagnostics)
     s = post.share_draws()
     names = data.factors.names
     assert np.median(s[:, 1 + names.index("noise")]) < np.median(s[:, 1 + names.index("a")])
@@ -100,7 +100,7 @@ def test_adding_a_null_factor_leaves_the_other_contrasts() -> None:
     test's SMALL sampling, re-seeding alone moves a width ratio to between 0.78 and 1.04."""
     one, _ = factor_store()
     two, _ = factor_store(noise=True)
-    p1, p2 = sample(one, SMALL), sample(two, SMALL)
+    p1, p2 = sampled(one, SMALL), sampled(two, SMALL)
     ratios = {}
     for name in ("a", "b"):
         (_, e1), (_, e2) = p1.effect_draws(name), p2.effect_draws(name)
@@ -118,7 +118,7 @@ def test_a_share_the_data_cannot_see_keeps_its_prior_mass() -> None:
     holds about 0.95 of the prior (measured 0.93-0.96 over seeds and 0, 10 or 30 comparisons)."""
     data, _ = factor_store(n=1)
     blind = type(data).of(data.items, data.instruments, (), data.factors)
-    mass = sample(blind, SMALL).share_prior_mass()
+    mass = sampled(blind, SMALL).share_prior_mass()
     assert len(mass) == 1 + len(data.factors.names)
     assert all(abs(m - 0.95) < 0.04 for m in mass), mass
 
@@ -145,7 +145,7 @@ def test_the_digest_covers_the_factors() -> None:
 
 def test_an_unknown_factor_is_named() -> None:
     data, _ = factor_store(n=100)
-    post = sample(data, Sampling(chains=1, warmup=50, draws=20))
+    post = sampled(data, Sampling(chains=1, warmup=50, draws=20, target_accept=0.9, max_depth=10))
     with pytest.raises(ValueError, match="nope"):
         post.effect_draws("nope")
 
@@ -156,7 +156,7 @@ def test_the_diagnostics_read_the_shares_and_the_effects(monkeypatch: pytest.Mon
     checked as one short run having mixed (no divergence, R-hat under 1.1), which tested chance rather than coverage:
     it read one divergence on one sampler seed in twelve, and passed with the shares left out."""
     data, _ = factor_store()
-    post = sample(data, Sampling(chains=1, warmup=20, draws=8))
+    post = sampled(data, Sampling(chains=1, warmup=20, draws=8, target_accept=0.9, max_depth=10))
     read: list[set[str]] = []
 
     def spy(quantities: Mapping[str, np.ndarray], divergences: int) -> Diagnostics:

@@ -14,9 +14,10 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from epistemetry.ratings.posterior import Sampling, sample
+from epistemetry.ratings.posterior import Sampling
 from tests.pairwise_sim import (
     data_of,
+    sampled,
     simulate_factors_from_prior,
     simulate_from_prior,
     true_percentiles,
@@ -33,8 +34,8 @@ def test_percentile_intervals_are_calibrated_over_stores_drawn_from_the_prior() 
     ranks: list[float] = []
     for _ in range(N_STORES):
         comparisons, truth = simulate_from_prior(rng, N_ITEM, N_INST, N_COMPARISONS)
-        post = sample(data_of(comparisons, N_ITEM, N_INST),
-                      Sampling(chains=2, warmup=300, draws=300))
+        post = sampled(data_of(comparisons, N_ITEM, N_INST), Sampling(chains=2, warmup=300, draws=300,
+                                                                      target_accept=0.9, max_depth=10))
         for s in range(N_INST):
             if len(post.rated(s)) < 2:
                 continue
@@ -59,7 +60,7 @@ def test_factor_contrasts_are_calibrated_over_stores_drawn_from_the_prior() -> N
     hits = 0
     for _ in range(F_STORES):
         data, truth = simulate_factors_from_prior(rng, F_ITEM, F_INST, F_COMPARISONS, F_LEVELS)
-        post = sample(data, Sampling(chains=2, warmup=300, draws=300))
+        post = sampled(data, Sampling(chains=2, warmup=300, draws=300, target_accept=0.9, max_depth=10))
         _, e = post.effect_draws(data.factors.names[0])
         lo, hi = np.percentile(e[:, 0] - e[:, 1], [2.5, 97.5])
         hits += int(lo <= truth.beta[0][0] - truth.beta[0][1] <= hi)

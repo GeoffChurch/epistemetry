@@ -13,9 +13,9 @@ from epistemetry.ratings.posterior import NotMixed, Posterior, Sampling, sample,
 from epistemetry.ratings.spread_priors import PENALIZED_COMPLEXITY
 from epistemetry.ratings.selection import PercentileVariance, Space
 from epistemetry.stats.diagnostics import Diagnostics, Gate
-from tests.pairwise_sim import data_of, simulate, true_percentiles
+from tests.pairwise_sim import GATE, data_of, sampled, simulate, true_percentiles
 
-SMALL = Sampling(chains=2, warmup=300, draws=300)
+SMALL = Sampling(chains=2, warmup=300, draws=300, target_accept=0.9, max_depth=10)
 
 
 @pytest.fixture(scope="module")
@@ -24,16 +24,16 @@ def rich() -> tuple[ComparisonData[str, str], Posterior[str, str]]:
     rng = np.random.default_rng(3)
     cs, _ = simulate(rng, 10, ((0.4, 0.0, 9), (0.0, 0.0, 9)), 2500, su=0.3, sv=0.2)
     data = data_of(cs, 10, 2)
-    return data, sample(data, Sampling(chains=2, warmup=400, draws=400))
+    return data, sampled(data, Sampling(chains=2, warmup=400, draws=400, target_accept=0.9, max_depth=10))
 
 
 def test_a_fit_is_a_function_of_its_inputs() -> None:
     cs, _ = simulate(np.random.default_rng(0), 6, ((0.3, 0.0, 9),), 60)
     data = data_of(cs, 6, 1)
-    a, b = sample(data, SMALL), sample(data, SMALL)
+    a, b = sampled(data, SMALL), sampled(data, SMALL)
     assert a.digest == b.digest
     assert np.array_equal(a.percentile_draws(0)[1], b.percentile_draws(0)[1])
-    c = sample(data, Sampling(chains=2, warmup=300, draws=301))
+    c = sampled(data, Sampling(chains=2, warmup=300, draws=301, target_accept=0.9, max_depth=10))
     assert c.digest != a.digest and c.sampling.draws == 301
 
 
@@ -48,7 +48,7 @@ def test_it_agrees_with_the_fit_at_the_mode_where_the_data_are_plentiful(rich) -
 
 
 def test_one_judgment_leaves_the_pair_undetermined() -> None:
-    post = sample(data_of([Comparison(0, 0, 1, 1.0, 0.0, 0.0)], 2, 1), SMALL)
+    post = sampled(data_of([Comparison(0, 0, 1, 1.0, 0.0, 0.0)], 2, 1), SMALL)
     for e in post.percentiles(0).values():
         assert 0.0 < e.lo < e.value < e.hi < 1.0
         assert e.hi - e.lo > 0.5
@@ -57,7 +57,7 @@ def test_one_judgment_leaves_the_pair_undetermined() -> None:
 def test_an_instrument_that_never_compared_across_affinity_has_no_bonus() -> None:
     grp = np.array([0] * 6 + [1] * 6)
     cs, _ = simulate(np.random.default_rng(4), 12, ((0.0, 1.0, 0), (0.0, 0.0, 9)), 800, group=grp)
-    post = sample(data_of(cs, 12, 2), SMALL)
+    post = sampled(data_of(cs, 12, 2), SMALL)
     assert post.terms(1).affinity_bonus is None
     bonus = post.terms(0).affinity_bonus
     assert bonus is not None and bonus.lo < bonus.value < bonus.hi and abs(bonus.value - 1.0) < 0.7
@@ -65,7 +65,7 @@ def test_an_instrument_that_never_compared_across_affinity_has_no_bonus() -> Non
 
 def test_the_order_advantage_is_recovered_within_its_interval() -> None:
     cs, _ = simulate(np.random.default_rng(5), 8, ((0.8, 0.0, 9),), 1500)
-    t = sample(data_of(cs, 8, 1), SMALL).terms(0)
+    t = sampled(data_of(cs, 8, 1), SMALL).terms(0)
     assert t.order_advantage.lo < 0.8 < t.order_advantage.hi
     assert abs(t.order_advantage.value - 0.8) < 0.35
     for sp in t.spreads:
@@ -74,7 +74,7 @@ def test_the_order_advantage_is_recovered_within_its_interval() -> None:
 
 def _mixed(data: ComparisonData[str, str]) -> Posterior[str, str]:
     """`data`'s posterior as a consumer gets one: used only if its chains mixed (`sample_gated`)."""
-    return sample_gated(data, sampling=SMALL, prior=PENALIZED_COMPLEXITY, gate=Gate(), check=Posterior.diagnostics)
+    return sample_gated(data, sampling=SMALL, prior=PENALIZED_COMPLEXITY, gate=GATE, check=Posterior.diagnostics)
 
 
 def test_the_prior_mass_marks_a_spread_the_data_did_not_move() -> None:
@@ -116,10 +116,10 @@ def test_the_gate_refuses_an_under_run_chain_and_passes_an_adequate_one(rich) ->
     was 268 (median 475) and the default gate passed every one. The fixture's 2 chains of 400 were not adequate on
     every seed (one read an effective sample size of 32), so they are not what this checks."""
     data, _ = rich
-    short = sample(data, Sampling(chains=2, warmup=20, draws=8))
-    assert Gate().violations(short.diagnostics())
-    adequate = sample(data, Sampling(chains=2, warmup=1000, draws=1000))
-    assert Gate().violations(adequate.diagnostics()) == []
+    short = sampled(data, Sampling(chains=2, warmup=20, draws=8, target_accept=0.9, max_depth=10))
+    assert GATE.violations(short.diagnostics())
+    adequate = sampled(data, Sampling(chains=2, warmup=1000, draws=1000, target_accept=0.9, max_depth=10))
+    assert GATE.violations(adequate.diagnostics()) == []
 
 
 def test_a_percentile_needs_two_items_and_they_must_be_rated(rich) -> None:  # type: ignore[no-untyped-def]
@@ -158,7 +158,7 @@ def test_under_plain_bradley_terry_it_is_the_plain_percentile() -> None:
     each item's mean over the others of expit(q_a - q_b), in every draw. The terms are zeroed in
     the draws themselves."""
     cs, _ = simulate(np.random.default_rng(3), 12, ((0.0, 0.0, 9),), 400)
-    post = sample(data_of(cs, 12, 1), SMALL)
+    post = sampled(data_of(cs, 12, 1), SMALL)
     post._z[:, post.design.o_a:] = 0.0                       # every term but quality zeroed
     items, drawn = post.percentile_draws(0)
     q = post._q[:, [post.data.items.index(t) for t in items]]
@@ -173,7 +173,7 @@ def test_removing_the_affinity_bonus_moves_percentiles_as_simulated() -> None:
     rng = np.random.default_rng(6)
     grp = np.array([0] * 20 + [1] * 20)
     cs, truth = simulate(rng, 40, ((0.0, 1.5, 0), (0.0, 0.0, 1), (0.0, 0.0, 2)), 4000, group=grp)
-    post = sample(data_of(cs, 40, 3), SMALL)
+    post = sampled(data_of(cs, 40, 3), SMALL)
     bonus = post.terms(0).affinity_bonus
     assert bonus is not None and abs(bonus.value - 1.5) < 0.3
     est = {post.data.items.index(t): e.value for t, e in post.percentiles(0).items()}
@@ -198,7 +198,7 @@ def test_a_pair_compared_many_times_converges_to_its_observed_rate() -> None:
         zero_wins = rng.random() < 0.8
         extra.append(Comparison(0, a, b, float(zero_wins) if a == 0 else float(not zero_wins), 0.0, 0.0))
     data = data_of(cs + extra, 20, 1)
-    post = sample(data, SMALL)
+    post = sampled(data, SMALL)
     pair = [c for c in cs + extra if {c.first, c.second} == {0, 1}]
     observed = np.mean([c.first_won if c.first == 0 else 1 - c.first_won for c in pair])
     first, second = data.items[0], data.items[1]
@@ -216,7 +216,7 @@ def test_an_instrument_that_rated_two_items_still_gets_percentiles() -> None:
     rng = np.random.default_rng(9)
     cs, _ = simulate(rng, 10, ((0.0, 0.0, 9), (0.0, 0.0, 8)), 300)
     cs = [c for c in cs if c.instrument == 0] + [Comparison(1, 0, 1, 1.0, 0.0, 0.0)]
-    est = sample(data_of(cs, 10, 2), SMALL).percentiles(1)
+    est = sampled(data_of(cs, 10, 2), SMALL).percentiles(1)
     assert len(est) == 2
     for e in est.values():
         assert 0.0 < e.value < 1.0 and e.lo < e.value < e.hi
@@ -229,7 +229,7 @@ def test_labels_are_opaque_and_looked_up_by_label() -> None:
     cs, _ = simulate(rng, 6, ((0.0, 0.0, 9), (0.0, 0.0, 9)), 300)
     items = tuple(("q", k) for k in range(6))
     instruments = (("grader", "a"), ("grader", "b"))
-    post = sample(ComparisonData.of(items, instruments, cs), SMALL)
+    post = sampled(ComparisonData.of(items, instruments, cs), SMALL)
     assert_type(post, Posterior[tuple[str, int], tuple[str, str]])
     i = post.index(("grader", "b"))
     assert i == 1 and post.count(i) == sum(1 for c in cs if c.instrument == 1)
@@ -240,13 +240,13 @@ def test_labels_are_opaque_and_looked_up_by_label() -> None:
 
 def test_a_percentile_needs_two_rated_items_and_names_the_instrument() -> None:
     cs = [Comparison(0, 0, 1, 1.0, 0.0, 0.0), Comparison(0, 1, 0, 0.0, 0.0, 0.0)]
-    post = sample(data_of(cs, 2, 2), SMALL)
+    post = sampled(data_of(cs, 2, 2), SMALL)
     with pytest.raises(ValueError, match="instrument1"):
         post.percentiles(1)
 
 
 # --- sample_gated: a fit is used only if its chains mixed ---------------------------------------
-TINY = Sampling(chains=1, warmup=20, draws=8)
+TINY = Sampling(chains=1, warmup=20, draws=8, target_accept=0.9, max_depth=10)
 
 
 def _tiny_data() -> ComparisonData[str, str]:
@@ -258,19 +258,33 @@ def _diagnosed(r_hat: float) -> Diagnostics:
 
 
 def test_a_fit_that_passes_its_gate_is_returned_as_sampled() -> None:
-    post = sample_gated(_tiny_data(), sampling=TINY, prior=PENALIZED_COMPLEXITY, gate=Gate(),
+    post = sample_gated(_tiny_data(), sampling=TINY, prior=PENALIZED_COMPLEXITY, gate=GATE,
                         check=lambda p: _diagnosed(1.0))
     assert post.sampling == TINY
 
 
 def test_a_fit_that_fails_its_gate_is_sampled_again_at_twice_the_length() -> None:
-    post = sample_gated(_tiny_data(), sampling=TINY, prior=PENALIZED_COMPLEXITY, gate=Gate(),
+    post = sample_gated(_tiny_data(), sampling=TINY, prior=PENALIZED_COMPLEXITY, gate=GATE,
                         check=lambda p: _diagnosed(2.0 if p.sampling == TINY else 1.0))
     assert post.sampling == TINY.longer()
 
 
 def test_a_fit_that_fails_twice_is_refused_naming_what_failed() -> None:
     with pytest.raises(NotMixed, match=r"R-hat 2\.000 exceeds 1\.05 \(sigma\[0\]\)") as refused:
-        sample_gated(_tiny_data(), sampling=TINY, prior=PENALIZED_COMPLEXITY, gate=Gate(),
+        sample_gated(_tiny_data(), sampling=TINY, prior=PENALIZED_COMPLEXITY, gate=GATE,
                      check=lambda p: _diagnosed(2.0))
     assert refused.value.violations == ("R-hat 2.000 exceeds 1.05 (sigma[0])",)
+
+
+def test_every_sampler_setting_is_stated() -> None:
+    """Each changes a fit, so the caller states it where it is configured: no default answers for a caller that forgot
+    one (the required-parameter rule)."""
+    with pytest.raises(TypeError):
+        Sampling(chains=2, warmup=20, draws=8)                                   # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        Gate()                                                                   # type: ignore[call-arg]
+    data = data_of([Comparison(0, 0, 1, 1.0, 0.0, 0.0)], 2, 1)
+    with pytest.raises(TypeError):
+        sample(data, sampling=TINY, seed=None)                                   # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        sample(data, TINY, PENALIZED_COMPLEXITY, seed=None)                      # type: ignore[call-arg]

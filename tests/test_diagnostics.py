@@ -17,6 +17,9 @@ from epistemetry.stats.diagnostics import (
     r_hat,
 )
 
+#: The gate a stored rating must pass (a consumer's).
+GATE = Gate(r_hat_max=1.05, ess_min=100.0, max_divergences=0)
+
 
 def ar1(rng: np.random.Generator, chains: int, n: int, phi: float) -> np.ndarray:
     x = np.empty((chains, n))
@@ -65,7 +68,7 @@ def test_diagnose_names_the_worst_quantity_and_the_gate_reads_it() -> None:
     bad = ar1(rng, 4, 500, 0.99)[:, :, None]
     d = diagnose({"good": good, "bad": bad}, divergences=2)
     assert d.ess_worst == "bad[0]" and d.divergences == 2
-    problems = Gate().violations(d)
+    problems = GATE.violations(d)
     assert any("bad[0]" in p and "effective" in p for p in problems)
     assert any("divergent" in p for p in problems)
     assert Gate(r_hat_max=10.0, ess_min=1.0, max_divergences=2).violations(d) == []
@@ -80,7 +83,7 @@ def test_a_non_finite_quantity_fails_the_gate_by_name() -> None:
     d = diagnose({"good": good, "bad": bad}, divergences=0)
     assert d.r_hat_worst == "bad[1]" and d.ess_worst == "bad[1]"
     assert np.isinf(d.r_hat_max) and d.ess_min == 0.0
-    problems = Gate().violations(d)
+    problems = GATE.violations(d)
     assert any("bad[1]" in p and "R-hat" in p for p in problems)
     assert any("bad[1]" in p and "effective" in p for p in problems)
     inf = rng.standard_normal((2, 100))
@@ -93,7 +96,7 @@ def test_a_constant_that_is_not_exactly_representable_is_constant() -> None:
         x = np.full((4, 500), c)
         assert float(r_hat(x)) == 1.0 and float(effective_sample_size(x)) == 4 * 500
     d = diagnose({"pinned": np.full((4, 500, 2), 1 / 3)}, divergences=0)
-    assert Gate().violations(d) == []
+    assert GATE.violations(d) == []
 
 
 def test_chains_shorter_than_four_draws_raise() -> None:

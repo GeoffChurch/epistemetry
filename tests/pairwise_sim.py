@@ -12,9 +12,10 @@ import numpy as np
 from scipy.special import expit
 
 from epistemetry.ratings.pairwise import BIAS_SD, QUALITY_SPREAD_MODE, Comparison, ComparisonData, Design, FactorDesign
-from epistemetry.ratings.posterior import Model
+from epistemetry.ratings.posterior import Model, Posterior, Sampling, sample
 from epistemetry.ratings.spread_priors import PENALIZED_COMPLEXITY, SpreadPrior
 from epistemetry.stats import shares
+from epistemetry.stats.diagnostics import Gate
 
 Spreadish = float | Sequence[float] | np.ndarray
 
@@ -187,3 +188,12 @@ def reference_problem_factors() -> tuple[Design, Model, np.ndarray]:
     model = Model(d, PENALIZED_COMPLEXITY)
     rng = np.random.default_rng(1)
     return d, model, model.start(rng) + 0.3 * rng.standard_normal(model.dim)
+
+
+#: The gate a stored rating must pass (a consumer's): what these tests mean by a fit that mixed.
+GATE = Gate(r_hat_max=1.05, ess_min=100.0, max_divergences=0)
+
+
+def sampled[I, J](data: ComparisonData[I, J], sampling: Sampling) -> Posterior[I, J]:
+    """`data`'s posterior under the penalized-complexity prior, seeded from its inputs: what these tests sample."""
+    return sample(data, sampling=sampling, prior=PENALIZED_COMPLEXITY, seed=None)

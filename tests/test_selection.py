@@ -12,7 +12,7 @@ import pytest
 from scipy.special import expit, ndtr
 
 from epistemetry.ratings.pairwise import Z95, Comparison, ComparisonData, Design, PairwiseFit, fit
-from epistemetry.ratings.posterior import Posterior, Sampling, sample
+from epistemetry.ratings.posterior import Posterior, Sampling
 from epistemetry.ratings.selection import (
     Candidate,
     Contrast,
@@ -31,7 +31,7 @@ from epistemetry.ratings.selection import (
     score_after,
     target_diagnostics,
 )
-from tests.pairwise_sim import data_of, factor_store, simulate
+from tests.pairwise_sim import data_of, factor_store, sampled, simulate
 
 INST = "instrument0"
 
@@ -201,7 +201,7 @@ def test_choose_refuses_a_batch_of_nothing_and_returns_nothing_from_no_candidate
 def _rich_posterior() -> tuple[ComparisonData[str, str], Posterior[str, str]]:
     cs, _ = simulate(np.random.default_rng(11), 8, ((0.3, 0.0, 9),), 400, sq=0.4)
     data = data_of(cs, 8, 1)
-    return data, sample(data, Sampling(chains=2, warmup=300, draws=300))
+    return data, sampled(data, Sampling(chains=2, warmup=300, draws=300, target_accept=0.9, max_depth=10))
 
 
 def test_the_percentile_level_is_the_mean_half_width_of_the_draws() -> None:
@@ -236,7 +236,7 @@ def test_a_level_is_infinite_while_an_item_is_unrated() -> None:
     has none, so no level is met. So is an instrument the fit has not seen."""
     data, post = _rich_posterior()
     cs = [Comparison(0, a, b, 1.0, 0.0, 0.0) for a, b in ((0, 1), (1, 2), (2, 3), (0, 3))]
-    sparse = sample(data_of(cs, 6, 1), Sampling(chains=2, warmup=200, draws=200))
+    sparse = sampled(data_of(cs, 6, 1), Sampling(chains=2, warmup=200, draws=200, target_accept=0.9, max_depth=10))
     items = tuple(f"item{i:03d}" for i in range(6))            # items 4 and 5 are unrated
     assert PercentileVariance(instrument="instrument0", items=items).posterior_level(sparse) == math.inf
     assert TopKMisorder(instrument="instrument0", items=items, k=2).posterior_level(sparse) == math.inf
@@ -285,7 +285,7 @@ def test_a_level_reading_is_the_posterior_level_with_a_batch_means_error() -> No
 
 def test_an_unrated_item_is_named_and_its_level_is_infinite() -> None:
     cs = [Comparison(0, a, b, 1.0, 0.0, 0.0) for a, b in ((0, 1), (1, 2), (2, 3), (0, 3))]
-    post = sample(data_of(cs, 6, 1), Sampling(chains=2, warmup=200, draws=200))
+    post = sampled(data_of(cs, 6, 1), Sampling(chains=2, warmup=200, draws=200, target_accept=0.9, max_depth=10))
     t = PercentileVariance(instrument="instrument0", items=tuple(f"item{i:03d}" for i in range(6)))
     assert not covers(post, t)
     with pytest.raises(Unrated, match="item004"):
@@ -360,7 +360,7 @@ def test_contrast_variance_scores_as_the_dense_posterior_does() -> None:
 
 def test_a_contrast_level_is_the_weighted_half_width_of_the_draws() -> None:
     data, _ = factor_store(n=300)
-    post = sample(data, Sampling(chains=2, warmup=300, draws=300))
+    post = sampled(data, Sampling(chains=2, warmup=300, draws=300, target_accept=0.9, max_depth=10))
     target = ContrastVariance(instrument=INST, items=data.items, contrasts=CONTRASTS)
     x = target.loss_draws(post)
     assert x.shape == (post.n_draws, 4)
@@ -377,6 +377,6 @@ def test_a_contrast_target_needs_a_contrast_and_names_an_unknown_level() -> None
         ContrastVariance(instrument=INST, items=("item000", "item001"),
                          contrasts=(Contrast("a", "a0", "a1"), Contrast("a", "a1", "a0")))
     data, _ = factor_store(n=100)
-    post = sample(data, Sampling(chains=1, warmup=50, draws=20))
+    post = sampled(data, Sampling(chains=1, warmup=50, draws=20, target_accept=0.9, max_depth=10))
     with pytest.raises(ValueError, match="a9"):
         ContrastVariance(instrument=INST, items=data.items, contrasts=(Contrast("a", "a0", "a9"),)).loss_draws(post)
