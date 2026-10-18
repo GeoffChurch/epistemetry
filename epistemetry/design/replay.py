@@ -84,11 +84,14 @@ class Design(ByValue):
     `costs[i, j]` what observing arm j on unit i cost, and `base_costs[i]` what observing the base on unit i cost (zero
     where its runs exist already). Each arm's outcome is already over the base, so the base has no outcome of its own.
     A design whose costs are per unit states how they split among its arms (one arm whose columns are every variant
-    takes them whole). Compared by value, its arrays element by element (`ByValue`)."""
+    takes them whole). `covariates` are what is known of every unit before any is observed, by name, each array's
+    leading axis the units (the base's GPU-seconds on each block, which a cost model scales by: `ProportionalTo`); a
+    design with none states `{}`. Compared by value, its arrays element by element (`ByValue`)."""
 
     outcomes: Float[np.ndarray, "u k c"]
     costs: Float[np.ndarray, "u k"]
     base_costs: Float[np.ndarray, "u"]
+    covariates: Mapping[str, np.ndarray]
 
     def __post_init__(self) -> None:
         if self.outcomes.ndim != 3:
@@ -105,6 +108,12 @@ class Design(ByValue):
             raise ValueError("every arm's cost on a unit must be positive and finite")
         if not np.all(np.isfinite(self.base_costs) & (self.base_costs >= 0)):
             raise ValueError("every base cost must be finite and non-negative")
+        for name, values in self.covariates.items():
+            if values.shape[:1] != self.outcomes.shape[:1]:
+                raise ValueError(f"covariate {name!r} must have one value per unit along its first axis: shape "
+                                 f"{values.shape} for {self.outcomes.shape[0]} units")
+            if not np.all(np.isfinite(values)):
+                raise ValueError(f"covariate {name!r} must be finite")
 
 
 @dataclass(frozen=True, eq=False, kw_only=True)
@@ -178,14 +187,16 @@ class Prefix(ByValue):
 class Seen(ByValue):
     """What a policy has paid for at one decision: each arm's prefix (`arms`, a dropped arm's ending where it was
     dropped), the units the base was observed on (`base`, the order's first n: every live arm's prefix) and what it
-    cost on them, the live arms, and the units still to come, in order (for a cost model that knows something per
-    unit). Compared by value (`ByValue`)."""
+    cost on them, the live arms, the units still to come, in order, and every unit's covariates, indexed by unit id
+    (`Design.covariates`: known before any unit is observed, so a cost model reads them on the units to come).
+    Compared by value (`ByValue`)."""
 
     arms: tuple[Prefix, ...]
     base: Int[np.ndarray, "n"]
     base_costs: Float[np.ndarray, "n"]
     live: frozenset[int]
     upcoming: Int[np.ndarray, "r"]
+    covariates: Mapping[str, np.ndarray]
 
     @property
     def population(self) -> int:
@@ -194,6 +205,11 @@ class Seen(ByValue):
 
 
 class Policy(Protocol):
+    @property
+    def covariates(self) -> frozenset[str]:
+        """The design's covariates it reads: a replay refuses a design without them before anything is valued."""
+        ...
+
     def next(self, seen: Seen, *, rng: np.random.Generator) -> Judgement:
         """Which live arms observe how many more units (`STOP`: none), given what has been paid for, and what decided
         each arm a rule judged."""
@@ -334,7 +350,7 @@ def _seen(design: Design, order: np.ndarray, reach: Sequence[int], n: int, live:
     return Seen(arms=tuple(Prefix(units=order[:m].copy(), outcomes=design.outcomes[order[:m], j],
                                   costs=design.costs[order[:m], j]) for j, m in enumerate(reach)),
                 base=order[:n].copy(), base_costs=design.base_costs[order[:n]], live=live,
-                upcoming=order[n:].copy())
+                upcoming=order[n:].copy(), covariates=design.covariates)
 
 
 def _vetoed(design: Design, order: np.ndarray, j: int, drop: DropRule) -> int | None:
@@ -392,6 +408,10 @@ def replay(design: Design, policy: Policy, *, orders: Sequence[Order], truth: Tr
     u, k = design.costs.shape
     if not orders:
         raise ValueError("replay needs at least one order")
+    missing = sorted(policy.covariates - set(design.covariates))
+    if missing:
+        raise ValueError(f"the policy reads the covariates {missing}, which the design lacks (it has "
+                         f"{sorted(design.covariates)})")
     if truth.calls.ndim != 2 or truth.calls.shape[0] != k:
         raise ValueError(f"the truth must be one row per arm, (k, m) with k = {k}; got shape {truth.calls.shape}")
     drop = truth.drop
@@ -455,15 +475,20 @@ class Bootstrap(Recordable, namespace="epistemetry"):
 
 
 class CostModel(Protocol):
-    def predict(self, arm: int, seen: Int[np.ndarray, "n"], seen_costs: Float[np.ndarray, "n"],
-                upcoming: Int[np.ndarray, "h"]) -> float:
-        """What observing arm `arm` on the `upcoming` units (their indices) is expected to cost, given the units it
-        has observed (their indices) and what each cost it. Per-unit covariates (the base's time on each unit, say)
-        are the model's own data, indexed by these."""
+    """What observing units is expected to cost: configuration, reading what it needs per unit off `Seen` (the units
+    each arm observed and what each cost it, and the design's covariates on every unit), so it holds no data and
+    records as configuration."""
+
+    @property
+    def covariates(self) -> frozenset[str]:
+        """The design's covariates it reads."""
         ...
 
-    def predict_base(self, seen: Int[np.ndarray, "n"], seen_costs: Float[np.ndarray, "n"],
-                     upcoming: Int[np.ndarray, "h"]) -> float:
+    def predict(self, seen: Seen, *, arm: int, upcoming: Int[np.ndarray, "h"]) -> float:
+        """What observing arm `arm` on the `upcoming` units (their ids, in order) is expected to cost."""
+        ...
+
+    def predict_base(self, seen: Seen, *, upcoming: Int[np.ndarray, "h"]) -> float:
         """The same for the shared base."""
         ...
 
@@ -472,19 +497,51 @@ class CostModel(Protocol):
 class MeanSoFar(Recordable, namespace="epistemetry"):
     """Each upcoming unit costs the mean of the units seen, for each arm and for the base."""
 
-    def predict(self, arm: int, seen: Int[np.ndarray, "n"], seen_costs: Float[np.ndarray, "n"],
-                upcoming: Int[np.ndarray, "h"]) -> float:
-        return self._mean(seen_costs, upcoming)
+    @property
+    def covariates(self) -> frozenset[str]:
+        return frozenset()
 
-    def predict_base(self, seen: Int[np.ndarray, "n"], seen_costs: Float[np.ndarray, "n"],
-                     upcoming: Int[np.ndarray, "h"]) -> float:
-        return self._mean(seen_costs, upcoming)
+    def predict(self, seen: Seen, *, arm: int, upcoming: Int[np.ndarray, "h"]) -> float:
+        return self._mean(seen.arms[arm].costs, upcoming)
+
+    def predict_base(self, seen: Seen, *, upcoming: Int[np.ndarray, "h"]) -> float:
+        return self._mean(seen.base_costs, upcoming)
 
     @staticmethod
     def _mean(seen_costs: np.ndarray, upcoming: np.ndarray) -> float:
         if not len(seen_costs):
             raise ValueError("MeanSoFar predicts from the units seen, and none are")
         return float(np.mean(seen_costs) * len(upcoming))
+
+
+@dataclass(frozen=True, kw_only=True)
+class ProportionalTo(Recordable, namespace="epistemetry"):
+    """Each upcoming unit costs its `covariate` times the ratio of the costs observed to the covariate on the units
+    observed, for each arm and for the base: a cost proportional to a size known for every unit before any is run
+    (GeoffChurch/reblock's: an arm's GPU-seconds on a block against the base's on it)."""
+
+    covariate: str
+
+    @property
+    def covariates(self) -> frozenset[str]:
+        return frozenset({self.covariate})
+
+    def predict(self, seen: Seen, *, arm: int, upcoming: Int[np.ndarray, "h"]) -> float:
+        mine = seen.arms[arm]
+        return self._scaled(seen, mine.units, mine.costs, upcoming)
+
+    def predict_base(self, seen: Seen, *, upcoming: Int[np.ndarray, "h"]) -> float:
+        return self._scaled(seen, seen.base, seen.base_costs, upcoming)
+
+    def _scaled(self, seen: Seen, units: np.ndarray, costs: np.ndarray, upcoming: np.ndarray) -> float:
+        size = seen.covariates[self.covariate]
+        if size.ndim != 1:
+            raise ValueError(f"covariate {self.covariate!r} must be one number per unit, got shape {size.shape}")
+        observed = float(size[units].sum())
+        if not observed > 0.0:
+            raise ValueError(f"ProportionalTo predicts from the units seen, whose {self.covariate!r} sums to "
+                             f"{observed}")
+        return float(costs.sum()) / observed * float(size[upcoming].sum())
 
 
 class TargetOf(Protocol):
@@ -567,6 +624,10 @@ class ValueOfMoreUnits:
         if self.step < 1:
             raise ValueError(f"step must be at least one unit, got {self.step}")
 
+    @property
+    def covariates(self) -> frozenset[str]:
+        return self.cost.covariates
+
     def next(self, seen: Seen, *, rng: np.random.Generator) -> Judgement:
         live, left, n = sorted(seen.live), len(seen.upcoming), len(seen.base)
         if left == 0 or not live:
@@ -595,7 +656,7 @@ class ValueOfMoreUnits:
         mine = seen.arms[arm]
         horizons = tuple(sorted({min(h, len(seen.upcoming)) for h in self.horizons}))
         b = self.belief.of(mine.outcomes, population=seen.population)
-        acts = [Action(label=f"+{h}", take=h, cost=self.cost.predict(arm, mine.units, mine.costs, seen.upcoming[:h]))
+        acts = [Action(label=f"+{h}", take=h, cost=self.cost.predict(seen, arm=arm, upcoming=seen.upcoming[:h]))
                 for h in horizons]
         _, vals = kg_star(b, self.functionals, target, acts, rng=rng, outer=self.outer, inner=self.inner,
                           blocks=self.blocks)
@@ -604,8 +665,7 @@ class ValueOfMoreUnits:
 
     def _base(self, seen: Seen, valued: _Valued) -> np.ndarray:
         """The base's predicted cost over each of `valued`'s horizons."""
-        return np.array([self.cost.predict_base(seen.base, seen.base_costs, seen.upcoming[:h])
-                         for h in valued.horizons])
+        return np.array([self.cost.predict_base(seen, upcoming=seen.upcoming[:h]) for h in valued.horizons])
 
     def _take(self, valued: _Valued, rule: StopRule, *, extra: np.ndarray) -> _Take:
         """The units an arm observes before deciding again, its horizons costing `extra` more each, or 0 when its

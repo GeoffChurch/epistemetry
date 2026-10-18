@@ -13,19 +13,22 @@ import pytest
 from epistemetry.design.decide import (ASK, KEEP, AdoptKeepAsk, Evidence, Observed, Priced, Recorded, StandardErrors,
                                        StopRule, ThreeWay, Valuation, ValueOfInformation, recorded)
 from epistemetry.design.replay import (STOP, AsksApart, Bootstrap, Decision, Design, DropRule, Exact, Judgement,
-                                       MeanSoFar, NoVeto, Order, Policy, Replay, SameTarget, Scoring, Seen, Step,
-                                       Truth, ValueOfMoreUnits, VetoBelow, random_orders, replay)
+                                       MeanSoFar, NoVeto, Order, Policy, Prefix, ProportionalTo, Replay, SameTarget,
+                                       Scoring, Seen, Step, Truth, ValueOfMoreUnits, VetoBelow, random_orders, replay)
 from epistemetry.stats.records import revive
+from epistemetry.stats.urn import FinitePopulation
 
 
 def _one_arm(outcomes: np.ndarray, costs: np.ndarray) -> Design:
     """A screen whose columns are observed together, as every screen was before arms could stop on their own: one
     arm, its outcome every column, its cost each unit's, no base to pay."""
-    return Design(outcomes=outcomes[:, None, :], costs=costs[:, None], base_costs=np.zeros(len(costs)))
+    return Design(outcomes=outcomes[:, None, :], costs=costs[:, None], base_costs=np.zeros(len(costs)), covariates={})
 
 
 class _Fixed:
     """A stub policy: observes `n` units on every live arm, then calls each column's sign, arm by arm."""
+
+    covariates: frozenset[str] = frozenset()
 
     def __init__(self, n: int) -> None:
         self.n = n
@@ -55,16 +58,16 @@ DESIGN = _one_arm(np.array([[-3.0, 1.0], [1.0, 1.0], [1.0, -1.0], [1.0, 1.0]]), 
 def test_a_design_needs_a_positive_cost_per_unit_and_arm_and_a_base_cost_that_may_be_zero() -> None:
     with pytest.raises(ValueError, match="cost on a unit"):
         Design(outcomes=np.zeros((3, 2, 1)), costs=np.array([[1.0, 1.0], [0.0, 1.0], [1.0, 1.0]]),
-               base_costs=np.zeros(3))
+               base_costs=np.zeros(3), covariates={})
     with pytest.raises(ValueError, match="unit and arm"):
-        Design(outcomes=np.zeros((3, 2, 1)), costs=np.ones(3), base_costs=np.zeros(3))
+        Design(outcomes=np.zeros((3, 2, 1)), costs=np.ones(3), base_costs=np.zeros(3), covariates={})
     with pytest.raises(ValueError, match="base cost"):
-        Design(outcomes=np.zeros((3, 2, 1)), costs=np.ones((3, 2)), base_costs=np.array([0.0, -1.0, 0.0]))
+        Design(outcomes=np.zeros((3, 2, 1)), costs=np.ones((3, 2)), base_costs=np.array([0.0, -1.0, 0.0]), covariates={})
     with pytest.raises(ValueError, match="base cost"):
-        Design(outcomes=np.zeros((3, 2, 1)), costs=np.ones((3, 2)), base_costs=np.zeros(4))
+        Design(outcomes=np.zeros((3, 2, 1)), costs=np.ones((3, 2)), base_costs=np.zeros(4), covariates={})
     with pytest.raises(ValueError, match="by columns"):
-        Design(outcomes=np.zeros((3, 2)), costs=np.ones((3, 2)), base_costs=np.zeros(3))
-    Design(outcomes=np.zeros((3, 2, 1)), costs=np.ones((3, 2)), base_costs=np.zeros(3))     # its base already run
+        Design(outcomes=np.zeros((3, 2)), costs=np.ones((3, 2)), base_costs=np.zeros(3), covariates={})
+    Design(outcomes=np.zeros((3, 2, 1)), costs=np.ones((3, 2)), base_costs=np.zeros(3), covariates={})     # its base already run
 
 
 def test_a_step_names_its_arms_or_is_the_stop() -> None:
@@ -136,6 +139,8 @@ class _Script:
     """A stub policy that takes `steps` in turn and then stops, recording what it is shown in each run; its calls are
     each arm's mean outcome's sign."""
 
+    covariates: frozenset[str] = frozenset()
+
     def __init__(self, steps: list[Step]) -> None:
         self.steps = steps
         self.shown: list[Seen] = []
@@ -158,7 +163,7 @@ def _two_arms(*, dropped_from: int) -> Design:
     from unit `dropped_from` on, and the base costs 100."""
     arm1 = np.where(np.arange(6) < dropped_from, -2.0, SENTINEL)
     return Design(outcomes=np.stack([np.arange(1.0, 7.0), arm1], 1)[:, :, None],
-                  costs=np.column_stack([np.ones(6), np.full(6, 10.0)]), base_costs=np.full(6, 100.0))
+                  costs=np.column_stack([np.ones(6), np.full(6, 10.0)]), base_costs=np.full(6, 100.0), covariates={})
 
 
 def test_a_dropped_arm_is_never_observed_or_charged_again() -> None:
@@ -217,7 +222,7 @@ def test_the_veto_drops_an_arm_at_once_inside_a_step_and_calls_it_keep() -> None
     outcomes[:, 0, 0] = 1.0
     outcomes[:, 1, 0] = [2.0, 2.0, -0.5, SENTINEL, SENTINEL, SENTINEL]
     design = Design(outcomes=outcomes, costs=np.column_stack([np.ones(6), np.full(6, 10.0)]),
-                    base_costs=np.zeros(6))
+                    base_costs=np.zeros(6), covariates={})
     policy = _Script([Step(units=5, arms=frozenset({0, 1}))])
     r = _replay(design, policy, orders=[np.arange(6)], rng=np.random.default_rng(0), scoring=Exact(),
                drop=VetoBelow(threshold=-0.1, column=0, call=KEEP))
@@ -346,6 +351,10 @@ class _Takes:
         self.steps: list[list[Step]] = []
 
     @property
+    def covariates(self) -> frozenset[str]:
+        return self.inner.covariates
+
+    @property
     def takes(self) -> list[list[int]]:
         return [[s.units for s in order] for order in self.steps]
 
@@ -454,7 +463,7 @@ def test_a_settled_arm_stops_by_itself_while_an_unsettled_one_goes_on() -> None:
     as the unsettled one went."""
     u = 60
     design = Design(outcomes=_arms([2.0, -2.0, 0.1], [0.1, 0.1, 0.4], u=u, seed=20),
-                    costs=np.full((u, 3), 1.0), base_costs=np.zeros(u))
+                    costs=np.full((u, 3), 1.0), base_costs=np.zeros(u), covariates={})
     r = _replay(design, _per_arm(VALUE_STOP, price=2e-3, step=1, cost=MeanSoFar()),
                orders=random_orders(u, count=4, rng=np.random.default_rng(21)), rng=np.random.default_rng(22),
                scoring=Exact(), drop=NoVeto())
@@ -469,7 +478,7 @@ def test_the_step_is_the_shortest_of_the_going_arms_best_horizons() -> None:
     runs past what it chose before deciding again."""
     u = 40
     design = Design(outcomes=_arms([0.1, 0.0], [0.4, 0.4], u=u, seed=23), costs=np.full((u, 2), 1.0),
-                    base_costs=np.zeros(u))
+                    base_costs=np.zeros(u), covariates={})
     stop = _Readings(Observed(rules=()))
     spy = _Takes(_per_arm(stop, price=1e-3, step=100, cost=MeanSoFar()))
     _replay(design, spy, orders=random_orders(u, count=2, rng=np.random.default_rng(24)),
@@ -487,19 +496,22 @@ def test_the_step_is_the_shortest_of_the_going_arms_best_horizons() -> None:
 
 
 class _Recording:
-    """`MeanSoFar`, recording what each prediction was given: (arm or None for the base, seen, seen costs,
+    """`MeanSoFar`, recording what each prediction was given: (arm or None for the base, the units seen, their costs,
     upcoming)."""
+
+    covariates: frozenset[str] = frozenset()
 
     def __init__(self) -> None:
         self.calls: list[tuple[int | None, np.ndarray, np.ndarray, np.ndarray]] = []
 
-    def predict(self, arm: int, seen: np.ndarray, seen_costs: np.ndarray, upcoming: np.ndarray) -> float:
-        self.calls.append((arm, seen.copy(), seen_costs.copy(), upcoming.copy()))
-        return MeanSoFar().predict(arm, seen, seen_costs, upcoming)
+    def predict(self, seen: Seen, *, arm: int, upcoming: np.ndarray) -> float:
+        mine = seen.arms[arm]
+        self.calls.append((arm, mine.units.copy(), mine.costs.copy(), upcoming.copy()))
+        return MeanSoFar().predict(seen, arm=arm, upcoming=upcoming)
 
-    def predict_base(self, seen: np.ndarray, seen_costs: np.ndarray, upcoming: np.ndarray) -> float:
-        self.calls.append((None, seen.copy(), seen_costs.copy(), upcoming.copy()))
-        return MeanSoFar().predict_base(seen, seen_costs, upcoming)
+    def predict_base(self, seen: Seen, *, upcoming: np.ndarray) -> float:
+        self.calls.append((None, seen.base.copy(), seen.base_costs.copy(), upcoming.copy()))
+        return MeanSoFar().predict_base(seen, upcoming=upcoming)
 
 
 def test_a_cost_model_sees_each_arm_s_own_units_by_index() -> None:
@@ -508,7 +520,7 @@ def test_a_cost_model_sees_each_arm_s_own_units_by_index() -> None:
     u = 30
     rng = np.random.default_rng(26)
     design = Design(outcomes=_arms([0.1, 0.0], [0.4, 0.4], u=u, seed=27), costs=rng.uniform(1.0, 5.0, (u, 2)),
-                    base_costs=rng.uniform(0.0, 1.0, u))
+                    base_costs=rng.uniform(0.0, 1.0, u), covariates={})
     order = random_orders(u, count=1, rng=np.random.default_rng(28))[0].units
     cost = _Recording()
     _replay(design, _per_arm(VALUE_STOP, price=1e-3, step=1, cost=cost), orders=[order], rng=np.random.default_rng(29),
@@ -544,7 +556,7 @@ def test_the_base_is_charged_to_the_last_live_arm_alone() -> None:
         runs = {}
         for name, base in (("free", 0.0), ("dear", 1e6)):
             design = Design(outcomes=_flagged(u, at=at, seed=seed), costs=np.ones((u, 2)),
-                            base_costs=np.full(u, base))
+                            base_costs=np.full(u, base), covariates={})
             runs[name] = _replay(design, policy, orders=[np.arange(u)], rng=np.random.default_rng(seed),
                                 scoring=Exact(), drop=VetoBelow(threshold=-0.5, column=1, call=KEEP)).runs[0]
         first = min(runs["free"].arm_units)
@@ -562,7 +574,7 @@ def test_the_one_arm_going_on_is_valued_again_with_the_base() -> None:
     outcomes = _arms([2.0, 0.1], [0.1, 0.4], u=u, seed=32)
     runs = {}
     for name, base in (("free", 0.0), ("dear", 1e6)):
-        design = Design(outcomes=outcomes, costs=np.ones((u, 2)), base_costs=np.full(u, base))
+        design = Design(outcomes=outcomes, costs=np.ones((u, 2)), base_costs=np.full(u, base), covariates={})
         runs[name] = _replay(design, _per_arm(VALUE_STOP, price=1e-4, step=1, cost=MeanSoFar()), orders=[np.arange(u)],
                             rng=np.random.default_rng(33), scoring=Exact(), drop=NoVeto()).runs[0]
     assert runs["dear"].arm_units == (5, 5)
@@ -599,7 +611,7 @@ def _own_stake_design(u: int) -> Design:
     rng = np.random.default_rng(70)
     gain = np.column_stack([0.12 + 0.3 * rng.standard_normal(u), 2.0 + 0.3 * rng.standard_normal(u)])
     extra = np.column_stack([10.0 + rng.standard_normal(u), 10.0 + rng.standard_normal(u)])
-    return Design(outcomes=np.stack([gain, extra], axis=2), costs=np.ones((u, 2)), base_costs=np.zeros(u))
+    return Design(outcomes=np.stack([gain, extra], axis=2), costs=np.ones((u, 2)), base_costs=np.zeros(u), covariates={})
 
 
 def _own_stake_policy(targets: _OwnStake, *, step: int) -> ValueOfMoreUnits:
@@ -649,7 +661,7 @@ def test_a_policy_s_stop_compares_against_its_target_s_price_and_no_other() -> N
     is re-derived from the rule's record and that reading alone."""
     u = 30
     design = Design(outcomes=_arms([0.1, 2.0], [0.4, 0.1], u=u, seed=60), costs=np.ones((u, 2)),
-                    base_costs=np.zeros(u))
+                    base_costs=np.zeros(u), covariates={})
     policy = _per_arm(VALUE_STOP, price=2e-3, step=1, cost=MeanSoFar())
     with pytest.raises(TypeError):
         ValueOfInformation(price=1e-6, margin=StandardErrors(k=1.0))           # type: ignore[call-arg]
@@ -751,7 +763,7 @@ def test_the_truth_carries_its_drop_rule_and_every_run_applies_it() -> None:
     """The drop rule is the truth's: a run applies the rule its truth was computed under, so no run can be scored
     against a truth made under another rule."""
     design = Design(outcomes=np.stack([np.ones((6, 1)), np.full((6, 1), 1.0)], 1).copy(), costs=np.ones((6, 2)),
-                    base_costs=np.zeros(6))
+                    base_costs=np.zeros(6), covariates={})
     design.outcomes[3, 1, 0] = -1.0                                        # arm 1 collapses on unit 3
     veto = VetoBelow(threshold=-0.1, column=0, call=KEEP)
     t = Truth.of(design, _Fixed(6), rng=np.random.default_rng(0), drop=veto)
@@ -771,7 +783,7 @@ def test_each_decision_records_each_arm_s_prefix_and_the_reading_that_decided_it
     the one that decided. Each decision's `arm_units` is every arm's prefix of the run's order then."""
     u = 40
     design = Design(outcomes=_arms([2.0, 0.1], [0.1, 0.4], u=u, seed=32), costs=np.ones((u, 2)),
-                    base_costs=np.full(u, 1e6))
+                    base_costs=np.full(u, 1e6), covariates={})
     run = _replay(design, _per_arm(VALUE_STOP, price=1e-4, step=1, cost=MeanSoFar()), orders=[np.arange(u)],
                   rng=np.random.default_rng(33), scoring=Exact(), drop=NoVeto()).runs[0]
     floor, judged = run.decisions[0], run.decisions[1]
@@ -780,7 +792,7 @@ def test_each_decision_records_each_arm_s_prefix_and_the_reading_that_decided_it
     assert judged.at == 5 and judged.arm_units == (5, 5) and j1.step == STOP
     assert set(j1.rules) == set(j1.readings) == {0, 1}
     assert all(j1.rules[j].met_reading(j1.readings[j]) for j in (0, 1))  # both stopped, arm 1 by the base
-    free = Design(outcomes=design.outcomes, costs=design.costs, base_costs=np.zeros(u))      # arm 1 goes on
+    free = Design(outcomes=design.outcomes, costs=design.costs, base_costs=np.zeros(u), covariates={})      # arm 1 goes on
     r = _replay(free, _per_arm(VALUE_STOP, price=1e-4, step=1, cost=MeanSoFar()), orders=[np.arange(u)],
                 rng=np.random.default_rng(33), scoring=Exact(), drop=NoVeto()).runs[0]
     assert len(r.decisions) > 3
@@ -819,7 +831,7 @@ def test_a_replay_never_advances_an_order_s_stream() -> None:
     random numbers."""
     u = 30
     design = Design(outcomes=_arms([0.1, 0.0], [0.4, 0.4], u=u, seed=40), costs=np.ones((u, 2)),
-                    base_costs=np.zeros(u))
+                    base_costs=np.zeros(u), covariates={})
     policy = _per_arm(VALUE_STOP, price=2e-3, step=4, cost=MeanSoFar())
     orders = random_orders(u, count=3, rng=np.random.default_rng(41))
     before = [o.rng.bit_generator.state for o in orders]
@@ -845,7 +857,7 @@ def test_replay_records_compare_by_value() -> None:
     assert t != Truth(calls=t.calls.astype(int), drop=NoVeto())        # the dtype is part of the value
 
     assert design == _clear_design(12, 0.5)
-    assert design != Design(outcomes=design.outcomes, costs=design.costs * 2, base_costs=design.base_costs)
+    assert design != Design(outcomes=design.outcomes, costs=design.costs * 2, base_costs=design.base_costs, covariates={})
 
     orders = random_orders(12, count=3, rng=np.random.default_rng(4))
     assert orders == random_orders(12, count=3, rng=np.random.default_rng(4))
@@ -861,3 +873,58 @@ def test_replay_records_compare_by_value() -> None:
     for value in (t, design, orders[0], a.runs[0], a):
         with pytest.raises(TypeError, match="unhashable"):
             hash(value)
+
+
+# ---- per-unit covariates on the design (GeoffChurch/epistemetry#4) ---------------------------------------------------
+# A covariate is known for every unit before a screen starts (the base's seconds on each block, say), so a cost model
+# reads it off `Seen` and is configuration, not data.
+
+def _seen_of(design: Design, n: int) -> Seen:
+    order = np.arange(design.costs.shape[0])
+    k = design.costs.shape[1]
+    return Seen(arms=tuple(Prefix(units=order[:n], outcomes=design.outcomes[:n, j], costs=design.costs[:n, j])
+                           for j in range(k)),
+                base=order[:n], base_costs=design.base_costs[:n], live=frozenset(range(k)), upcoming=order[n:],
+                covariates=design.covariates)
+
+
+def test_proportional_to_a_covariate_predicts_the_observed_ratio_times_the_upcoming_covariate() -> None:
+    base_seconds = np.array([10.0, 20.0, 30.0, 40.0, 50.0])
+    costs = np.column_stack([2.0 * base_seconds, 3.0 * base_seconds])
+    design = Design(outcomes=np.zeros((5, 2, 1)), costs=costs, base_costs=np.zeros(5),
+                    covariates={"base_seconds": base_seconds})
+    cost = ProportionalTo(covariate="base_seconds")
+    seen = _seen_of(design, 2)
+    assert cost.covariates == frozenset({"base_seconds"})
+    assert cost.predict(seen, arm=0, upcoming=np.array([2, 4])) == pytest.approx(2.0 * (30.0 + 50.0))
+    assert cost.predict(seen, arm=1, upcoming=np.array([3])) == pytest.approx(3.0 * 40.0)
+    assert MeanSoFar().predict(seen, arm=0, upcoming=np.array([2, 4])) == pytest.approx(2 * np.mean(costs[:2, 0]))
+
+
+def test_a_design_s_covariates_cover_every_unit_and_are_finite() -> None:
+    ok = dict(outcomes=np.zeros((3, 2, 1)), costs=np.ones((3, 2)), base_costs=np.zeros(3))
+    with pytest.raises(ValueError, match="base_seconds"):
+        Design(**ok, covariates={"base_seconds": np.ones(2)})
+    with pytest.raises(ValueError, match="base_seconds"):
+        Design(**ok, covariates={"base_seconds": np.array([1.0, np.nan, 1.0])})
+
+
+class _NeverValued:
+    """A belief that fails the test if anything is valued on it."""
+
+    def of(self, seen: np.ndarray, *, population: int) -> FinitePopulation:
+        raise AssertionError("valued before the design's covariates were checked")
+
+
+def test_a_replay_whose_policy_reads_a_covariate_the_design_lacks_is_refused_before_anything_is_valued() -> None:
+    u = 12
+    design = Design(outcomes=_arms([0.1], [0.4], u=u, seed=80), costs=np.ones((u, 1)), base_costs=np.zeros(u),
+                    covariates={"other": np.ones(u)})
+    policy = ValueOfMoreUnits(belief=_NeverValued(), functionals=np.eye(1),
+                              target=SameTarget(target=Priced(target=ThreeWay(margin=0.1), price=1e-3)),
+                              horizons=(1, 4), step=1, cost=ProportionalTo(covariate="base_seconds"), stop=VALUE_STOP,
+                              floor=2, outer=50, inner=20, blocks=5, draws=100)
+    truth = Truth(calls=np.zeros((1, 1), dtype=int), drop=NoVeto())
+    with pytest.raises(ValueError, match="base_seconds"):
+        replay(design, policy, orders=[Order(units=np.arange(u), rng=np.random.default_rng(81))], truth=truth,
+               scoring=Exact())

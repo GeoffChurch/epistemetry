@@ -362,8 +362,9 @@ functionals of the units (`docs/superpowers/specs/2026-10-11-decision-layer-desi
   records itself as data that `stats.records.revive` rebuilds. Calls are scored by a `Scoring`: `Exact`, or `AsksApart`, which counts a call that asks
   the owner as a question rather than an error. `ValueOfMoreUnits` is this layer's own policy: after a floor of
   units, KG* for each live arm over horizons of the next h units, on a belief of that arm's own prefix (a Strategy;
-  `Bootstrap`: the finite-population Bayesian bootstrap), at a `CostModel`'s predicted marginal cost (`MeanSoFar`;
-  the base falls on the last live arm). Each arm is valued, priced and called by its own target, chosen at each
+  `Bootstrap`: the finite-population Bayesian bootstrap), at a `CostModel`'s predicted marginal cost (`MeanSoFar`, or
+  `ProportionalTo(covariate)`, which scales by a per-unit size the `Design` states for every unit in `covariates`, so
+  a cost model is configuration; the base falls on the last live arm). Each arm is valued, priced and called by its own target, chosen at each
   decision from what it has seen (a `TargetOf`: an arm's own stake can set its price; `SameTarget` is one target for
   all), and goes on while the policy's `StopRule`, read over every horizon at that target's price, is not met, so a
   settled arm, worth nothing more, stops by itself, and every arm observes at most `step` units before deciding

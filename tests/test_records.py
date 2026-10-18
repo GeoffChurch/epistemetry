@@ -20,7 +20,7 @@ from epistemetry.design.decide import (AdoptKeepAsk, AdoptKeepAskByStake, AtLeve
                                        ValueOfInformation)
 from epistemetry.design.escalate import (AnyOf, CalibrationDrift, DecisionChange, LevelShift, SettledFlip, Surprise)
 from epistemetry.design.replay import (STOP, AsksApart, Bootstrap, Decision, Exact, Judgement, MeanSoFar, NoVeto,
-                                       SameTarget, Step, VetoBelow)
+                                       ProportionalTo, SameTarget, Step, VetoBelow)
 from epistemetry.ratings import spread_priors
 from epistemetry.ratings.spread_priors import PenalizedComplexity, Pooled
 from epistemetry.stats.records import Recordable, revive
@@ -45,7 +45,7 @@ EXAMPLES: tuple[Recordable, ...] = (
     AnyOf(rules=(Surprise(bound=3.0), DecisionChange())),
     NoVeto(), VetoBelow(threshold=-0.1, column=0, call=-1), Exact(), AsksApart(ask=0),
     SameTarget(target=Priced(target=ThreeWay(margin=0.5), price=3e-5)), SameTarget(target=STAKE),
-    Bootstrap(), MeanSoFar(), GittinsIndex(price=3e-5),
+    Bootstrap(), MeanSoFar(), ProportionalTo(covariate="base_seconds"), GittinsIndex(price=3e-5),
     PenalizedComplexity(rate=2.0), Pooled(mean=math.log(0.25), mean_sd=1.5, scale=1.0),
     Step(units=4, arms=frozenset({0, 1})), STOP, JUDGED, Judgement.unjudged(STOP),
     Decision(at=5, arm_units=(5, 5), live=frozenset({0, 1}), judgement=JUDGED),
@@ -312,7 +312,7 @@ def test_a_replay_s_decisions_round_trip_through_strict_json() -> None:
     from epistemetry.design.replay import Design
     u = 30
     design = Design(outcomes=_arms([0.1, 2.0], [0.4, 0.1], u=u, seed=60), costs=np.ones((u, 2)),
-                    base_costs=np.zeros(u))
+                    base_costs=np.zeros(u), covariates={})
     run = _replay(design, _per_arm(STOP_RULE, price=2e-3, step=1, cost=MeanSoFar()), orders=[np.arange(u)],
                   rng=np.random.default_rng(61), scoring=Exact(), drop=NoVeto()).runs[0]
     assert len(run.decisions) > 2
