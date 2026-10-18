@@ -35,7 +35,7 @@ from typing import Any, ClassVar
 import numpy as np
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(frozen=True, eq=False, kw_only=True)
 class Opinion:
     """The per-cell facet-fiber, lossless + mergeable. `values` (F,N,C) and `weights` (F,N) are
     consensus_anomaly's S/W kept instead of discarded: reducing the frame axis of `values` /
@@ -248,7 +248,7 @@ EMPTY = Opinion(
 Opinion.EMPTY = EMPTY  # also reachable as Opinion.EMPTY, mirroring Opinion.from_fiber/from_dict
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(frozen=True, eq=False, kw_only=True)
 class MomentAcc:
     """Collapsing accumulator: the moment sufficient statistics only, NO fiber. Retention-free --
     mean/variance/confidence are functions of a finite sufficient statistic (exponential family), so
@@ -293,8 +293,8 @@ def merge_moment(a: MomentAcc, b: MomentAcc) -> MomentAcc:
         return b
     if b.n == 0:
         return a
-    return MomentAcc(a.n + b.n, a.sum_w + b.sum_w, a.sum_wx + b.sum_wx, a.sum_wx2 + b.sum_wx2)
+    return MomentAcc(n=a.n + b.n, sum_w=a.sum_w + b.sum_w, sum_wx=a.sum_wx + b.sum_wx, sum_wx2=a.sum_wx2 + b.sum_wx2)
 
 
-EMPTY_MOMENT = MomentAcc(0, np.zeros(0), np.zeros((0, 0)), np.zeros((0, 0)))
+EMPTY_MOMENT = MomentAcc(n=0, sum_w=np.zeros(0), sum_wx=np.zeros((0, 0)), sum_wx2=np.zeros((0, 0)))
 MomentAcc.EMPTY = EMPTY_MOMENT

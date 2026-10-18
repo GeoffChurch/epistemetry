@@ -40,7 +40,7 @@ def test_the_density_and_its_gradient_are_the_exponential_on_the_log_scale() -> 
 
 
 def test_it_records_itself() -> None:
-    assert PenalizedComplexity(2.0).record() == {"type": "PenalizedComplexity", "rate": 2.0}
+    assert PenalizedComplexity(rate=2.0).record() == {"type": "PenalizedComplexity", "rate": 2.0}
 
 
 def _u(rng: np.random.Generator) -> np.ndarray:

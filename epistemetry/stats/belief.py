@@ -64,7 +64,7 @@ class Revision(Protocol):
         ...
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class GaussianRevision:
     """What an action does to functionals F of the units: their posterior mean now (`centre`), their covariance now
     and after, and the covariance of the mean's move (cov_now - cov_after)."""
@@ -119,7 +119,7 @@ def _psd(name: str, m: np.ndarray) -> None:
         raise ValueError(f"{name} must be positive semidefinite (smallest eigenvalue {w.min():.3g})")
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class GaussianState:
     """The posterior over the units."""
 
@@ -127,7 +127,7 @@ class GaussianState:
     cov: Float[np.ndarray, "n n"]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class LinearGaussian:
     """Units with a Gaussian prior, read through potential measurements `rows @ units + noise`. A `Belief` whose
     actions are boolean masks of the measurements to take."""

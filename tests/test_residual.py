@@ -248,10 +248,10 @@ def _frame(C, d, seed):
 def _build_scorers():
     # 4 frames agreeing on a shared (noisy) geometry + 1 frame ("BAD") with concept 0 corrupted.
     base = _frame(6, 5, seed=1)
-    scorers = [EmbedderScorer(f"L{i}", base + 0.01 * _frame(6, 5, seed=i + 10)) for i in range(4)]
+    scorers = [EmbedderScorer(frame=f"L{i}", emb=base + 0.01 * _frame(6, 5, seed=i + 10)) for i in range(4)]
     bad = base.copy()
     bad[0] = _frame(6, 5, seed=99)[0]
-    scorers.append(EmbedderScorer("BAD", bad))
+    scorers.append(EmbedderScorer(frame="BAD", emb=bad))
     return scorers
 
 
@@ -385,7 +385,7 @@ def test_relational_anomaly_batch_equals_loop_and_matches_list_path():
     # list path (current API) still byte-identical to the single-ndarray path: build real
     # EmbedderScorers from L2-normalized (C,d) embeddings (mirrors _build_scorers/_frame above)
     # and compare against feeding their pre-stacked matrix ndarray straight to the same function.
-    scorers = [EmbedderScorer(str(f), _frame(6, 5, seed=f)) for f in range(4)]
+    scorers = [EmbedderScorer(frame=str(f), emb=_frame(6, 5, seed=f)) for f in range(4)]
     np.testing.assert_array_equal(
         relational_anomaly(scorers).score, relational_anomaly(stack_matrices(scorers)).score)
 
@@ -399,7 +399,7 @@ def test_relational_anomaly_batch_equals_loop_and_matches_list_path():
 
 
 def test_embedder_scorer_matrix_is_symmetric_cosine_kernel():
-    s = EmbedderScorer("xho_Latn", _frame(12, 8, seed=0))
+    s = EmbedderScorer(frame="xho_Latn", emb=_frame(12, 8, seed=0))
     M = s.matrix()
     assert M.shape == (12, 12)
     assert np.allclose(M, M.T)
@@ -409,12 +409,12 @@ def test_embedder_scorer_matrix_is_symmetric_cosine_kernel():
 def test_embedder_scorer_rejects_unnormalized_rows():
     rng = np.random.default_rng(0)
     with pytest.raises(ValueError):
-        EmbedderScorer("L", rng.standard_normal((12, 8)) * 10)
+        EmbedderScorer(frame="L", emb=rng.standard_normal((12, 8)) * 10)
 
 
 def test_embedder_scorer_rejects_non_2d():
     with pytest.raises(ValueError):
-        EmbedderScorer("L", np.ones(8))
+        EmbedderScorer(frame="L", emb=np.ones(8))
 
 
 # -------------------------------------------------------------------------------------------
@@ -427,29 +427,29 @@ def test_embedder_scorer_rejects_non_2d():
 
 def test_embedder_scorer_eq_equal_content_distinct_instances():
     def _make():
-        return EmbedderScorer("L0", _frame(4, 3, seed=7), provenance="golden")
+        return EmbedderScorer(frame="L0", emb=_frame(4, 3, seed=7), provenance="golden")
     a, b = _make(), _make()
     assert a is not b
     assert a == b
 
 
 def test_embedder_scorer_eq_detects_differences():
-    a = EmbedderScorer("L0", _frame(4, 3, seed=7))
-    diff_emb = EmbedderScorer("L0", _frame(4, 3, seed=8))
-    diff_frame = EmbedderScorer("L1", _frame(4, 3, seed=7))
-    diff_provenance = EmbedderScorer("L0", _frame(4, 3, seed=7), provenance="forward:x")
+    a = EmbedderScorer(frame="L0", emb=_frame(4, 3, seed=7))
+    diff_emb = EmbedderScorer(frame="L0", emb=_frame(4, 3, seed=8))
+    diff_frame = EmbedderScorer(frame="L1", emb=_frame(4, 3, seed=7))
+    diff_provenance = EmbedderScorer(frame="L0", emb=_frame(4, 3, seed=7), provenance="forward:x")
     assert a != diff_emb
     assert a != diff_frame
     assert a != diff_provenance
 
 
 def test_embedder_scorer_eq_against_non_embedder_scorer_is_false_not_raise():
-    a = EmbedderScorer("L0", _frame(4, 3, seed=7))
+    a = EmbedderScorer(frame="L0", emb=_frame(4, 3, seed=7))
     assert (a == "not a scorer") is False
 
 
 def test_stack_matrices_shape_and_values():
-    scorers = [EmbedderScorer(str(i), _frame(5, 4, seed=i)) for i in range(3)]
+    scorers = [EmbedderScorer(frame=str(i), emb=_frame(5, 4, seed=i)) for i in range(3)]
     stacked = stack_matrices(scorers)
     assert stacked.shape == (3, 5, 5)
     for i, s in enumerate(scorers):

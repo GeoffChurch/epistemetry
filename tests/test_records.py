@@ -4,19 +4,15 @@ name, and `revive` rebuilds the object from it, so a stored verdict is re-derive
 from __future__ import annotations
 
 import dataclasses
-import importlib
 import inspect
 import json
 import math
-import pkgutil
-import sys
 from types import ModuleType
 from typing import NamedTuple
 
 import numpy as np
 import pytest
 
-import epistemetry
 from epistemetry.design import decide, escalate, replay
 from epistemetry.design.decide import (AdoptKeepAsk, AdoptKeepAskByStake, AtLevel, BestArm, GittinsIndex, LevelSet,
                                        Observed, ProbabilisticRegret, StandardErrors, ThreeWay, ValueOfInformation)
@@ -25,6 +21,7 @@ from epistemetry.design.replay import AsksApart, Bootstrap, EveryArm, Exact, Mea
 from epistemetry.ratings import spread_priors
 from epistemetry.ratings.spread_priors import PenalizedComplexity, Pooled
 from epistemetry.stats.records import Recordable, revive
+from tests._package import package_classes
 
 STAKE = AdoptKeepAskByStake(rates=(2e-6, 6e-6, 1.9e-5), weights=(0.25, 0.5, 0.25), uses=820.0)
 PRICED = ValueOfInformation(price=3e-5, margin=StandardErrors(k=1.0))
@@ -194,17 +191,9 @@ def test_a_value_its_annotation_does_not_describe_is_refused() -> None:
         revive({"type": "HoldsAMargin", "margin": {"type": "Surprise", "bound": 3.0}})
 
 
-def _package_classes() -> set[type]:
-    """Every class the package defines, every module imported."""
-    for m in pkgutil.walk_packages(epistemetry.__path__, "epistemetry."):
-        importlib.import_module(m.name)
-    return {c for name, module in sys.modules.items() if name == "epistemetry" or name.startswith("epistemetry.")
-            for _, c in inspect.getmembers(module, inspect.isclass) if c.__module__ == name}
-
-
 def test_every_recordable_class_the_package_defines_has_an_example_that_round_trips() -> None:
     """With an example above, each is checked by `test_a_record_revives_as_its_object`; a new class without one
     fails here."""
-    recordable = {c for c in _package_classes() if issubclass(c, Recordable) and c is not Recordable}
+    recordable = {c for c in package_classes() if issubclass(c, Recordable) and c is not Recordable}
     assert recordable
     assert recordable <= {type(x) for x in EXAMPLES}

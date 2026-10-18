@@ -69,7 +69,7 @@ class DrawTarget(Protocol):
         ...
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class BestArm(Recordable):
     """Choose the functional with the highest value; the risk is the expected opportunity loss E[max] - max E. Its
     value under a Bayesian revision is the knowledge gradient (Frazier, Powell, Dayanik 2008)."""
@@ -85,7 +85,7 @@ class BestArm(Recordable):
         return np.array([int(np.argmax(draws.mean(0)))])
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class ThreeWay(Recordable):
     """Class each functional worse (<= -margin), within, or better (>= margin); the risk is the sum over
     functionals of 1 - the likeliest class's probability."""
@@ -112,7 +112,7 @@ class ThreeWay(Recordable):
         return np.asarray(self._fractions(draws).argmax(-1) - 1)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class LevelSet(Recordable):
     """Class each functional above or not above `threshold`; the risk is the sum of the minority probabilities."""
 
@@ -139,7 +139,7 @@ class LevelSet(Recordable):
 KEEP, ASK, ADOPT = -1, 0, 1
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class AdoptKeepAsk(Recordable):
     """Adopt an arm over the base when its gain is worth its extra cost at every rate in [low, high], keep the base
     when it is worth it at none, and ask when the call turns on the rate: a question for the owner in units they can
@@ -182,7 +182,7 @@ class AdoptKeepAsk(Recordable):
         return np.asarray(self._fractions(draws).argmax(-1) - 1)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class AdoptKeepAskByStake(Recordable):
     """`AdoptKeepAsk`'s calls, judged by what a wrong call loses rather than by whether it is wrong
     (GeoffChurch/reblock's realized loss, its item 7). At rate r an arm's net value is v_r = g_j - r c_j; the right call
@@ -271,7 +271,7 @@ def location_scale(centres: Float[np.ndarray, "o p"], scales: Float[np.ndarray, 
     return np.asarray(centres[:, None, :] + scales[:, None, :] * inner[None, :, :])
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class Value:
     value: float
     se: float
@@ -296,7 +296,7 @@ def value(target: DrawTarget, after: Float[np.ndarray, "o d p"], *, blocks: int)
 
 # ---- actions and the policy --------------------------------------------------------------------------------------
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class Action(Generic[T]):
     """`take`, in the belief's own terms (a `LinearGaussian`: a boolean mask of the measurements to take), at `cost` in
     the caller's units."""
@@ -309,7 +309,7 @@ class Action(Generic[T]):
         _positive(f"cost of {self.label!r}", self.cost)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class Valuation:
     """One action's value, its Monte Carlo standard error, and its cost."""
 
@@ -347,7 +347,7 @@ def best_per_cost(valuations: Sequence[Valuation]) -> int:
     return max(range(len(valuations)), key=lambda i: (valuations[i].value / valuations[i].cost, -i))
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class Pick:
     """One action of a batch, with its valuation when it was picked."""
 
@@ -396,7 +396,7 @@ def recorded(reading: Mapping[str, float]) -> dict[str, float | None]:
     return {k: (v if math.isfinite(v) else None) for k, v in reading.items()}
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(frozen=True, eq=False, kw_only=True)
 class Evidence(ByValue):
     """What a rule reads at one decision point: the actions' valuations, the target's level (NaN when not
     computed), and the decision's joint draws now, d draws of the p functionals it reads (`Belief.draw`). Compared
@@ -408,7 +408,7 @@ class Evidence(ByValue):
     draws: Float[np.ndarray, "d p"]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class StandardErrors(Recordable):
     """A reading must clear its threshold by `k` Monte Carlo standard errors (consumer's rule: k = 2)."""
 
@@ -430,7 +430,7 @@ class StopRule(Protocol):
         ...
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class ValueOfInformation(Recordable):
     """Met when every valued action's value per cost, plus the margin, is below `price` (the exchange rate between
     one unit of cost and the target's risk); nothing valued is never met."""
@@ -459,7 +459,7 @@ class ValueOfInformation(Recordable):
         return True
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class AtLevel(Recordable):
     """Met when the target's level plus the margin is at or below `level`, in the target's own units."""
 
@@ -477,7 +477,7 @@ class AtLevel(Recordable):
         return lv is not None and se is not None and lv + self.margin.k * se <= self.level
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class ProbabilisticRegret(Recordable):
     """Wilson's rule (NeurIPS 2024): met when the posterior probability that the decision's regret exceeds `epsilon`
     is at most `delta`, estimated over the evidence's joint draws, which must be independent. The estimate must
@@ -508,7 +508,7 @@ class ProbabilisticRegret(Recordable):
         return p <= self.delta and (self.delta - p) ** 2 >= self.margin.k ** 2 * self.delta * (1 - self.delta) / d
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class Observed(Recordable):
     """Records every rule's reading and is never met: the replay's rule."""
 
@@ -549,7 +549,7 @@ def pandora_index(draws: Float[np.ndarray, "n d"], costs: Float[np.ndarray, "n"]
     return np.asarray(sigma[np.arange(n), np.argmax(holds, axis=1)])
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class GittinsIndex(Recordable):
     """Screening by Pandora's-box indices (the spec's §2): open the unit whose reservation value is highest while it
     beats the best value found, and stop once the best found beats every unopened unit's index. For units whose

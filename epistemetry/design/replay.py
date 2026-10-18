@@ -72,7 +72,7 @@ from epistemetry.stats.records import Recordable
 from epistemetry.stats.urn import FinitePopulation
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(frozen=True, eq=False, kw_only=True)
 class Design(ByValue):
     """A finished screen of k arms against a shared base, over u units: `outcomes[i, j]` is arm j's outcome on unit i
     in c columns (GeoffChurch/reblock's: its gain over the base and its extra cost, `AdoptKeepAsk`'s pair),
@@ -102,7 +102,7 @@ class Design(ByValue):
             raise ValueError("every base cost must be finite and non-negative")
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(frozen=True, eq=False, kw_only=True)
 class Order(ByValue):
     """One order of a design's units, and the random stream the policy's run over it starts from: the run draws from a
     copy (`replay`), so the stream here is never advanced and every policy replayed on this order sees the same
@@ -118,7 +118,7 @@ def random_orders(units: int, *, count: int, rng: np.random.Generator) -> list[O
     return [Order(units=p, rng=s) for p, s in zip(perms, rng.spawn(count), strict=True)]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class Step:
     """The live arms that observe the next `units` units of the order. Every live arm not among `arms` is dropped and
     never observed again; no arms is the screen's stop (`STOP`)."""
@@ -159,7 +159,7 @@ class Judgement:
         return cls(step=step, rules={}, readings={})
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(frozen=True, eq=False, kw_only=True)
 class Prefix(ByValue):
     """One arm's prefix of the order: the units it observed, in order, its outcomes on them and what each cost it.
     Compared by value (`ByValue`)."""
@@ -169,7 +169,7 @@ class Prefix(ByValue):
     costs: Float[np.ndarray, "n"]
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(frozen=True, eq=False, kw_only=True)
 class Seen(ByValue):
     """What a policy has paid for at one decision: each arm's prefix (`arms`, a dropped arm's ending where it was
     dropped), the units the base was observed on (`base`, the order's first n: every live arm's prefix) and what it
@@ -206,7 +206,7 @@ class DropRule(Protocol):
         ...
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class NoVeto(Recordable):
     """No unit drops an arm; only the policy does."""
 
@@ -214,7 +214,7 @@ class NoVeto(Recordable):
         return None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class VetoBelow(Recordable):
     """seqscreen's collapse veto: an arm whose outcome's `column` on a unit falls below `threshold` is dropped at once
     and called `call` (GeoffChurch/reblock's: a gain over the base below -0.1 keeps the base, `KEEP`)."""
@@ -239,7 +239,7 @@ class Scoring(Protocol):
         ...
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class Exact(Recordable):
     """Every call that differs from the whole design's is wrong; nothing is an ask."""
 
@@ -247,7 +247,7 @@ class Exact(Recordable):
         return int(np.sum(calls != full)), 0
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class AsksApart(Recordable):
     """A call of `ask` (`epistemetry.design.decide.ASK`, say) is a question for the owner, counted apart and never
     wrong; a definite call is wrong when it differs from the whole design's, including where the whole design asks
@@ -442,7 +442,7 @@ class BeliefOf(Protocol):
         ...
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class Bootstrap(Recordable):
     """The finite-population Bayesian bootstrap (`epistemetry.stats.urn.FinitePopulation`)."""
 
@@ -464,7 +464,7 @@ class CostModel(Protocol):
         ...
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class MeanSoFar(Recordable):
     """Each upcoming unit costs the mean of the units seen, for each arm and for the base."""
 
@@ -490,7 +490,7 @@ class StopOf(Protocol):
         ...
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class EveryArm(Recordable):
     """One rule for every arm at every decision."""
 
@@ -500,7 +500,7 @@ class EveryArm(Recordable):
         return self.rule
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(frozen=True, eq=False, kw_only=True)
 class _Valued:
     """One arm's valuation at a decision: its horizons, each one's value at the arm's own predicted cost (a value does
     not depend on what it costs, so the base can be priced in later without valuing again), and the draws its stop

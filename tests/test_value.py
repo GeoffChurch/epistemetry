@@ -64,9 +64,9 @@ def _loss_and_se(target: Target[str, str], post: Posterior[str, str]) -> tuple[f
 
 def _target(which: str, items: tuple[str, ...]) -> Target[str, str]:
     if which == "contrast":
-        return ContrastVariance("instrument0", items, CONTRASTS)
-    return (PercentileVariance("instrument0", items) if which == "percentile"
-            else TopKMisorder("instrument0", items, 3))
+        return ContrastVariance(instrument="instrument0", items=items, contrasts=CONTRASTS)
+    return (PercentileVariance(instrument="instrument0", items=items) if which == "percentile"
+            else TopKMisorder(instrument="instrument0", items=items, k=3))
 
 
 def _refit_agreement(which: str, sampling: Sampling, allowance: float) -> None:
@@ -197,7 +197,7 @@ def test_a_pair_judged_many_times_is_worth_less_than_one_never_judged() -> None:
     cs += [Comparison(0, a, b, 1.0, 0.0, 0.0) for a, b in ((1, 2), (2, 3), (3, 4))]
     data = data_of(cs, 5, 1)
     post = sample(data, S)
-    target = PercentileVariance("instrument0", data.items)
+    target = PercentileVariance(instrument="instrument0", items=data.items)
     often = Candidate(instrument="instrument0", first="item000", second="item001",
                       first_affine=0.0, second_affine=0.0)
     never = Candidate(instrument="instrument0", first="item000", second="item004",
@@ -210,7 +210,7 @@ def test_a_pair_judged_many_times_is_worth_less_than_one_never_judged() -> None:
 def test_values_are_not_negative_beyond_their_error() -> None:
     _, data = _store()
     post = sample(data, S)
-    target = PercentileVariance("instrument0", data.items)
+    target = PercentileVariance(instrument="instrument0", items=data.items)
     cands = [Candidate(instrument="instrument0", first=a, second=b, first_affine=0.0,
                        second_affine=0.0) for a in data.items for b in data.items if a != b]
     look = value_of_calls(post, target, cands)
@@ -222,7 +222,7 @@ def test_values_are_not_negative_beyond_their_error() -> None:
 def test_the_picks_are_distinct_and_in_greedy_order() -> None:
     _, data = _store()
     post = sample(data, S)
-    target = PercentileVariance("instrument0", data.items)
+    target = PercentileVariance(instrument="instrument0", items=data.items)
     cands = [Candidate(instrument="instrument0", first=a, second=b, first_affine=0.0,
                        second_affine=0.0) for a in data.items for b in data.items if a != b]
     look = value_of_calls(post, target, cands)
@@ -237,7 +237,7 @@ def test_a_horizon_longer_than_the_candidates_uses_the_calls_there_are() -> None
     """Review Focus 2."""
     _, data = _store()
     post = sample(data, S)
-    target = PercentileVariance("instrument0", data.items)
+    target = PercentileVariance(instrument="instrument0", items=data.items)
     cands = [Candidate(instrument="instrument0", first="item000", second=b, first_affine=0.0,
                        second_affine=0.0) for b in data.items[1:4]]
     look = value_of_calls(post, target, cands)
@@ -265,7 +265,7 @@ def test_a_horizon_whose_weights_collapse_reports_an_infinite_error() -> None:
     cs, _ = simulate(np.random.default_rng(21), 6, ((0.3, 0.0, 9),), 12, sq=0.8)
     data = data_of(cs, 6, 1)
     post = sample(data, S)
-    target = PercentileVariance("instrument0", data.items)
+    target = PercentileVariance(instrument="instrument0", items=data.items)
     cands = [Candidate(instrument="instrument0", first=a, second=b, first_affine=0.0,
                        second_affine=0.0) for a in data.items for b in data.items if a != b]
     h4, _, h16 = value_of_calls(post, target, cands).horizons

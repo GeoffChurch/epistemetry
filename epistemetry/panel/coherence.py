@@ -92,7 +92,7 @@ def hop0_pca_project(embs: list[np.ndarray]) -> list[np.ndarray]:
 # ---------------------------------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class Fidelity:
     """Closed result of CollisionFidelityEstimator.fidelity(). Serialize via asdict() on the wire."""
     mrr: float
@@ -101,7 +101,7 @@ class Fidelity:
     n: int
 
 
-@dataclass
+@dataclass(kw_only=True)
 class CollisionFidelityEstimator:
     golden_ids: set[Hashable]
     _counts: dict[Hashable, int] = field(default_factory=dict)

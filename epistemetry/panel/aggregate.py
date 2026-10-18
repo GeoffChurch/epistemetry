@@ -36,7 +36,7 @@ from epistemetry.panel.moments import weighted_quantile
 from epistemetry.panel.opinion import MomentAcc, Opinion, merge, merge_moment
 
 
-@dataclass(frozen=True, eq=False)     # eq=False: don't autogenerate the raising __eq__
+@dataclass(frozen=True, eq=False, kw_only=True)     # eq=False: don't autogenerate the raising __eq__
 class ConsensusResult:
     """The cross-frame consensus verdict as a bilattice element per cell (docs/2026-06-20-scorer-codomain
     §5): `score` is the truth coordinate (the reliability-weighted-median anomaly); `confidence` (per
@@ -112,10 +112,10 @@ def _moment_prepare(values: np.ndarray, weights: np.ndarray, axis: int) -> Momen
     v = np.moveaxis(np.asarray(values, dtype=float), axis, 0)  # (F,N,C)
     w = np.moveaxis(np.asarray(weights, dtype=float), axis, 0)  # (F,N)
     return MomentAcc(
-        int(v.shape[0]),
-        w.sum(0),
-        np.einsum("fn,fnc->nc", w, v),
-        np.einsum("fn,fnc->nc", w, v**2),
+        n=int(v.shape[0]),
+        sum_w=w.sum(0),
+        sum_wx=np.einsum("fn,fnc->nc", w, v),
+        sum_wx2=np.einsum("fn,fnc->nc", w, v**2),
     )
 
 
@@ -180,7 +180,7 @@ def moment_prior(tau: float, prior: np.ndarray, *, shape: tuple[int, int]) -> Mo
     languages via `np.broadcast_to`) exactly like a single real frame's contribution would be."""
     N, C = shape
     prior = np.broadcast_to(np.asarray(prior, dtype=float), (N, C))
-    return MomentAcc(1, np.full(N, float(tau)), tau * prior, tau * prior**2)
+    return MomentAcc(n=1, sum_w=np.full(N, float(tau)), sum_wx=tau * prior, sum_wx2=tau * prior**2)
 
 
 def _fiber_prepare(values: np.ndarray, weights: np.ndarray, axis: int) -> Opinion:

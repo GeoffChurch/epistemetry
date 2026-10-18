@@ -40,18 +40,18 @@ def test_without_factors_the_fit_is_exactly_the_one_before() -> None:
 
 def test_a_factor_design_checks_itself() -> None:
     with pytest.raises(ValueError, match="repeat"):
-        FactorDesign(("a", "a"), (("x", "y"), ("x", "y")), ((0, 0), (1, 1)))
+        FactorDesign(names=("a", "a"), levels=(("x", "y"), ("x", "y")), level_of=((0, 0), (1, 1)))
     with pytest.raises(ValueError, match="level"):
-        FactorDesign(("a",), (("x", "y"),), ((0,), (2,)))
+        FactorDesign(names=("a",), levels=(("x", "y"),), level_of=((0,), (2,)))
     with pytest.raises(ValueError, match="held by no item"):
-        FactorDesign(("a",), (("x", "y", "z"),), ((0,), (1,)))
+        FactorDesign(names=("a",), levels=(("x", "y", "z"),), level_of=((0,), (1,)))
     with pytest.raises(ValueError, match="items"):
         ComparisonData.of(("i0", "i1", "i2"), ("s",), [],
-                          FactorDesign(("a",), (("x", "y"),), ((0,), (1,))))
+                          FactorDesign(names=("a",), levels=(("x", "y"),), level_of=((0,), (1,))))
 
 
 def test_shared_levels_cancel_in_the_design() -> None:
-    design = FactorDesign(("a",), (("x", "y"),), ((0,), (0,), (1,)))
+    design = FactorDesign(names=("a",), levels=(("x", "y"),), level_of=((0,), (0,), (1,)))
     data = ComparisonData.of(("i0", "i1", "i2"), ("s",),
                              [Comparison(0, 0, 1, 1.0, 0.0, 0.0), Comparison(0, 0, 2, 1.0, 0.0, 0.0)],
                              design)

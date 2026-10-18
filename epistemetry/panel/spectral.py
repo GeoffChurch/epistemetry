@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class DifferenceSpectrum:
     """Closed result of difference_spectrum() — the affine-fit + SVD read of the difference field
     D = hyp − gold. Serialize via dataclasses.asdict() at JSON/JSONL boundaries."""

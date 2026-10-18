@@ -125,7 +125,7 @@ class Comparison(NamedTuple):
     second_affine: float
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class FactorDesign:
     """Each item's level of each factor: what its quality decomposes over (a consumer's
     benchmark spec §5), q_t = sum over factors f of beta_f[level_f(t)] + epsilon_t.
@@ -162,7 +162,7 @@ class FactorDesign:
 
     @classmethod
     def none(cls, n_items: int) -> FactorDesign:
-        return cls((), (), ((),) * n_items)
+        return cls(names=(), levels=(), level_of=((),) * n_items)
 
     @property
     def n_levels(self) -> int:
@@ -187,7 +187,7 @@ class FactorDesign:
                              shape=(n, self.n_levels))
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class ComparisonData(Generic[Item_co, Instrument_co]):
     """Items and instruments are opaque labels the caller chooses; a comparison refers to them
     by index. `factors` gives each item's level of each factor its quality decomposes over;
@@ -210,11 +210,11 @@ class ComparisonData(Generic[Item_co, Instrument_co]):
         """The comparisons sorted, so a fit is a function of the set, not the order. Without
         `factors` the model is the no-factor case of the same model, a configuration and not a
         separate path."""
-        return cls(tuple(items), tuple(instruments), tuple(sorted(comparisons)),
-                   FactorDesign.none(len(items)) if factors is None else factors)
+        return cls(items=tuple(items), instruments=tuple(instruments), comparisons=tuple(sorted(comparisons)),
+                   factors=FactorDesign.none(len(items)) if factors is None else factors)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class Design:
     """The parameter layout and the linear predictor's design matrix: eta = J @ theta.
     Blocks, in order: q (per item: the residual epsilon), alpha, gamma (per instrument), u, v
@@ -321,13 +321,13 @@ class Design:
         n = o_z + len(pairs)
         J = sp.csr_matrix((vals, (rows, cols)), shape=(len(cs), n))
         J.eliminate_zeros()           # the duplicates summed: a level both items hold cancels
-        return cls(n_item, n_inst, ts, pairs,
-                   np.array([k[1] for k in ts], dtype=np.int64),
-                   np.array([k[2] for k in pairs], dtype=np.int64),
-                   J, np.array([c.first_won for c in cs], dtype=np.float64),
-                   np.array([c.instrument for c in cs], dtype=np.int64),
-                   np.array([c.first_affine - c.second_affine for c in cs], dtype=np.float64),
-                   factors, factors.indicator())
+        return cls(n_item=n_item, n_inst=n_inst, ts=ts, pairs=pairs,
+                   ts_inst=np.array([k[1] for k in ts], dtype=np.int64),
+                   pair_inst=np.array([k[2] for k in pairs], dtype=np.int64),
+                   J=J, y=np.array([c.first_won for c in cs], dtype=np.float64),
+                   instrument=np.array([c.instrument for c in cs], dtype=np.int64),
+                   affinity=np.array([c.first_affine - c.second_affine for c in cs], dtype=np.float64),
+                   factors=factors, indicator=factors.indicator())
 
     def precision(self, scales: QualityScales,
                   spreads: Float[np.ndarray, "4 S"]) -> Float[np.ndarray, "n"]:
@@ -371,7 +371,7 @@ def _scales(log_total: float, coords: np.ndarray, k: int) -> QualityScales:
     return QualityScales(total, float(res), np.asarray(fac, dtype=np.float64))
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class Curvature:
     """The Hessian with its 2x2-per-pair block eliminated by Schur complement. `s_inverse` is
     computed once, and the leverages and the inverse diagonal read it."""
@@ -399,7 +399,7 @@ class Curvature:
                                 np.concatenate([idx, k + idx, idx, k + idx]))), shape=(2 * k, 2 * k))
         cho = cho_factor(A - (B @ d_inv @ B.T).toarray(), lower=True)
         logdet = float(2 * np.sum(np.log(np.diag(cho[0]))) + np.sum(np.log(det)))
-        return cls(d.n, nr, d_inv, B, cho, logdet)
+        return cls(n=d.n, n_reduced=nr, d_inv=d_inv, b=B, cho=cho, logdet=logdet)
 
     def solve(self, rhs: Float[np.ndarray, "n *k"]) -> Float[np.ndarray, "n *k"]:
         r = rhs.reshape(self.n, -1)
@@ -605,7 +605,7 @@ class _PairTerms(NamedTuple):
     pair: int | None          #: the pair's index; None for a pair the instrument never compared
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class PairwiseFit(Generic[Item, Instrument]):
     """The fit at the most plausible spreads (`theta`, `quality`, `curvature`)."""
 
@@ -693,8 +693,8 @@ def fit(data: ComparisonData[Item, Instrument],
     scales, spreads = _unpack(d, h, out.x)
     prec = d.precision(scales, spreads)
     th = fit_map(d, prec, theta)
-    return PairwiseFit(data, d, th, scales, spreads, Curvature.of(d, d.hessian(th, prec)),
-                       evaluations)
+    return PairwiseFit(data=data, design=d, theta=th, quality=scales, spreads=spreads,
+                       curvature=Curvature.of(d, d.hessian(th, prec)), evaluations=evaluations)
 
 
 @one_blas_thread
@@ -719,4 +719,5 @@ def refit_parameters(data: ComparisonData[Item, Instrument],
     prec = d.precision(held.quality, spreads)
     th = fit_map(d, prec, _start_theta(d, data, held))
     curv = Curvature.of(d, d.hessian(th, prec))
-    return PairwiseFit(data, d, th, held.quality, spreads, curv, 0)
+    return PairwiseFit(data=data, design=d, theta=th, quality=held.quality, spreads=spreads, curvature=curv,
+                       evaluations=0)

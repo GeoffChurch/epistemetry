@@ -47,7 +47,7 @@ def _complete(n: int, seed: int) -> PairwiseFit[str, str]:
 
 
 def _candidates(f: PairwiseFit[str, str]) -> list[Candidate[str, str]]:
-    return [Candidate(INST, a, b, 0.0, 0.0)
+    return [Candidate(instrument=INST, first=a, second=b, first_affine=0.0, second_affine=0.0)
             for a, b in itertools.permutations(f.data.items, 2)]
 
 
@@ -82,7 +82,7 @@ def _after(sigma: np.ndarray, x: np.ndarray, theta: np.ndarray) -> np.ndarray:
 
 def _percentile_gradients(f: PairwiseFit[str, str]) -> np.ndarray:
     """The mode's percentiles as `PercentileVariance` reads them, differentiated numerically."""
-    target = PercentileVariance(INST, f.data.items)
+    target = PercentileVariance(instrument=INST, items=f.data.items)
 
     def at(th: np.ndarray) -> np.ndarray:
         one = dataclasses.replace(f, theta=th)
@@ -94,7 +94,7 @@ def _percentile_gradients(f: PairwiseFit[str, str]) -> np.ndarray:
 
 def test_percentile_variance_scores_and_picks_as_the_dense_posterior_does() -> None:
     f = _complete(6, 11)
-    target = PercentileVariance(INST, f.data.items)
+    target = PercentileVariance(instrument=INST, items=f.data.items)
     cands = _candidates(f)
     sigma, G = _dense(f), _percentile_gradients(f)
     rows = [_row(f, c) for c in cands]
@@ -117,7 +117,7 @@ def test_top_k_misorder_scores_as_the_dense_posterior_does() -> None:
     # seed 12 leaves one of the 15 pairs undrawn in 60 comparisons (measured: (2, 3) missing),
     # which fails _complete's own coverage assertion; 18 is the nearest seed that covers all 15.
     f = _complete(6, 18)
-    target = TopKMisorder(INST, f.data.items, 2)
+    target = TopKMisorder(instrument=INST, items=f.data.items, k=2)
     cands = _candidates(f)
     sigma = _dense(f)
     d = f.design
@@ -147,8 +147,9 @@ def test_an_item_nothing_links_is_linked_first() -> None:
     """Spec §3: a item nothing links to has an unbounded uncertainty, so it is linked first."""
     f = _complete(6, 13)
     items = (*f.data.items, "item-new")
-    target = PercentileVariance(INST, items)
-    cands = [Candidate(INST, a, b, 0.0, 0.0) for a, b in itertools.permutations(items, 2)]
+    target = PercentileVariance(instrument=INST, items=items)
+    cands = [Candidate(instrument=INST, first=a, second=b, first_affine=0.0, second_affine=0.0)
+             for a, b in itertools.permutations(items, 2)]
     (pick,) = choose(f, target, cands, 1)
     assert "item-new" in (pick.first, pick.second)
 
@@ -171,8 +172,8 @@ def test_a_new_instrument_is_scored_from_its_priors() -> None:
     """Review Focus 2: a judge the fit has never seen. Its every parameter is new, and still its
     percentiles' variance falls most for comparisons among the items it will rate."""
     f = _complete(5, 15)
-    target = PercentileVariance("judge-new", f.data.items)
-    cands = [Candidate("judge-new", a, b, 0.0, 0.0)
+    target = PercentileVariance(instrument="judge-new", items=f.data.items)
+    cands = [Candidate(instrument="judge-new", first=a, second=b, first_affine=0.0, second_affine=0.0)
              for a, b in itertools.permutations(f.data.items, 2)]
     after = score_after(f, target, cands)
     assert np.all(np.isfinite(after)) and np.all(after <= after.max())
@@ -183,14 +184,15 @@ def test_a_new_instrument_is_scored_from_its_priors() -> None:
 def test_predict_is_the_fits_own_linear_predictor() -> None:
     f = _complete(5, 16)
     c = f.data.comparisons[0]
-    cand = Candidate(INST, f.data.items[c.first], f.data.items[c.second], 0.0, 0.0)
+    cand = Candidate(instrument=INST, first=f.data.items[c.first], second=f.data.items[c.second], first_affine=0.0,
+                     second_affine=0.0)
     (p,) = predict(f, [cand])
     assert abs(p - float(expit((f.design.J[0] @ f.theta)[0]))) < 1e-12
 
 
 def test_choose_refuses_a_batch_of_nothing_and_returns_nothing_from_no_candidates() -> None:
     f = _complete(4, 17)
-    target = PercentileVariance(INST, f.data.items)
+    target = PercentileVariance(instrument=INST, items=f.data.items)
     with pytest.raises(ValueError, match="k"):
         choose(f, target, _candidates(f), 0)
     assert choose(f, target, [], 3) == ()
@@ -207,13 +209,13 @@ def test_the_percentile_level_is_the_mean_half_width_of_the_draws() -> None:
     items = data.items
     _, d = post.percentile_draws(0, items)
     lo, hi = np.percentile(d, [2.5, 97.5], axis=0)
-    got = PercentileVariance("instrument0", items).posterior_level(post)
+    got = PercentileVariance(instrument="instrument0", items=items).posterior_level(post)
     assert abs(got - float(np.mean((hi - lo) / 2))) < 1e-12
 
 
 def test_the_percentile_level_agrees_with_the_curvature_where_the_data_are_plentiful() -> None:
     data, post = _rich_posterior()
-    target = PercentileVariance("instrument0", data.items)
+    target = PercentileVariance(instrument="instrument0", items=data.items)
     mode = level(fit(data), target)
     assert 0.6 < target.posterior_level(post) / mode < 1.6
 
@@ -224,8 +226,8 @@ def test_the_top_k_level_is_the_expected_misordered_pairs_of_the_draws() -> None
     q = post.quality_draws(0, items)
     order = np.argsort(-q.mean(axis=0), kind="stable")
     expect = sum(float(np.mean(q[:, j] > q[:, i])) for i in order[:k] for j in order[k:])
-    assert abs(TopKMisorder("instrument0", items, k).posterior_level(post) - expect) < 1e-12
-    mode = level(fit(data), TopKMisorder("instrument0", items, k))
+    assert abs(TopKMisorder(instrument="instrument0", items=items, k=k).posterior_level(post) - expect) < 1e-12
+    mode = level(fit(data), TopKMisorder(instrument="instrument0", items=items, k=k))
     assert 0.5 < expect / mode < 2.0
 
 
@@ -236,10 +238,10 @@ def test_a_level_is_infinite_while_an_item_is_unrated() -> None:
     cs = [Comparison(0, a, b, 1.0, 0.0, 0.0) for a, b in ((0, 1), (1, 2), (2, 3), (0, 3))]
     sparse = sample(data_of(cs, 6, 1), Sampling(chains=2, warmup=200, draws=200))
     items = tuple(f"item{i:03d}" for i in range(6))            # items 4 and 5 are unrated
-    assert PercentileVariance("instrument0", items).posterior_level(sparse) == math.inf
-    assert TopKMisorder("instrument0", items, 2).posterior_level(sparse) == math.inf
-    assert PercentileVariance("nobody", data.items).posterior_level(post) == math.inf
-    assert TopKMisorder("nobody", data.items, 2).posterior_level(post) == math.inf
+    assert PercentileVariance(instrument="instrument0", items=items).posterior_level(sparse) == math.inf
+    assert TopKMisorder(instrument="instrument0", items=items, k=2).posterior_level(sparse) == math.inf
+    assert PercentileVariance(instrument="nobody", items=data.items).posterior_level(post) == math.inf
+    assert TopKMisorder(instrument="nobody", items=data.items, k=2).posterior_level(post) == math.inf
 
 
 def _uniform(n: int) -> np.ndarray:
@@ -248,7 +250,7 @@ def _uniform(n: int) -> np.ndarray:
 
 def test_a_percentile_loss_is_the_mean_weighted_variance() -> None:
     data, post = _rich_posterior()
-    t = PercentileVariance("instrument0", data.items)
+    t = PercentileVariance(instrument="instrument0", items=data.items)
     x = t.loss_draws(post)
     assert x.shape == (post.n_draws, len(data.items))
     assert abs(float(t.losses(x, _uniform(post.n_draws))[0]) - float(np.mean(x.var(axis=0)))) < 1e-12
@@ -261,7 +263,7 @@ def test_a_percentile_loss_is_the_mean_weighted_variance() -> None:
 
 def test_a_top_k_loss_is_the_expected_misorders_under_the_weights() -> None:
     data, post = _rich_posterior()
-    t = TopKMisorder("instrument0", data.items, 3)
+    t = TopKMisorder(instrument="instrument0", items=data.items, k=3)
     q = t.loss_draws(post)
     assert abs(float(t.losses(q, _uniform(post.n_draws))[0]) - t.posterior_level(post)) < 1e-12
     w = np.random.default_rng(1).random(post.n_draws)
@@ -273,8 +275,8 @@ def test_a_top_k_loss_is_the_expected_misorders_under_the_weights() -> None:
 
 def test_a_level_reading_is_the_posterior_level_with_a_batch_means_error() -> None:
     data, post = _rich_posterior()
-    for t in (PercentileVariance("instrument0", data.items),
-              TopKMisorder("instrument0", data.items, 3)):
+    for t in (PercentileVariance(instrument="instrument0", items=data.items),
+              TopKMisorder(instrument="instrument0", items=data.items, k=3)):
         r = level_reading(post, t)
         assert isinstance(r, Reading)
         assert abs(r.value - t.posterior_level(post)) < 1e-12
@@ -284,7 +286,7 @@ def test_a_level_reading_is_the_posterior_level_with_a_batch_means_error() -> No
 def test_an_unrated_item_is_named_and_its_level_is_infinite() -> None:
     cs = [Comparison(0, a, b, 1.0, 0.0, 0.0) for a, b in ((0, 1), (1, 2), (2, 3), (0, 3))]
     post = sample(data_of(cs, 6, 1), Sampling(chains=2, warmup=200, draws=200))
-    t = PercentileVariance("instrument0", tuple(f"item{i:03d}" for i in range(6)))
+    t = PercentileVariance(instrument="instrument0", items=tuple(f"item{i:03d}" for i in range(6)))
     assert not covers(post, t)
     with pytest.raises(Unrated, match="item004"):
         t.loss_draws(post)
@@ -293,7 +295,7 @@ def test_an_unrated_item_is_named_and_its_level_is_infinite() -> None:
 
 def test_target_diagnostics_read_only_the_target_draws() -> None:
     data, post = _rich_posterior()
-    d = target_diagnostics(post, PercentileVariance("instrument0", data.items))
+    d = target_diagnostics(post, PercentileVariance(instrument="instrument0", items=data.items))
     assert d.r_hat_worst.startswith("target") and d.ess_worst.startswith("target")
     assert d.divergences == post.divergences
 
@@ -320,7 +322,7 @@ def test_a_quality_is_its_residual_and_its_levels() -> None:
 
 def test_percentiles_read_the_factor_effects() -> None:
     f = _factor_fit()
-    target = PercentileVariance(INST, f.data.items)
+    target = PercentileVariance(instrument=INST, items=f.data.items)
     means = target.functionals(f, Space(f)).means
     for j, t in enumerate(f.data.items):
         direct = np.mean([f.win_probability(0, t, r) for r in f.data.items if r != t])
@@ -328,14 +330,14 @@ def test_percentiles_read_the_factor_effects() -> None:
 
 
 def test_contrast_variance_weighs_each_factor_equally() -> None:
-    target = ContrastVariance(INST, tuple(f"item{i:03d}" for i in range(12)), CONTRASTS)
+    target = ContrastVariance(instrument=INST, items=tuple(f"item{i:03d}" for i in range(12)), contrasts=CONTRASTS)
     v = np.array([1.0, 2.0, 3.0, 4.0])
     assert target.score(np.zeros(4), v) == pytest.approx(0.5 * 2.0 + 0.5 * 4.0)
 
 
 def test_contrast_variance_scores_as_the_dense_posterior_does() -> None:
     f = _factor_fit()
-    target = ContrastVariance(INST, f.data.items, CONTRASTS)
+    target = ContrastVariance(instrument=INST, items=f.data.items, contrasts=CONTRASTS)
     cands = _candidates(f)[:20]
     sigma = _dense(f)
     d = f.design
@@ -359,7 +361,7 @@ def test_contrast_variance_scores_as_the_dense_posterior_does() -> None:
 def test_a_contrast_level_is_the_weighted_half_width_of_the_draws() -> None:
     data, _ = factor_store(n=300)
     post = sample(data, Sampling(chains=2, warmup=300, draws=300))
-    target = ContrastVariance(INST, data.items, CONTRASTS)
+    target = ContrastVariance(instrument=INST, items=data.items, contrasts=CONTRASTS)
     x = target.loss_draws(post)
     assert x.shape == (post.n_draws, 4)
     lo, hi = np.percentile(x, [2.5, 97.5], axis=0)
@@ -369,12 +371,12 @@ def test_a_contrast_level_is_the_weighted_half_width_of_the_draws() -> None:
 
 def test_a_contrast_target_needs_a_contrast_and_names_an_unknown_level() -> None:
     with pytest.raises(ValueError, match="contrast"):
-        ContrastVariance(INST, ("item000", "item001"), ())
+        ContrastVariance(instrument=INST, items=("item000", "item001"), contrasts=())
     with pytest.raises(ValueError, match=r"Contrast\(factor='a', a='a0', b='a1'\) and "
                        r"Contrast\(factor='a', a='a1', b='a0'\) are the same pair"):
-        ContrastVariance(INST, ("item000", "item001"),
-                         (Contrast("a", "a0", "a1"), Contrast("a", "a1", "a0")))
+        ContrastVariance(instrument=INST, items=("item000", "item001"),
+                         contrasts=(Contrast("a", "a0", "a1"), Contrast("a", "a1", "a0")))
     data, _ = factor_store(n=100)
     post = sample(data, Sampling(chains=1, warmup=50, draws=20))
     with pytest.raises(ValueError, match="a9"):
-        ContrastVariance(INST, data.items, (Contrast("a", "a0", "a9"),)).loss_draws(post)
+        ContrastVariance(instrument=INST, items=data.items, contrasts=(Contrast("a", "a0", "a9"),)).loss_draws(post)

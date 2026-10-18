@@ -206,7 +206,7 @@ def diagnose(quantities: Mapping[str, np.ndarray], divergences: int) -> Diagnost
     return Diagnostics(r_max, r_name, e_min, e_name, divergences)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class Gate:
     """What a fit must pass to be stored."""
 

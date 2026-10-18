@@ -44,7 +44,7 @@ class AbsentRule(Protocol):
         ...
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class AbsentLevel:
     """`absent` is a level of its own, related to no other level under any kernel: consumer's rule for an attribute a
     record lacks, and "held apart" for an ordered one (spec §2.1)."""
@@ -54,7 +54,7 @@ class AbsentLevel:
         return True
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class NotApplicable:
     """A factor reading the attribute contributes nothing where it is absent: an external method has no softening,
     and an arm has no ancestor past its own depth."""
@@ -151,7 +151,7 @@ class Otherwise:
         return self.level
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class Undefined:
     """The mapping is partial: a combination the table does not name leaves the attribute absent."""
 
@@ -369,7 +369,7 @@ class Factor:
 
 # -- fixed effects (§2.6) ---------------------------------------------------------------------------------------------
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class Flat:
     """An improper flat prior: REML restricts the column out (consumer's constant mean)."""
 
@@ -408,7 +408,7 @@ def _indicators(attribute: Attribute, levels: Sequence[Mapping[str, str]]) -> tu
     return tuple(labels), x
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class Intercept:
     """A column of ones."""
 

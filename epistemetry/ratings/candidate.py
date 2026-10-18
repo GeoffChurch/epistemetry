@@ -9,7 +9,7 @@ from typing import Generic
 from epistemetry.ratings.pairwise import Instrument, Item
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class Candidate(Generic[Item, Instrument]):
     """A comparison that could be made: `first` shown first, by `instrument`."""
 

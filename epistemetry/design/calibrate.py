@@ -54,7 +54,7 @@ def _resolve(pools: Mapping[Hashable, np.ndarray], key: Hashable, fallback: Mapp
         k = fallback[k]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class ErrorPool:
     """Standardized errors by state."""
 
@@ -71,7 +71,7 @@ class ErrorPool:
             if not (math.isfinite(scale) and scale > 0):
                 raise ValueError(f"scale must be positive and finite, got {scale} for {key!r}")
             acc[key].append((truth - centre) / scale)
-        return ErrorPool({k: np.array(v) for k, v in acc.items()}, dict(fallback), min_count)
+        return ErrorPool(errors={k: np.array(v) for k, v in acc.items()}, fallback=dict(fallback), min_count=min_count)
 
     def pool(self, key: Hashable) -> np.ndarray:
         return _resolve(self.errors, key, self.fallback, self.min_count)
@@ -88,7 +88,7 @@ class ErrorPool:
         return out
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class JointErrorPool:
     """Joint error records by state: each record one held-out group's standardized errors at that state, its members
     exchangeable. A coupled draw of p errors takes one record with at least p members and p distinct members of it,
@@ -112,8 +112,8 @@ class JointErrorPool:
             if not (math.isfinite(scale) and scale > 0):
                 raise ValueError(f"scale must be positive and finite, got {scale} for {key!r}")
             acc[key][group].append((truth - centre) / scale)
-        return JointErrorPool({k: tuple(np.array(v) for v in groups.values()) for k, groups in acc.items()},
-                              dict(fallback), min_count)
+        return JointErrorPool(records={k: tuple(np.array(v) for v in groups.values()) for k, groups in acc.items()},
+                              fallback=dict(fallback), min_count=min_count)
 
     def _eligible(self, key: Hashable, members: int) -> tuple[np.ndarray, ...]:
         seen = []
@@ -145,7 +145,7 @@ class JointErrorPool:
         return out
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class RevisionPool:
     """Standardized revisions (centre's move, scale ratio) by (state, action kind) key."""
 
@@ -163,7 +163,8 @@ class RevisionPool:
             if not (math.isfinite(s0) and s0 > 0 and math.isfinite(s1) and s1 >= 0):
                 raise ValueError(f"scales must be finite, the scale now positive; got {s0}, {s1} for {key!r}")
             acc[key].append(((c1 - c0) / s0, s1 / s0))
-        return RevisionPool({k: np.array(v) for k, v in acc.items()}, dict(fallback), min_count)
+        return RevisionPool(revisions={k: np.array(v) for k, v in acc.items()}, fallback=dict(fallback),
+                            min_count=min_count)
 
     def draws(self, key: Hashable, rng: np.random.Generator, n: int) -> tuple[np.ndarray, np.ndarray]:
         p = _resolve(self.revisions, key, self.fallback, self.min_count)

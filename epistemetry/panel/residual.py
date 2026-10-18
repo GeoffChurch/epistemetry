@@ -92,7 +92,7 @@ def two_way_spike(disc: np.ndarray) -> np.ndarray:
 # ---------------------------------------------------------------------------------------------
 
 
-@dataclass(frozen=True, eq=False, slots=True)   # eq=False: don't autogenerate the raising __eq__
+@dataclass(frozen=True, eq=False, slots=True, kw_only=True)   # eq=False: don't autogenerate the raising __eq__
 class EmbedderScorer:
     """An embedder applied to one frame's sentences → the symmetric cosine kernel (the binary scorer
     the relational engine operates on). `emb` rows MUST be L2-normalized — matrix() is a cosine kernel
@@ -126,7 +126,7 @@ class EmbedderScorer:
         )
 
 
-@dataclass(frozen=True, eq=False)     # eq=False: don't autogenerate the raising __eq__
+@dataclass(frozen=True, eq=False, kw_only=True)     # eq=False: don't autogenerate the raising __eq__
 class AnomalyResult:
     """Output of the relational engine. A struct, not a positional tuple — adding a field never shifts
     an existing one (the 5-tuple it replaced was routinely unpacked with `_` at positions 2 and 4).
@@ -329,7 +329,8 @@ def relational_anomaly(
         disc = row_discrepancy(M, consensus)
     nf = np.median(disc, axis=-1)                  # the C axis -- last, batch-agnostic
     nf_incl = np.median(row_discrepancy(M, consensus), axis=-1)   # the self-inclusive bound
-    return AnomalyResult(two_way_spike(disc), disc, nf, frame_reliability(nf), consensus, nf_incl)
+    return AnomalyResult(score=two_way_spike(disc), discrepancy=disc, noise_floor=nf,
+                         reliability=frame_reliability(nf), consensus=consensus, noise_floor_incl=nf_incl)
 
 
 def coembedding_em(scorers: list[EmbedderScorer], *, rank: int = 40, iters: int = 0) -> AnomalyResult:
@@ -360,4 +361,4 @@ def coembedding_em(scorers: list[EmbedderScorer], *, rank: int = 40, iters: int 
 def anomaly_from_stack(G: np.ndarray) -> AnomalyResult:
     """Convenience: relational engine over a pre-stacked (F, C, d) array of L2-normalized frame
     embeddings (one frame per row-block) — for callers that already hold a stack rather than scorers."""
-    return relational_anomaly([EmbedderScorer(str(f), G[f]) for f in range(len(G))])
+    return relational_anomaly([EmbedderScorer(frame=str(f), emb=G[f]) for f in range(len(G))])

@@ -103,10 +103,10 @@ def simulate_factors_from_prior(rng: np.random.Generator, n_item: int, n_inst: i
     res, fac = shares.spreads(np.log(w), shares.sample(rng, k, 1))
     beta = [rng.normal(0.0, float(fac[0, f]), n_l) for f, n_l in enumerate(levels)]
     assigned = [rng.permutation(np.arange(n_item) % n_l) for n_l in levels]
-    design = FactorDesign(tuple(f"f{f}" for f in range(k)),
-                          tuple(tuple(f"f{f}_{j}" for j in range(n_l))
+    design = FactorDesign(names=tuple(f"f{f}" for f in range(k)),
+                          levels=tuple(tuple(f"f{f}_{j}" for j in range(n_l))
                                 for f, n_l in enumerate(levels)),
-                          tuple(tuple(int(a[t]) for a in assigned) for t in range(n_item)))
+                          level_of=tuple(tuple(int(a[t]) for a in assigned) for t in range(n_item)))
     sig = prior.sample(rng, n_inst, 1)[0]                                  # (4, S)
     instruments = tuple((float(rng.normal(0, BIAS_SD)), float(rng.normal(0, BIAS_SD)), s % 2)
                         for s in range(n_inst))
@@ -158,7 +158,7 @@ def factor_store(seed: int = 0, n: int = 1500, *, noise: bool = False
         flip = np.random.default_rng(seed + 1000).permutation(12) < 6
         rows = [(*r, int(f)) for r, f in zip(rows, flip)]
         beta.append(np.zeros(2))
-    design = FactorDesign(names, levels, tuple(rows))
+    design = FactorDesign(names=names, levels=levels, level_of=tuple(rows))
     cs, truth = simulate(rng, 12, ((0.2, 0.0, 9),), n, sq=0.3, factors=design, beta=beta)
     return data_of(cs, 12, 1, factors=design), truth
 
@@ -178,8 +178,8 @@ def reference_problem() -> tuple[Design, Model, np.ndarray]:
 def reference_problem_factors() -> tuple[Design, Model, np.ndarray]:
     """`reference_problem`'s comparisons with two factors (two and three levels): the fixed
     problem `experiments/autodiff_reference.py` states again in JAX for the factor model."""
-    design = FactorDesign(("f", "g"), (("f0", "f1"), ("g0", "g1", "g2")),
-                          ((0, 0), (1, 1), (0, 2), (1, 0), (0, 1)))
+    design = FactorDesign(names=("f", "g"), levels=(("f0", "f1"), ("g0", "g1", "g2")),
+                          level_of=((0, 0), (1, 1), (0, 2), (1, 0), (0, 1)))
     cs, _ = simulate(np.random.default_rng(0), 5, ((0.3, 0.5, 0), (0.0, 0.0, 1)), 40,
                      sw=0.3, su=0.3, factors=design, beta=(np.array([0.4, -0.4]),
                                                           np.array([0.5, 0.0, -0.5])))

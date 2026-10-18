@@ -52,7 +52,7 @@ class SpreadPrior(Protocol):
         ...
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class PenalizedComplexity(Recordable):
     rate: float = PC_RATE
 
@@ -78,7 +78,7 @@ class PenalizedComplexity(Recordable):
 PENALIZED_COMPLEXITY = PenalizedComplexity()
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class Pooled(Recordable):
     """Each term's log spread has a population: `log sigma_ks = m_k + s_k * eps_ks`, with
     `m_k ~ N(mean, mean_sd^2)` (the default centres at 0.25), `s_k` half-normal with `scale`, and

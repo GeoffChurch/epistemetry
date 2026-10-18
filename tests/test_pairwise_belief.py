@@ -41,8 +41,9 @@ def _setup() -> tuple[PairwiseFit[str, str], PairwiseBelief[str, str], np.ndarra
     """A complete fit (every candidate names only the fit's parameters), its belief, the dense covariance, and the
     candidates' rows scaled by sqrt(w)."""
     f = _complete(5, 21)
-    cands = [Candidate(INST, a, b, 0.0, 0.0) for a, b in itertools.permutations(f.data.items, 2)]
-    b = PairwiseBelief.of(f, PercentileVariance(INST, f.data.items), cands)
+    cands = [Candidate(instrument=INST, first=a, second=b, first_affine=0.0, second_affine=0.0)
+             for a, b in itertools.permutations(f.data.items, 2)]
+    b = PairwiseBelief.of(f, PercentileVariance(instrument=INST, items=f.data.items), cands)
     rows = np.array([_row(f, c) for c in cands])
     p = expit(rows @ f.theta)
     return f, b, _dense(f), rows * np.sqrt(p * (1 - p))[:, None]

@@ -41,7 +41,7 @@ def test_it_agrees_with_the_fit_at_the_mode_where_the_data_are_plentiful(rich) -
     data, post = rich
     mode = fit(data)
     for s in range(2):
-        target = PercentileVariance(f"instrument{s}", mode.rated(s))
+        target = PercentileVariance(instrument=f"instrument{s}", items=mode.rated(s))
         at_mode = target.functionals(mode, Space(mode)).means
         drawn = post.percentile_draws(s, mode.rated(s))[1].mean(axis=0)
         assert float(np.max(np.abs(at_mode - drawn))) < 0.02

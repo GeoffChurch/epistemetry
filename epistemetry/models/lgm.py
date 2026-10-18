@@ -54,7 +54,7 @@ def level_label(factor: str, level: str) -> str:
     return f"{factor}={level}"
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(frozen=True, eq=False, kw_only=True)
 class CompiledFactor:
     """One factor over the units. Not comparable with `==`: it holds arrays."""
 
@@ -93,7 +93,7 @@ class CompiledFactor:
         return a
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(frozen=True, eq=False, kw_only=True)
 class FixedColumns:
     """The fixed effects' design columns over the units, each with its effect's prior. Not comparable with `==`."""
 
@@ -102,13 +102,13 @@ class FixedColumns:
     priors: tuple[Flat | Normal, ...]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class Alias:
     levels: tuple[str, ...]        #: `factor=level` labels one null-space direction involves
     expected: bool                 #: every attribute it involves is in one declared nesting
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class PartialAlias:
     a: str
     b: str
@@ -116,7 +116,7 @@ class PartialAlias:
     expected: bool                 #: both levels' attributes are in one declared nesting
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class Aliasing:
     complete: tuple[Alias, ...]
     partial: tuple[PartialAlias, ...]
@@ -211,7 +211,7 @@ def _compile_factor(f: Factor, declarations: Declarations, rows: Sequence[Mappin
         level_of=level_of, spreads=tuple(spreads), spread_of=np.array(spread_of, dtype=np.int64))
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(frozen=True, eq=False, kw_only=True)
 class Design:
     """The compiled design over `units` units: its factors (declaration order, less those the drop rule leaves out),
     its fixed columns, the declared nestings, and the hyperparameters. Not comparable with `==`: it holds arrays."""
@@ -315,16 +315,16 @@ class Design:
         for v in _null_basis(np.column_stack(cols)):
             involved = tuple(labels[j] for j in range(1, len(labels)) if abs(v[j]) > 1e-8)
             attrs = {attribute_of[label] for label in involved}
-            complete.append(Alias(involved, any(attrs <= n for n in nests)))
+            complete.append(Alias(levels=involved, expected=any(attrs <= n for n in nests)))
         partial = []
         if all_cols:
             corr = np.corrcoef(np.column_stack(all_cols), rowvar=False)
             for i, j in itertools.combinations(range(len(all_cols)), 2):
                 if all_attribute[i] != all_attribute[j] and abs(corr[i, j]) > threshold:
                     pair = {all_attribute[i], all_attribute[j]}
-                    partial.append(PartialAlias(all_labels[i], all_labels[j], float(corr[i, j]),
-                                                any(pair <= n for n in nests)))
-        return Aliasing(tuple(complete), tuple(partial))
+                    partial.append(PartialAlias(a=all_labels[i], b=all_labels[j], correlation=float(corr[i, j]),
+                                                expected=any(pair <= n for n in nests)))
+        return Aliasing(complete=tuple(complete), partial=tuple(partial))
 
 
 # -- the exact Gaussian Strategy (§5) ---------------------------------------------------------------------------------
@@ -393,7 +393,7 @@ class Folding(Protocol):
         ...
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class CarryAll:
     """Every factor carried as latent cells: no search, and no noise blocks."""
 
@@ -401,7 +401,7 @@ class CarryAll:
         return frozenset()
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class FoldCheapest:
     """The folding the design's structure makes cheapest, by the cubic cost of the factorisations it needs (the
     latent cells' and each noise block's): a factor that splits cells the others share, such as a seed draw, is

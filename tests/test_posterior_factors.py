@@ -136,9 +136,9 @@ def test_a_share_the_data_determine_has_little_prior_mass(factors_post) -> None:
 def test_the_digest_covers_the_factors() -> None:
     data, _ = factor_store(n=100)
     relabelled = type(data).of(data.items, data.instruments, data.comparisons,
-                               type(data.factors)(data.factors.names,
-                                                  (("x0", "x1", "x2"), data.factors.levels[1]),
-                                                  data.factors.level_of))
+                               type(data.factors)(names=data.factors.names,
+                                                  levels=(("x0", "x1", "x2"), data.factors.levels[1]),
+                                                  level_of=data.factors.level_of))
     assert (input_digest(data, SMALL, PENALIZED_COMPLEXITY)
             != input_digest(relabelled, SMALL, PENALIZED_COMPLEXITY))
 

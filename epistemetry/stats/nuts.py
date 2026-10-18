@@ -58,7 +58,7 @@ class _Transition(NamedTuple):
     divergent: bool
 
 
-@dataclass(slots=True)
+@dataclass(slots=True, kw_only=True)
 class _Tree:
     q: np.ndarray                #: the far edge, in the direction built
     p: np.ndarray

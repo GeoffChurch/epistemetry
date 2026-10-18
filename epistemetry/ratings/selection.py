@@ -278,7 +278,7 @@ def _distinct(items: tuple[Hashable, ...], least: int, what: str) -> None:
         raise ValueError(f"{what} needs at least {least} distinct items, got {len(items)}")
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class PercentileVariance(Generic[Item, Instrument]):
     """The mean posterior variance of `instrument`'s percentiles over `items`, its reference
     set, with the affinity bonus removed -- as `Posterior.percentiles` defines them, where a
@@ -360,7 +360,7 @@ class PercentileVariance(Generic[Item, Instrument]):
         return self.level_of(self.loss_draws(post))
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class TopKMisorder(Generic[Item, Instrument]):
     """The expected number of pairs across the top-k cut in the wrong order: over i in the
     current top k of `items` by the instrument's quality (q + u) and j outside it, the sum of
@@ -440,7 +440,7 @@ class Contrast(NamedTuple):
     b: str
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class ContrastVariance(Generic[Item, Instrument]):
     """The mean posterior variance of within-factor contrasts (spec §3, decision 31): for each
     `Contrast(factor, a, b)` of `contrasts`, P(an otherwise identical item at level a beats one
@@ -559,7 +559,7 @@ class Horizon(NamedTuple):
     se: float                 #: its Monte Carlo standard error; inf when the weights collapsed
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class Lookahead(Generic[Item, Instrument]):
     """The calls a posterior would judge next, in greedy order, and what each horizon of them
     is worth. A frozen dataclass rather than a generic NamedTuple: beartype (the shapecheck
@@ -635,7 +635,7 @@ def value_of_calls(post: Posterior[Item, Instrument], target: Target[Item, Instr
     cuts = _blocks(D, blocks)
     loss_now = _uniform_loss(target, x)
     if not candidates:
-        return Lookahead((), loss_now, tuple(Horizon(h, 0, 0.0, math.inf) for h in horizons))
+        return Lookahead(picks=(), loss_now=loss_now, horizons=tuple(Horizon(h, 0, 0.0, math.inf) for h in horizons))
     root = np.random.SeedSequence(int(post.digest[16:32], 16) if seed is None else seed)
     rng, value_rng = (np.random.default_rng(s) for s in root.spawn(2))
     p = np.clip(post.win_draws(candidates, rng), 1e-12, 1.0 - 1e-12)          # (D, C)
@@ -695,7 +695,7 @@ def value_of_calls(post: Posterior[Item, Instrument], target: Target[Item, Instr
         if float(prob @ _effective_share(lw)) < COLLAPSE:
             se = math.inf
         out.append(Horizon(h, k, value, se))
-    return Lookahead(tuple(candidates[int(short[j])] for j in chosen), loss_now, tuple(out))
+    return Lookahead(picks=tuple(candidates[int(short[j])] for j in chosen), loss_now=loss_now, horizons=tuple(out))
 
 
 def _row(space: Space[Item, Instrument], c: Candidate[Item, Instrument]) -> dict[int, float]:
@@ -746,7 +746,7 @@ class _Posterior:
                 + np.asarray(new.multiply(new) @ self.prior).ravel())
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(frozen=True, eq=False, kw_only=True)
 class PairwiseBelief(Generic[Item, Instrument]):
     """The pairwise model as an `epistemetry.stats.belief.Belief`: the Laplace belief at a fit (its
     mode and curvature, each new parameter at its prior; the module docstring) over a `Space` that
@@ -792,9 +792,11 @@ class PairwiseBelief(Generic[Item, Instrument]):
         xs = sp.csr_matrix(x.multiply(np.sqrt(p * (1 - p))[:, None]))
         a = base.times(r)
         m, k, n = len(rows), r.shape[0], space.n
-        return PairwiseBelief(space, fun, tuple(candidates), theta, np.zeros(m, dtype=bool), base, r, xs,
-                              np.asarray(r.multiply(a.T).sum(axis=1)).ravel(), np.asarray(xs @ a),
-                              base.leverages(xs), np.zeros((n, 0)), np.zeros((m, 0)), np.zeros((k, 0)))
+        return PairwiseBelief(space=space, target=fun, candidates=tuple(candidates), theta=theta,
+                              present=np.zeros(m, dtype=bool), _base=base, _r=r, _x=xs,
+                              _r_base=np.asarray(r.multiply(a.T).sum(axis=1)).ravel(), _xr_base=np.asarray(xs @ a),
+                              _lev_base=base.leverages(xs), _u=np.zeros((n, 0)), _xu=np.zeros((m, 0)),
+                              _ru=np.zeros((k, 0)))
 
     def _times(self, rows: sp.csr_matrix) -> np.ndarray:
         """Sigma @ rows^T, (n, k): the fit's covariance less the downdate."""

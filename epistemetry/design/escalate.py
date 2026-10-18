@@ -39,7 +39,7 @@ def _positive(name: str, x: float) -> None:
         raise ValueError(f"{name} must be positive and finite, got {x}")
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(frozen=True, eq=False, kw_only=True)
 class Outcome(ByValue):
     """One result read against the belief before it: each new measurement's standardized predictive error `z`, the
     target's decisions and level before and after, each call's confidence before (the share of the draws whose own
@@ -67,7 +67,7 @@ class EscalateRule(Protocol):
         ...
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class Surprise(Recordable):
     """Met when some new measurement lies more than `bound` predictive standard deviations from what the belief
     expected."""
@@ -85,7 +85,7 @@ class Surprise(Recordable):
         return z is not None and z > self.bound
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class DecisionChange(Recordable):
     """Met when any call the target makes differs after the result."""
 
@@ -100,7 +100,7 @@ class DecisionChange(Recordable):
         return n is not None and n >= 1
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class SettledFlip(Recordable):
     """Met when a call whose decision had at least `confidence` of the draws behind it before the result changed with
     it: a finding, where `DecisionChange` also counts the open calls a wide belief keeps reshuffling."""
@@ -120,7 +120,7 @@ class SettledFlip(Recordable):
         return n is not None and n >= 1
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class LevelShift(Recordable):
     """Met when one result moved the target's level by more than `fraction` of the level before it."""
 
@@ -139,7 +139,7 @@ class LevelShift(Recordable):
         return s is not None and s > self.fraction
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class CalibrationDrift(Recordable):
     """Met when the root mean square of the last `window` standardized errors lies more than `too_sure` above 1 (a
     calibrated belief's: the belief is too sure, and calls settle early) or more than `too_unsure` below it (too unsure:
@@ -169,7 +169,7 @@ class CalibrationDrift(Recordable):
                 and (rms > 1.0 + self.too_sure or rms < 1.0 - self.too_unsure))
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class AnyOf(Recordable):
     """Records every rule's reading; met when any rule is."""
 

@@ -137,7 +137,7 @@ def test_value_of_information_is_met_only_when_every_value_clears_the_margin() -
     assert rule.met_reading(recorded(rule.reading(ev(low))))
     assert not rule.met_reading(recorded(rule.reading(ev(near))))       # 0.008 + 2 * 0.002 is not below 0.01
     assert not rule.met_reading(recorded(rule.reading(ev([]))))         # nothing valued: nothing to conclude
-    assert not rule.met_reading(recorded(rule.reading(ev([Valuation("a", math.nan, 0.0, 1.0)]))))
+    assert not rule.met_reading(recorded(rule.reading(ev([Valuation(label="a", value=math.nan, se=0.0, cost=1.0)]))))
 
 
 def test_at_level_and_observed() -> None:

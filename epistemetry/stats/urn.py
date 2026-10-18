@@ -38,7 +38,7 @@ def _units(action: object) -> int:
     return int(action)
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(frozen=True, eq=False, kw_only=True)
 class FinitePopulation:
     """The arms' means over `population` units, given the `observed` units' outcomes (seen units by arms); a
     `Belief` whose actions are numbers of units to observe next and whose parameters are the arms' population means
@@ -103,7 +103,7 @@ class FinitePopulation:
                                 observed=np.vstack([x, np.broadcast_to(x.mean(0), (h, x.shape[1]))]))
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(frozen=True, eq=False, kw_only=True)
 class UrnRevision:
     """The preposterior of observing the next `units` units: a `Revision`. An outer draw is what they turn out to be
     (the urn's next draws); its inner draws are the rest of the population given them. The inner draws are urn counts

@@ -124,7 +124,7 @@ _PRIOR_DRAWS = 20000
 _CELLS = 4_000_000
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class Sampling:
     chains: int = 4
     warmup: int = 1000

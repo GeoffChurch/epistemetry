@@ -144,7 +144,7 @@ def test_moment_acc_eq_detects_differences():
     assert (a == "not a moment") is False
     a_again = agg.prepare(_A_VALUES, _A_WEIGHTS, axis=0)
     assert a == a_again
-    a_perturbed = MomentAcc(a.n, a.sum_w, a.sum_wx, a.sum_wx2 + 1.0)
+    a_perturbed = MomentAcc(n=a.n, sum_w=a.sum_w, sum_wx=a.sum_wx, sum_wx2=a.sum_wx2 + 1.0)
     assert a != a_perturbed
 
 
@@ -432,14 +432,14 @@ def test_moment_acc_post_init_rejects_wrong_shape_sum_w():
     """sum_w must be 1-D (N,); a 2-D sum_w (here mirroring the shape of sum_wx/sum_wx2 by
     mistake) must raise ValueError, not silently construct a broken accumulator."""
     with pytest.raises(ValueError):
-        MomentAcc(1, np.zeros((2, 2)), np.zeros((2, 3)), np.zeros((2, 3)))
+        MomentAcc(n=1, sum_w=np.zeros((2, 2)), sum_wx=np.zeros((2, 3)), sum_wx2=np.zeros((2, 3)))
 
 
 def test_moment_acc_post_init_accepts_every_shape_the_code_builds():
     """The validator must accept every MomentAcc the code already constructs: EMPTY_MOMENT
     (N=0, C=0), a real _moment_prepare accumulator, and a moment_prior accumulator -- these three
     are the only direct-construction call sites in epistemetry today."""
-    MomentAcc(0, np.zeros(0), np.zeros((0, 0)), np.zeros((0, 0)))  # EMPTY_MOMENT's own shape
+    MomentAcc(n=0, sum_w=np.zeros(0), sum_wx=np.zeros((0, 0)), sum_wx2=np.zeros((0, 0)))  # EMPTY_MOMENT's own shape
     assert EMPTY_MOMENT  # constructs without raising (module import already proves this)
     WeightedMean().prepare(_A_VALUES, _A_WEIGHTS, axis=0)  # _moment_prepare
     moment_prior(2.0, np.array([0.5, 0.5]), shape=(3, 2))

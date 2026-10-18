@@ -29,7 +29,7 @@ class Coordinate(Protocol):
     def of(self, level: str) -> float: ...
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class Log2:
     """The base-2 logarithm of a level spelled as a positive number: consumer's sizes in MiB and vocabulary sizes."""
 
@@ -81,7 +81,7 @@ class Kernel(Protocol):
         ...
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class Identity:
     """Independent levels: a categorical attribute's kernel, consumer's only case."""
 

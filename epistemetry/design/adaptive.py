@@ -53,7 +53,7 @@ def audit_probability(*, residual_sd: float, remaining_cost: float, scale: float
     return float(min(1.0, max(floor, scale * residual_sd / math.sqrt(remaining_cost))))
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class Estimate:
     """The AIPW mean with a standard error for each estimand, so a caller reads the one it means rather than
     choosing a mode:
@@ -86,7 +86,7 @@ def active_inference_mean(*, predictions: Float[np.ndarray, "n"], audited: np.nd
                     se_population=float(terms.std(ddof=1) / math.sqrt(n)))
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class Decision:
     """One ledger record."""
 
