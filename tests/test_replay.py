@@ -620,11 +620,11 @@ def test_each_arm_s_stop_is_priced_by_that_arm_s_own_target() -> None:
     order = run.order.units
     prices: dict[int, set[float]] = {0: set(), 1: set()}
     for d in run.decisions:
-        for j, r in d.readings.items():
+        for j, r in d.judgement.readings.items():
             mine = design.outcomes[order[:d.arm_units[j]], j]
             assert r["price"] == targets.rate / targets.uses / targets.stake(mine)
-            again = revive(d.rules[j].record())
-            assert isinstance(again, ValueOfInformation) and again.met_reading(r) == d.rules[j].met_reading(r)
+            again = revive(d.judgement.rules[j].record())
+            assert isinstance(again, ValueOfInformation) and again.met_reading(r) == d.judgement.rules[j].met_reading(r)
             price = r["price"]
             assert price is not None
             prices[j].add(price)
@@ -655,7 +655,7 @@ def test_a_policy_s_stop_compares_against_its_target_s_price_and_no_other() -> N
         ValueOfInformation(price=1e-6, margin=StandardErrors(k=1.0))           # type: ignore[call-arg]
     run = _replay(design, policy, orders=[np.arange(u)], rng=np.random.default_rng(61), scoring=Exact(),
                   drop=NoVeto()).runs[0]
-    judged = [(d.rules[j], d.readings[j]) for d in run.decisions for j in d.rules]
+    judged = [(d.judgement.rules[j], d.judgement.readings[j]) for d in run.decisions for j in d.judgement.rules]
     assert judged and all(r["price"] == 2e-3 for _, r in judged)
     for rule, r in judged:
         again = revive(rule.record())
@@ -737,11 +737,11 @@ def test_a_run_records_its_decisions() -> None:
                  truth=Truth.of(_two_arms(dropped_from=2), _Fixed(6), rng=np.random.default_rng(1), drop=NoVeto()),
                  scoring=Exact()).runs[0]
     assert run.decisions == (
-        Decision(at=0, arm_units=(0, 0), live=frozenset({0, 1}), step=Step(units=2, arms=frozenset({0, 1})), rules={},
-                 readings={}),
-        Decision(at=2, arm_units=(2, 2), live=frozenset({0, 1}), step=Step(units=1, arms=frozenset({0})), rules={},
-                 readings={}),
-        Decision(at=3, arm_units=(3, 2), live=frozenset({0}), step=STOP, rules={}, readings={}))
+        Decision(at=0, arm_units=(0, 0), live=frozenset({0, 1}),
+                 judgement=Judgement.unjudged(Step(units=2, arms=frozenset({0, 1})))),
+        Decision(at=2, arm_units=(2, 2), live=frozenset({0, 1}),
+                 judgement=Judgement.unjudged(Step(units=1, arms=frozenset({0})))),
+        Decision(at=3, arm_units=(3, 2), live=frozenset({0}), judgement=Judgement.unjudged(STOP)))
 
 
 # ---- reblock's third replay (2026-10-16): a truth that carries its drop rule, decisions that record each arm's prefix
@@ -775,17 +775,19 @@ def test_each_decision_records_each_arm_s_prefix_and_the_reading_that_decided_it
     run = _replay(design, _per_arm(VALUE_STOP, price=1e-4, step=1, cost=MeanSoFar()), orders=[np.arange(u)],
                   rng=np.random.default_rng(33), scoring=Exact(), drop=NoVeto()).runs[0]
     floor, judged = run.decisions[0], run.decisions[1]
-    assert floor.at == 0 and floor.rules == {} and floor.readings == {}          # the floor judges no arm
-    assert judged.at == 5 and judged.arm_units == (5, 5) and judged.step == STOP
-    assert set(judged.rules) == set(judged.readings) == {0, 1}
-    assert all(judged.rules[j].met_reading(judged.readings[j]) for j in (0, 1))  # both stopped, arm 1 by the base
+    assert floor.at == 0 and floor.judgement == Judgement.unjudged(floor.judgement.step)  # the floor judges no arm
+    j1 = judged.judgement
+    assert judged.at == 5 and judged.arm_units == (5, 5) and j1.step == STOP
+    assert set(j1.rules) == set(j1.readings) == {0, 1}
+    assert all(j1.rules[j].met_reading(j1.readings[j]) for j in (0, 1))  # both stopped, arm 1 by the base
     free = Design(outcomes=design.outcomes, costs=design.costs, base_costs=np.zeros(u))      # arm 1 goes on
     r = _replay(free, _per_arm(VALUE_STOP, price=1e-4, step=1, cost=MeanSoFar()), orders=[np.arange(u)],
                 rng=np.random.default_rng(33), scoring=Exact(), drop=NoVeto()).runs[0]
     assert len(r.decisions) > 3
     for d in r.decisions[1:]:
-        assert set(d.rules) == set(d.readings) == d.live
-        assert all(d.rules[j].met_reading(d.readings[j]) == (j not in d.step.arms) for j in d.live)
+        jd = d.judgement
+        assert set(jd.rules) == set(jd.readings) == d.live
+        assert all(jd.rules[j].met_reading(jd.readings[j]) == (j not in jd.step.arms) for j in d.live)
         assert all(d.arm_units[j] == d.at for j in d.live)
     assert all(d.arm_units[0] == 5 for d in r.decisions[1:])                   # arm 0's prefix ends where it stopped
 

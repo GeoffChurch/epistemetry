@@ -8,6 +8,7 @@ import inspect
 import json
 import math
 from types import ModuleType
+from collections.abc import Mapping
 from typing import NamedTuple
 
 import numpy as np
@@ -18,7 +19,8 @@ from epistemetry.design.decide import (AdoptKeepAsk, AdoptKeepAskByStake, AtLeve
                                        Observed, Priced, ProbabilisticRegret, StandardErrors, ThreeWay,
                                        ValueOfInformation)
 from epistemetry.design.escalate import (AnyOf, CalibrationDrift, DecisionChange, LevelShift, SettledFlip, Surprise)
-from epistemetry.design.replay import AsksApart, Bootstrap, Exact, MeanSoFar, NoVeto, SameTarget, VetoBelow
+from epistemetry.design.replay import (STOP, AsksApart, Bootstrap, Decision, Exact, Judgement, MeanSoFar, NoVeto,
+                                       SameTarget, Step, VetoBelow)
 from epistemetry.ratings import spread_priors
 from epistemetry.ratings.spread_priors import PenalizedComplexity, Pooled
 from epistemetry.stats.records import Recordable, revive
@@ -26,6 +28,9 @@ from tests._package import package_classes
 
 STAKE = AdoptKeepAskByStake(rates=(2e-6, 6e-6, 1.9e-5), weights=(0.25, 0.5, 0.25), uses=820.0)
 VALUE_STOP = ValueOfInformation(margin=StandardErrors(k=1.0))
+JUDGED = Judgement(step=Step(units=4, arms=frozenset({1})), rules={0: VALUE_STOP, 1: VALUE_STOP},
+                   readings={0: {"price": 3e-5, "value_per_cost[+4]": 1e-6, "value_per_cost_se[+4]": None},
+                             1: {"price": 3e-5, "value_per_cost[+4]": 4e-5, "value_per_cost_se[+4]": 1e-6}})
 
 #: One instance of every recordable configuration class, nested ones included.
 EXAMPLES: tuple[Recordable, ...] = (
@@ -42,6 +47,8 @@ EXAMPLES: tuple[Recordable, ...] = (
     SameTarget(target=Priced(target=ThreeWay(margin=0.5), price=3e-5)), SameTarget(target=STAKE),
     Bootstrap(), MeanSoFar(), GittinsIndex(price=3e-5),
     PenalizedComplexity(rate=2.0), Pooled(mean=math.log(0.25), mean_sd=1.5, scale=1.0),
+    Step(units=4, arms=frozenset({0, 1})), STOP, JUDGED, Judgement.unjudged(STOP),
+    Decision(at=5, arm_units=(5, 5), live=frozenset({0, 1}), judgement=JUDGED),
 )
 
 
@@ -52,7 +59,8 @@ def test_a_record_revives_as_its_object(x: Recordable) -> None:
 
 @pytest.mark.parametrize("x", EXAMPLES, ids=lambda x: type(x).__name__)
 def test_a_record_is_json_as_it_stands(x: Recordable) -> None:
-    assert revive(json.loads(json.dumps(x.record()))) == x
+    """Strict JSON: no NaN or infinity, which other readers reject."""
+    assert revive(json.loads(json.dumps(x.record(), allow_nan=False))) == x
 
 
 @pytest.mark.parametrize("x", EXAMPLES, ids=lambda x: type(x).__name__)
@@ -158,10 +166,11 @@ def test_every_recordable_class_the_package_defines_is_in_its_namespace() -> Non
 
 
 #: The dataclasses of these modules that are data rather than configuration: results, records of what was seen, and
-#: a policy holding its functionals' array. Every other dataclass there is a recordable configuration class.
+#: a policy holding its functionals' array. Every other dataclass there is recordable: configuration, or a ledger's
+#: entry (a step, a judgement, a decision).
 DATA = {decide.Value, decide.Action, decide.Valuation, decide.Pick, decide.Evidence, escalate.Outcome,
-        replay.Design, replay.Order, replay.Step, replay.Judgement, replay.Prefix, replay.Seen, replay.Decision,
-        replay.Run, replay.Replay, replay.Truth, replay._Valued, replay._Take, replay.ValueOfMoreUnits}
+        replay.Design, replay.Order, replay.Prefix, replay.Seen, replay.Run, replay.Replay, replay.Truth,
+        replay._Valued, replay._Take, replay.ValueOfMoreUnits}
 
 
 def _dataclasses(module: ModuleType) -> set[type]:
@@ -251,3 +260,61 @@ def test_every_recordable_class_the_package_defines_has_an_example_that_round_tr
     recordable = {c for c in package_classes() if issubclass(c, Recordable) and c is not Recordable}
     assert recordable
     assert recordable <= {type(x) for x in EXAMPLES}
+
+
+# ---- records for a ledger (GeoffChurch/epistemetry#3) ---------------------------------------------------------------
+# A mapping keyed by int or str records as a JSON object; a record's numbers are finite, so it is strict JSON.
+
+@dataclasses.dataclass(frozen=True, kw_only=True)
+class HoldsMaps(Recordable, namespace="tests"):
+    by_arm: Mapping[int, Mapping[str, float | None]]
+    by_name: Mapping[str, tuple[int, ...]]
+
+
+@dataclasses.dataclass(frozen=True, kw_only=True)
+class HoldsAFloatKeyedMap(Recordable, namespace="tests"):
+    by_rate: Mapping[float, int]
+
+
+@dataclasses.dataclass(frozen=True, kw_only=True)
+class HoldsAFloat(Recordable, namespace="tests"):
+    x: float
+
+
+def test_a_mapping_keyed_by_int_or_str_round_trips_through_json() -> None:
+    x = HoldsMaps(by_arm={2: {"a": 1.0, "b": None}, 0: {}}, by_name={"z": (1, 2), "a": ()})
+    rec = x.record()
+    assert rec["by_arm"] == {"0": {}, "2": {"a": 1.0, "b": None}}
+    assert list(rec["by_arm"]) == ["0", "2"]
+    back = revive(json.loads(json.dumps(rec, allow_nan=False)))
+    assert back == x and isinstance(back, HoldsMaps) and set(back.by_arm) == {0, 2}
+
+
+def test_an_int_key_must_be_spelled_canonically_and_other_key_types_are_refused() -> None:
+    for bad in ("03", "3.0", " 3", "x"):
+        with pytest.raises(ValueError, match="by_arm"):
+            revive({"type": "tests.HoldsMaps", "by_arm": {bad: {}}, "by_name": {}})
+    with pytest.raises(TypeError, match=r"HoldsAFloatKeyedMap\.by_rate"):
+        HoldsAFloatKeyedMap(by_rate={0.5: 1}).record()
+
+
+def test_a_non_finite_number_is_refused_at_record() -> None:
+    for bad in (math.nan, math.inf, -math.inf):
+        with pytest.raises(ValueError, match=r"HoldsAFloat\.x"):
+            HoldsAFloat(x=bad).record()
+    with pytest.raises(ValueError, match="by_arm"):
+        HoldsMaps(by_arm={0: {"a": math.nan}}, by_name={}).record()
+
+
+def test_a_replay_s_decisions_round_trip_through_strict_json() -> None:
+    """Built as `replay` builds them: every decision of a two-arm run, floor and judgements alike."""
+    from tests.test_replay import VALUE_STOP as STOP_RULE, _arms, _per_arm, _replay
+    from epistemetry.design.replay import Design
+    u = 30
+    design = Design(outcomes=_arms([0.1, 2.0], [0.4, 0.1], u=u, seed=60), costs=np.ones((u, 2)),
+                    base_costs=np.zeros(u))
+    run = _replay(design, _per_arm(STOP_RULE, price=2e-3, step=1, cost=MeanSoFar()), orders=[np.arange(u)],
+                  rng=np.random.default_rng(61), scoring=Exact(), drop=NoVeto()).runs[0]
+    assert len(run.decisions) > 2
+    for d in run.decisions:
+        assert revive(json.loads(json.dumps(d.record(), allow_nan=False))) == d

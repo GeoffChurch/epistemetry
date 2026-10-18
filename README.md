@@ -351,7 +351,7 @@ functionals of the units (`docs/superpowers/specs/2026-10-11-decision-layer-desi
   arm is live), and its calls, made per arm from what that arm saw (one row per arm, whatever the policy), are counted
   where they differ from the `Truth`: the calls made on the whole design, computed once (`Truth.of`) and passed to
   every replay compared on it, so every policy is judged against the same calls. Each `Run` carries its `Order` and
-  records its decisions (`Decision`: the units seen, each arm's prefix then, the live arms, the step taken, and for
+  records its decisions (`Decision`, recordable, so a run's ledger round-trips through JSON: the units seen, each arm's prefix then, the live arms, the step taken, and for
   each arm a rule judged, the rule and the reading that decided it, from the policy's `Judgement`, so a verdict is
   re-derived from the record alone). A run draws from a copy of its order's stream, which the harness never advances,
   so policies replayed on the same orders see the same random numbers. A `DropRule` drops an arm at once on a unit,

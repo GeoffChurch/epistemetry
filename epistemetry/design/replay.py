@@ -124,7 +124,7 @@ def random_orders(units: int, *, count: int, rng: np.random.Generator) -> list[O
 
 
 @dataclass(frozen=True, kw_only=True)
-class Step:
+class Step(Recordable, namespace="epistemetry"):
     """The live arms that observe the next `units` units of the order. Every live arm not among `arms` is dropped and
     never observed again; no arms is the screen's stop (`STOP`)."""
 
@@ -143,11 +143,11 @@ STOP = Step(units=0, arms=frozenset())
 
 
 @dataclass(frozen=True, kw_only=True)
-class Judgement:
+class Judgement(Recordable, namespace="epistemetry"):
     """A policy's decision: the step it takes and, for each arm a rule judged, the rule (`rules`) and the reading that
     decided the arm's take, as recorded (`readings`), so `rules[j].met_reading(readings[j])` is arm j's verdict, the
     stopping rules' ledger form. An arm no rule judged (the floor, a fixed schedule) has no entry. Both are keyed by
-    arm."""
+    arm. It is recordable when its rules are (`epistemetry.stats.records`): its record is a ledger's entry."""
 
     step: Step
     rules: Mapping[int, StopRule]
@@ -266,19 +266,19 @@ class AsksApart(Recordable, namespace="epistemetry"):
 
 
 @dataclass(frozen=True, kw_only=True)
-class Decision:
+class Decision(Recordable, namespace="epistemetry"):
     """One decision of a run: the units of the order seen when it was made (the base's), each arm's prefix of the
     order then (its length: arm j had observed `Run.order.units[:arm_units[j]]`, a dropped arm's prefix ending where it
-    was dropped), the arms live then, the step the policy took (`STOP` included), and for each arm a rule judged, the
-    rule and the reading that decided its take (the policy's `Judgement`): a verdict is re-derived from the record
-    alone, with no `Seen` rebuilt."""
+    was dropped), the arms live then, and the policy's `Judgement`: the step it took (`STOP` included) and, for each
+    arm a rule judged, the rule and the reading that decided its take. A verdict is re-derived from the record alone,
+    with no `Seen` rebuilt, and the record round-trips through JSON (`epistemetry.stats.records`): a run's decisions are
+    its ledger. It holds the judgement whole rather than its fields, so a field a judgement gains reaches every
+    ledger."""
 
     at: int
     arm_units: tuple[int, ...]
     live: frozenset[int]
-    step: Step
-    rules: Mapping[int, StopRule]
-    readings: Mapping[int, Recorded]
+    judgement: Judgement
 
 
 @dataclass(frozen=True, eq=False, kw_only=True)
@@ -408,8 +408,7 @@ def replay(design: Design, policy: Policy, *, orders: Sequence[Order], truth: Tr
             if not set(judged.rules) <= live:
                 raise ValueError(f"a judgement names live arms only; {sorted(set(judged.rules) - live)} are not live")
             step = judged.step
-            decisions.append(Decision(at=n, arm_units=tuple(reach), live=live, step=step, rules=dict(judged.rules),
-                                      readings=dict(judged.readings)))
+            decisions.append(Decision(at=n, arm_units=tuple(reach), live=live, judgement=judged))
             if not step.arms:
                 break
             if not step.arms <= live:

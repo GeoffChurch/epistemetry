@@ -8,16 +8,19 @@ A record is the object's dataclass fields by name, with `type` naming its class 
 What a field becomes is read off its ANNOTATION, by one function that `record` and `revive` both go through, so the two
 cannot disagree about a field: a field annotated with a recordable class, or with a protocol a recordable class
 implements (a `StopRule`, a `DrawTarget`), is that object's record; `tuple[X, ...]` and `frozenset[X]` are lists of what
-X becomes (a frozenset's sorted); a number, a string, a bool or None, or a union of them, is itself (a numpy scalar its
-Python number). Any other annotation is refused, naming the class, the field and the annotation: an array or a generator
-is data rather than configuration; a NamedTuple would record as a bare list and lose its field names, so configuration
-that is a NamedTuple is made a recordable dataclass; and a bare `tuple`, or a `tuple[X, Y]` whose positions mean
-something, says nothing a list can be rebuilt as. A value its annotation does not describe is refused too. So a record
-that saves is one that revives: GeoffChurch/reblock's replay harness held its Monte Carlo sizes in a NamedTuple, which
-recorded as a list and failed only when the record was read back. A record is complete by construction: a field added to
-a class is in its record, with no second list of fields to keep in step. The hand-written records this replaced each
-named their fields again, under keys of their own, and `ProbabilisticRegret` recorded its target as a repr nothing could
-read back. A record is JSON as it stands.
+X becomes (a frozenset's sorted); a `Mapping[K, V]` keyed by `int` or `str` is a JSON object of what V becomes, its keys
+`str(k)`, sorted, and an int key read back only from its canonical spelling, so a run's per-arm readings round-trip; a
+number, a string, a bool or None, or a union of them, is itself (a numpy scalar its Python number). Any other annotation
+is refused, naming the class, the field and the annotation: an array or a generator is data rather than configuration; a
+NamedTuple would record as a bare list and lose its field names, so configuration that is a NamedTuple is made a
+recordable dataclass; and a bare `tuple`, or a `tuple[X, Y]` whose positions mean something, says nothing a list can be
+rebuilt as. A value its annotation does not describe is refused too. So a record that saves is one that revives:
+GeoffChurch/reblock's replay harness held its Monte Carlo sizes in a NamedTuple, which recorded as a list and failed
+only when the record was read back. A record is complete by construction: a field added to a class is in its record,
+with no second list of fields to keep in step. The hand-written records this replaced each named their fields again,
+under keys of their own, and `ProbabilisticRegret` recorded its target as a repr nothing could read back. A record is
+strict JSON as it stands: a non-finite number is refused at record, naming the field, since JSON has no NaN or infinity
+(a reading records one as `None`, `epistemetry.design.decide.recorded`).
 
 The annotations are read at a class's first record or revive, and kept, rather than when the class is defined:
 `Recordable.__init_subclass__` runs before `@dataclass` has made the fields, and under `from __future__ import
@@ -44,6 +47,8 @@ its class keywords.
 from __future__ import annotations
 
 import dataclasses
+import math
+import re
 import typing
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -114,6 +119,8 @@ class _Plain:
         if not isinstance(v, _SCALARS):
             raise TypeError(f"{self.where} holds a {type(v).__name__}, where its annotation declares a number, a "
                             f"string, a bool or None")
+        if isinstance(v, float) and not math.isfinite(v):
+            raise ValueError(f"{self.where} holds {v}, which JSON cannot hold: a record's numbers are finite")
         return v
 
     def revived(self, v: object) -> object:
@@ -170,6 +177,40 @@ class _Collection:
         return self.kind(self.item.revived(x) for x in v)
 
 
+@dataclass(frozen=True, kw_only=True)
+class _Mapping:
+    """A mapping keyed by `int` or `str` (`key`) to one shape of value: a JSON object, its keys written as `str(k)` and
+    sorted. An int key is read back only from its canonical spelling, so the keys are a bijection."""
+
+    where: str
+    key: type[int] | type[str]
+    value: _Shape
+
+    def recorded(self, v: object) -> object:
+        if not isinstance(v, Mapping):
+            raise TypeError(f"{self.where} holds a {type(v).__name__}, where its annotation declares a mapping")
+        for k in v:
+            if type(k) is not self.key:
+                raise TypeError(f"{self.where} has the key {k!r}, where its annotation declares {self.key.__name__} "
+                                f"keys")
+        return {str(k): self.value.recorded(v[k]) for k in sorted(v)}
+
+    def revived(self, v: object) -> object:
+        if not isinstance(v, Mapping):
+            raise TypeError(f"{self.where} is a {type(v).__name__} in the record, where its annotation declares a "
+                            f"mapping, whose record is an object")
+        return {self._key(k): self.value.revived(x) for k, x in v.items()}
+
+    def _key(self, k: object) -> int | str:
+        if not isinstance(k, str):
+            raise TypeError(f"{self.where} has the key {k!r} in the record, where a record's keys are strings")
+        if self.key is str:
+            return k
+        if re.fullmatch(r"-?(0|[1-9][0-9]*)", k) is None:
+            raise ValueError(f"{self.where} has the key {k!r} in the record, which is not an int's spelling")
+        return int(k)
+
+
 def _shape(hint: Any, *, where: str) -> _Shape:
     """What a field annotated `hint` holds in a record (the module's doc), or a TypeError naming the field."""
     refused = f"{where} is annotated {_spelled(hint)}, which a record cannot hold"
@@ -183,6 +224,10 @@ def _shape(hint: Any, *, where: str) -> _Shape:
         return _Collection(where=where, kind=tuple, item=_shape(args[0], where=where))
     if origin is frozenset:
         return _Collection(where=where, kind=frozenset, item=_shape(args[0], where=where))
+    if origin is Mapping:
+        if args[0] is not int and args[0] is not str:
+            raise TypeError(f"{refused}: a mapping's keys are int or str, which a JSON object's keys spell exactly")
+        return _Mapping(where=where, key=args[0], value=_shape(args[1], where=where))
     if isinstance(hint, type):
         if issubclass(hint, tuple) and hint is not tuple:
             raise TypeError(f"{refused}: a NamedTuple records as a bare list and loses its field names; make it a "
