@@ -10,12 +10,11 @@ from typing import NamedTuple
 import numpy as np
 import pytest
 
-from epistemetry.design.decide import (ASK, KEEP, AdoptKeepAsk, Evidence, Observed, Priced, ProbabilisticRegret,
-                                       Recorded, StandardErrors, StopRule, ThreeWay, Valuation, ValueOfInformation,
-                                       recorded)
-from epistemetry.design.replay import (STOP, AsksApart, Bootstrap, Decision, Design, DropRule, EveryArm, Exact,
-                                       Judgement, MeanSoFar, NoVeto, Order, Policy, Replay, Scoring, Seen, Step, Truth,
-                                       ValueOfMoreUnits, VetoBelow, random_orders, replay)
+from epistemetry.design.decide import (ASK, KEEP, AdoptKeepAsk, Evidence, Observed, Priced, Recorded, StandardErrors,
+                                       StopRule, ThreeWay, Valuation, ValueOfInformation, recorded)
+from epistemetry.design.replay import (STOP, AsksApart, Bootstrap, Decision, Design, DropRule, Exact, Judgement,
+                                       MeanSoFar, NoVeto, Order, Policy, Replay, SameTarget, Scoring, Seen, Step,
+                                       Truth, ValueOfMoreUnits, VetoBelow, random_orders, replay)
 from epistemetry.stats.records import revive
 
 
@@ -240,8 +239,8 @@ def _clear_design(n: int, effect: float) -> Design:
 
 def _policy(stop: StopRule, *, price: float, floor: int, step: int) -> ValueOfMoreUnits:
     return ValueOfMoreUnits(belief=Bootstrap(), functionals=np.eye(1),
-                            target=Priced(target=ThreeWay(margin=0.1), price=price),
-                            horizons=(1, 4, 16), step=step, cost=MeanSoFar(), stop=EveryArm(rule=stop), floor=floor,
+                            target=SameTarget(target=Priced(target=ThreeWay(margin=0.1), price=price)),
+                            horizons=(1, 4, 16), step=step, cost=MeanSoFar(), stop=stop, floor=floor,
                             outer=200,
                             inner=50, blocks=10, draws=2000)
 
@@ -331,8 +330,9 @@ def _golden_case(name: str, *, step: int) -> tuple[Design, ValueOfMoreUnits, Sco
     outcomes, costs = {"one": (one, c1), "pair": (np.column_stack([gain, extra]), c2), "two": (two, c3)}[name]
     price = {"one": 3e-3, "pair": 3e-4, "two": 2e-2}[name]
     target = Priced(target=AdoptKeepAsk(low=0.01, high=0.1) if name == "pair" else ThreeWay(margin=0.1), price=price)
-    policy = ValueOfMoreUnits(belief=Bootstrap(), functionals=np.eye(outcomes.shape[1]), target=target,
-                              horizons=(1, 4, 16), step=step, cost=MeanSoFar(), stop=EveryArm(rule=VALUE_STOP), floor=5,
+    policy = ValueOfMoreUnits(belief=Bootstrap(), functionals=np.eye(outcomes.shape[1]),
+                              target=SameTarget(target=target), horizons=(1, 4, 16), step=step, cost=MeanSoFar(),
+                              stop=VALUE_STOP, floor=5,
                               outer=200, inner=50, blocks=10, draws=1000)
     scoring: Scoring = AsksApart(ask=ASK) if name == "pair" else Exact()
     return _one_arm(outcomes, costs), policy, scoring
@@ -442,9 +442,8 @@ def _arms(effects: list[float], noise: list[float], *, u: int, seed: int) -> np.
 
 def _per_arm(stop: StopRule, *, price: float, step: int, cost: MeanSoFar | _Recording) -> ValueOfMoreUnits:
     return ValueOfMoreUnits(belief=Bootstrap(), functionals=np.eye(1),
-                            target=Priced(target=ThreeWay(margin=0.1), price=price),
-                            horizons=(1, 4, 16), step=step, cost=cost, stop=EveryArm(rule=stop), floor=5, outer=200,
-                            inner=50,
+                            target=SameTarget(target=Priced(target=ThreeWay(margin=0.1), price=price)),
+                            horizons=(1, 4, 16), step=step, cost=cost, stop=stop, floor=5, outer=200, inner=50,
                             blocks=10, draws=1000)
 
 
@@ -537,9 +536,9 @@ def test_the_base_is_charged_to_the_last_live_arm_alone() -> None:
     stops at once, where with it free it goes on."""
     u, at = 40, 8
     policy = ValueOfMoreUnits(belief=Bootstrap(), functionals=np.array([[1.0, 0.0]]),
-                              target=Priced(target=ThreeWay(margin=0.1), price=1e-4), horizons=(1, 4, 16), step=1,
-                              cost=MeanSoFar(),
-                              stop=EveryArm(rule=VALUE_STOP), floor=5, outer=200, inner=50, blocks=10, draws=1000)
+                              target=SameTarget(target=Priced(target=ThreeWay(margin=0.1), price=1e-4)),
+                              horizons=(1, 4, 16), step=1, cost=MeanSoFar(), stop=VALUE_STOP, floor=5, outer=200,
+                              inner=50, blocks=10, draws=1000)
     left_by: set[str] = set()
     for seed in range(40, 48):
         runs = {}
@@ -575,39 +574,72 @@ def test_the_one_arm_going_on_is_valued_again_with_the_base() -> None:
 
 
 
-class _PerArm:
-    """A stop rule per arm, chosen from what was seen: arm 0's a regret bound its draws always meet, every other
-    arm's a rule never met; it records what it was asked."""
+class _OwnStake:
+    """GeoffChurch/reblock's own-stake pricing as a target Strategy: each arm's target is the 0-1 `AdoptKeepAsk` over
+    `[rate, high]`, priced at `rate / uses / stake`, its stake |mean gain - rate x mean extra cost| over the arm's own
+    prefix, so a wrong call on an arm with more at stake is worth more measuring. It records what it was asked: the
+    arm, and how many units that arm had observed."""
 
-    def __init__(self) -> None:
-        self.asked: list[tuple[int, int, frozenset[int]]] = []
+    def __init__(self, *, rate: float, high: float, uses: float) -> None:
+        self.rate, self.high, self.uses = rate, high, uses
+        self.asked: list[tuple[int, int]] = []
 
-    def of(self, seen: Seen, *, arm: int) -> StopRule:
-        self.asked.append((arm, len(seen.base), seen.live))
-        met = ProbabilisticRegret(target=ThreeWay(margin=0.1), epsilon=1e9, delta=0.5,
-                                  margin=StandardErrors(k=0.0))
-        return met if arm == 0 else Observed(rules=())
+    def stake(self, outcomes: np.ndarray) -> float:
+        return float(abs(outcomes[:, 0].mean() - self.rate * outcomes[:, 1].mean()))
+
+    def of(self, seen: Seen, *, arm: int) -> Priced:
+        mine = seen.arms[arm].outcomes
+        self.asked.append((arm, len(mine)))
+        return Priced(target=AdoptKeepAsk(low=self.rate, high=self.high),
+                      price=self.rate / self.uses / self.stake(mine))
 
 
-def test_each_arm_is_judged_by_its_own_rule_chosen_from_what_was_seen() -> None:
-    """The rule is chosen per arm at each decision, from what has been paid for (GeoffChurch/reblock's many-arm
-    screens), at the one target's price. Arm 0's rule is met at the floor; arm 1 goes on to the end. The rule is never
-    asked for before the floor, or for the calls."""
-    u = 20
-    design = Design(outcomes=_arms([0.1, 0.1], [0.4, 0.4], u=u, seed=50), costs=np.ones((u, 2)),
-                    base_costs=np.zeros(u))
-    rules = _PerArm()
-    policy = ValueOfMoreUnits(belief=Bootstrap(), functionals=np.eye(1),
-                              target=Priced(target=ThreeWay(margin=0.1), price=1e-3),
-                              horizons=(1, 4, 16), step=4, cost=MeanSoFar(), stop=rules, floor=5, outer=200,
-                              inner=50, blocks=10, draws=1000)
-    orders = [Order(units=np.arange(u), rng=np.random.default_rng(51))]
-    run = replay(design, policy, orders=orders,
-                 truth=Truth.of(design, policy, rng=np.random.default_rng(52), drop=NoVeto()), scoring=Exact()).runs[0]
-    assert run.arm_units == (5, u)
-    assert {arm for arm, _, _ in rules.asked} == {0, 1}
-    assert min(n for _, n, _ in rules.asked) == 5                          # nothing asked before the floor
-    assert all(arm in live for arm, _, live in rules.asked)
+def _own_stake_design(u: int) -> Design:
+    """Two arms of (gain, extra cost): arm 0 near its break-even at the low rate, arm 1 far above it."""
+    rng = np.random.default_rng(70)
+    gain = np.column_stack([0.12 + 0.3 * rng.standard_normal(u), 2.0 + 0.3 * rng.standard_normal(u)])
+    extra = np.column_stack([10.0 + rng.standard_normal(u), 10.0 + rng.standard_normal(u)])
+    return Design(outcomes=np.stack([gain, extra], axis=2), costs=np.ones((u, 2)), base_costs=np.zeros(u))
+
+
+def _own_stake_policy(targets: _OwnStake, *, step: int) -> ValueOfMoreUnits:
+    return ValueOfMoreUnits(belief=Bootstrap(), functionals=np.eye(2), target=targets, horizons=(1, 4, 16), step=step,
+                            cost=MeanSoFar(), stop=VALUE_STOP, floor=5, outer=200, inner=50, blocks=10, draws=1000)
+
+
+def test_each_arm_s_stop_is_priced_by_that_arm_s_own_target() -> None:
+    """reblock's `OwnStake` shape, with nothing paired by hand: the target Strategy prices each arm at rate / uses /
+    stake from the arm's own prefix, at each decision, and the one `ValueOfInformation` reads that arm's price from its
+    evidence. Every recorded reading names the price the arm's own prefix implies, the arms' prices differ, and each
+    verdict re-derives from the rule's record and the reading alone."""
+    u = 40
+    design = _own_stake_design(u)
+    targets = _OwnStake(rate=0.01, high=0.1, uses=820.0)
+    run = _replay(design, _own_stake_policy(targets, step=1), orders=[np.arange(u)], rng=np.random.default_rng(71),
+                  scoring=AsksApart(ask=ASK), drop=NoVeto()).runs[0]
+    order = run.order.units
+    prices: dict[int, set[float]] = {0: set(), 1: set()}
+    for d in run.decisions:
+        for j, r in d.readings.items():
+            mine = design.outcomes[order[:d.arm_units[j]], j]
+            assert r["price"] == targets.rate / targets.uses / targets.stake(mine)
+            again = revive(d.rules[j].record())
+            assert isinstance(again, ValueOfInformation) and again.met_reading(r) == d.rules[j].met_reading(r)
+            price = r["price"]
+            assert price is not None
+            prices[j].add(price)
+    assert prices[0] and prices[1] and min(prices[0]) > max(prices[1])      # the near-tie is dearer to get wrong
+
+
+def test_the_calls_ask_each_arm_s_target_at_the_final_seen_and_nothing_before_the_floor() -> None:
+    """The calls are each arm's decision by its own target chosen from what it saw last; the target is never asked
+    for before the floor."""
+    u = 40
+    targets = _OwnStake(rate=0.01, high=0.1, uses=820.0)
+    run = _replay(_own_stake_design(u), _own_stake_policy(targets, step=4), orders=[np.arange(u)],
+                  rng=np.random.default_rng(72), scoring=AsksApart(ask=ASK), drop=NoVeto()).runs[0]
+    assert targets.asked[-2:] == [(0, run.arm_units[0]), (1, run.arm_units[1])]
+    assert min(n for _, n in targets.asked) >= 5
 
 
 def test_a_policy_s_stop_compares_against_its_target_s_price_and_no_other() -> None:
@@ -624,7 +656,7 @@ def test_a_policy_s_stop_compares_against_its_target_s_price_and_no_other() -> N
     run = _replay(design, policy, orders=[np.arange(u)], rng=np.random.default_rng(61), scoring=Exact(),
                   drop=NoVeto()).runs[0]
     judged = [(d.rules[j], d.readings[j]) for d in run.decisions for j in d.rules]
-    assert judged and all(r["price"] == policy.target.price for _, r in judged)
+    assert judged and all(r["price"] == 2e-3 for _, r in judged)
     for rule, r in judged:
         again = revive(rule.record())
         assert isinstance(again, ValueOfInformation) and again.met_reading(r) == rule.met_reading(r)
@@ -651,8 +683,8 @@ def test_the_value_policy_s_fields_are_keyword_only() -> None:
     silently."""
     with pytest.raises(TypeError):
         ValueOfMoreUnits(Bootstrap(), np.eye(1),  # type: ignore[call-arg]
-                         Priced(target=ThreeWay(margin=0.1), price=1e-3), (1, 4), 1, MeanSoFar(),
-                         EveryArm(rule=VALUE_STOP), 5, 200, 50, 10, 1000)
+                         SameTarget(target=Priced(target=ThreeWay(margin=0.1), price=1e-3)), (1, 4), 1,
+                         MeanSoFar(), VALUE_STOP, 5, 200, 50, 10, 1000)
 
 
 def test_each_order_s_run_draws_from_a_copy_of_its_own_stream_and_the_truth_from_its_own() -> None:

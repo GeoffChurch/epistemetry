@@ -38,13 +38,17 @@ each arm:
 that arm on the next h units for each horizon h (KG*, `kg_star`) on a belief from that arm's own prefix, at the
 marginal cost its `CostModel` predicts. An arm goes on while its rule, read over every horizon's valuation, is not
 met (the reading recorded is the one that decided: for an arm that would go on alone, the one priced with the base),
-and every arm observes at most `step` units before deciding again. The rule is chosen per arm at each decision
-from what has been paid for (`StopOf`; `EveryArm` is one rule for all), but the price it compares a value per cost
-against is the target's (`epistemetry.design.decide.PricedTarget.price`), carried to it in the evidence, so no arm's
-rule can hold a price of its own that disagrees with the target its values are of. A settled arm's value is near
-zero, so it stops by itself: there is no confidence threshold. This needs the target's risk to be the sum of the
-arms' own terms, and that is how it is stated rather than assumed: the policy's target is ONE arm's, applied to that
-arm's draws alone.
+and every arm observes at most `step` units before deciding again. EACH ARM HAS ITS OWN TARGET, chosen at each
+decision from what has been paid for (`TargetOf`; `SameTarget` is one target for all): one price for every arm
+cannot say what each arm's call is worth (GeoffChurch/reblock prices a 0-1 call by the arm's own stake), and a price
+computed from the data seen would otherwise mean a new policy at every decision. The arm's valuations, the price its
+rule compares a value per cost against (`epistemetry.design.decide.PricedTarget.price`, carried to it in the
+evidence) and its call all come from that target, so a per-arm price needs no rule of its own and no rule can hold a
+price that disagrees with the target its values are of. One rule judges every arm (`stop`): a rule chosen per arm
+used to be how a per-arm price was stated, and the price is the target's now. A settled arm's value is near zero, so
+it stops by itself: there is no confidence threshold. This needs the target's risk to be the sum of the arms' own
+terms, and that is how it is stated rather than assumed: each arm's target is ONE arm's, applied to that arm's draws
+alone.
 A decision whose risk does not decompose over arms (the best of several variants) is a one-arm screen whose outcome
 columns are the variants, observed together, as every screen was before arms could stop on their own. Its belief is
 a Strategy (`BeliefOf`): `Bootstrap` is the finite-population Bayesian bootstrap (`epistemetry.stats.urn`), which
@@ -484,32 +488,33 @@ class MeanSoFar(Recordable, namespace="epistemetry"):
         return float(np.mean(seen_costs) * len(upcoming))
 
 
-class StopOf(Protocol):
-    def of(self, seen: Seen, *, arm: int) -> StopRule:
-        """The rule arm `arm`'s continuation is judged by at this decision, given what has been paid for (its margin,
-        say, or which rule judges it). The price it compares against is the policy's target's, not the rule's."""
+class TargetOf(Protocol):
+    def of(self, seen: Seen, *, arm: int) -> PricedTarget:
+        """The target arm `arm` is valued, priced and called by at this decision, given what has been paid for (each
+        arm's own price, say, computed from its prefix)."""
         ...
 
 
 @dataclass(frozen=True, kw_only=True)
-class EveryArm(Recordable, namespace="epistemetry"):
-    """One rule for every arm at every decision."""
+class SameTarget(Recordable, namespace="epistemetry"):
+    """One target for every arm at every decision."""
 
-    rule: StopRule
+    target: PricedTarget
 
-    def of(self, seen: Seen, *, arm: int) -> StopRule:
-        return self.rule
+    def of(self, seen: Seen, *, arm: int) -> PricedTarget:
+        return self.target
 
 
 @dataclass(frozen=True, eq=False, kw_only=True)
 class _Valued:
     """One arm's valuation at a decision: its horizons, each one's value at the arm's own predicted cost (a value does
-    not depend on what it costs, so the base can be priced in later without valuing again), and the draws its stop
-    reads. Not comparable with `==`: it holds an array."""
+    not depend on what it costs, so the base can be priced in later without valuing again), the draws its stop reads,
+    and the price of the target it was valued by. Not comparable with `==`: it holds an array."""
 
     horizons: tuple[int, ...]
     valuations: tuple[Valuation, ...]
     draws: Float[np.ndarray, "d p"]
+    price: float
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -523,18 +528,19 @@ class _Take:
 
 @dataclass(frozen=True, eq=False, kw_only=True)
 class ValueOfMoreUnits:
-    """Observe `floor` units on every arm, then, for each live arm, while its rule (`stop.of`) is not met: value observing it on
-    the next h units for every horizon h (`kg_star` over `horizons`, each capped at the units left) on `belief` of its
+    """Observe `floor` units on every arm, then, for each live arm, while `stop` is not met: value observing it on the
+    next h units for every horizon h (`kg_star` over `horizons`, each capped at the units left) on `belief` of its
     own prefix, at its marginal cost (`CostModel`), and go on with the arms whose rule is not met, each for at most
     `step` units of its best horizon's; the step is the shortest of those, and every arm decides again after it. An
     arm whose rule is met is dropped. The base costs no arm's continuation anything while another arm goes on, and an
     arm that would go on alone pays for it: it is priced again with the base (its values unchanged) and decides
     again.
 
-    `target` is one arm's: its risk on draws of `functionals` (rows over one arm's outcome columns) is that arm's term
-    of the screen's risk, which is their sum. The calls are its decision per arm on `draws` joint draws from the
-    belief of that arm's prefix; the arm's rule reads every horizon's valuation, those draws and the target's price,
-    and is asked for only past the floor (the calls need none).
+    `target` gives each arm its target at each decision (`TargetOf`), one arm's: its risk on draws of `functionals`
+    (rows over one arm's outcome columns) is that arm's term of the screen's risk, which is their sum. The calls are
+    each arm's decision by its target chosen from what was seen last, on `draws` joint draws from the belief of that
+    arm's prefix; `stop` reads every horizon's valuation, those draws and the arm's target's price. A target is asked
+    for past the floor, and for the calls; the rule, past the floor only.
 
     `step` is how far the policy commits before deciding again. Value of information is not concave in the units, so
     the best horizon is often a long one, the rest of the design included; run whole, it commits to all of it on one
@@ -543,11 +549,11 @@ class ValueOfMoreUnits:
 
     belief: BeliefOf
     functionals: Float[np.ndarray, "p c"]
-    target: PricedTarget
+    target: TargetOf
     horizons: tuple[int, ...]
     step: int
     cost: CostModel
-    stop: StopOf
+    stop: StopRule
     floor: int
     outer: int
     inner: int
@@ -568,8 +574,8 @@ class ValueOfMoreUnits:
             return Judgement.unjudged(STOP)
         if n < self.floor:
             return Judgement.unjudged(Step(units=min(self.floor - n, left), arms=frozenset(live)))
-        valued = {j: self._value(seen, j, rng=rng) for j in live}
-        rules = {j: self.stop.of(seen, arm=j) for j in live}
+        valued = {j: self._value(seen, j, self.target.of(seen, arm=j), rng=rng) for j in live}
+        rules = {j: self.stop for j in live}
         if len(live) == 1:
             takes = {live[0]: self._take(valued[live[0]], rules[live[0]],
                                          extra=self._base(seen, valued[live[0]]))}
@@ -584,17 +590,18 @@ class ValueOfMoreUnits:
         step = Step(units=min(go.values()), arms=frozenset(go)) if go else STOP
         return Judgement(step=step, rules=rules, readings={j: t.reading for j, t in takes.items()})
 
-    def _value(self, seen: Seen, arm: int, *, rng: np.random.Generator) -> _Valued:
-        """Arm `arm`'s value of each horizon on the belief of its own prefix, at its own predicted cost."""
+    def _value(self, seen: Seen, arm: int, target: PricedTarget, *, rng: np.random.Generator) -> _Valued:
+        """Arm `arm`'s value of each horizon by its `target`, on the belief of its own prefix, at its own predicted
+        cost."""
         mine = seen.arms[arm]
         horizons = tuple(sorted({min(h, len(seen.upcoming)) for h in self.horizons}))
         b = self.belief.of(mine.outcomes, population=seen.population)
         acts = [Action(label=f"+{h}", take=h, cost=self.cost.predict(arm, mine.units, mine.costs, seen.upcoming[:h]))
                 for h in horizons]
-        _, vals = kg_star(b, self.functionals, self.target, acts, rng=rng, outer=self.outer, inner=self.inner,
+        _, vals = kg_star(b, self.functionals, target, acts, rng=rng, outer=self.outer, inner=self.inner,
                           blocks=self.blocks)
         return _Valued(horizons=horizons, valuations=tuple(vals),
-                       draws=b.draw(self.functionals, rng, draws=self.draws))
+                       draws=b.draw(self.functionals, rng, draws=self.draws), price=target.price)
 
     def _base(self, seen: Seen, valued: _Valued) -> np.ndarray:
         """The base's predicted cost over each of `valued`'s horizons."""
@@ -606,7 +613,7 @@ class ValueOfMoreUnits:
         `rule` is met, with the reading that decided it."""
         vals = tuple(Valuation(label=v.label, value=v.value, se=v.se, cost=v.cost + float(x))
                      for v, x in zip(valued.valuations, extra, strict=True))
-        evidence = Evidence(valuations=vals, level=math.nan, level_se=math.nan, price=self.target.price,
+        evidence = Evidence(valuations=vals, level=math.nan, level_se=math.nan, price=valued.price,
                             draws=valued.draws)
         reading = recorded(rule.reading(evidence))
         if rule.met_reading(reading):
@@ -614,6 +621,7 @@ class ValueOfMoreUnits:
         return _Take(units=min(self.step, valued.horizons[best_per_cost(vals)]), reading=reading)
 
     def calls(self, seen: Seen, *, rng: np.random.Generator) -> np.ndarray:
-        return np.stack([np.asarray(self.target.decide(self.belief.of(a.outcomes, population=seen.population)
-                                                       .draw(self.functionals, rng, draws=self.draws)))
-                         for a in seen.arms])
+        return np.stack([np.asarray(self.target.of(seen, arm=j).decide(
+                             self.belief.of(a.outcomes, population=seen.population)
+                             .draw(self.functionals, rng, draws=self.draws)))
+                         for j, a in enumerate(seen.arms)])

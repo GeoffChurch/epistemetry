@@ -18,7 +18,7 @@ from epistemetry.design.decide import (AdoptKeepAsk, AdoptKeepAskByStake, AtLeve
                                        Observed, Priced, ProbabilisticRegret, StandardErrors, ThreeWay,
                                        ValueOfInformation)
 from epistemetry.design.escalate import (AnyOf, CalibrationDrift, DecisionChange, LevelShift, SettledFlip, Surprise)
-from epistemetry.design.replay import AsksApart, Bootstrap, EveryArm, Exact, MeanSoFar, NoVeto, VetoBelow
+from epistemetry.design.replay import AsksApart, Bootstrap, Exact, MeanSoFar, NoVeto, SameTarget, VetoBelow
 from epistemetry.ratings import spread_priors
 from epistemetry.ratings.spread_priors import PenalizedComplexity, Pooled
 from epistemetry.stats.records import Recordable, revive
@@ -38,7 +38,8 @@ EXAMPLES: tuple[Recordable, ...] = (
     Surprise(bound=3.0), DecisionChange(), SettledFlip(confidence=0.9), LevelShift(fraction=0.1),
     CalibrationDrift(window=20, too_sure=0.5, too_unsure=0.9),
     AnyOf(rules=(Surprise(bound=3.0), DecisionChange())),
-    NoVeto(), VetoBelow(threshold=-0.1, column=0, call=-1), Exact(), AsksApart(ask=0), EveryArm(rule=VALUE_STOP),
+    NoVeto(), VetoBelow(threshold=-0.1, column=0, call=-1), Exact(), AsksApart(ask=0),
+    SameTarget(target=Priced(target=ThreeWay(margin=0.5), price=3e-5)), SameTarget(target=STAKE),
     Bootstrap(), MeanSoFar(), GittinsIndex(price=3e-5),
     PenalizedComplexity(rate=2.0), Pooled(mean=math.log(0.25), mean_sd=1.5, scale=1.0),
 )

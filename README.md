@@ -363,12 +363,12 @@ functionals of the units (`docs/superpowers/specs/2026-10-11-decision-layer-desi
   the owner as a question rather than an error. `ValueOfMoreUnits` is this layer's own policy: after a floor of
   units, KG* for each live arm over horizons of the next h units, on a belief of that arm's own prefix (a Strategy;
   `Bootstrap`: the finite-population Bayesian bootstrap), at a `CostModel`'s predicted marginal cost (`MeanSoFar`;
-  the base falls on the last live arm). An arm goes on while its own `StopRule`, read over every horizon, is not met
-  (chosen per arm at each decision from what was seen, a `StopOf`, at the target's price;
-  `EveryArm` is one rule for all), so
-  a settled arm, worth nothing more, stops by itself, and every arm observes at most `step` units before deciding
+  the base falls on the last live arm). Each arm is valued, priced and called by its own target, chosen at each
+  decision from what it has seen (a `TargetOf`: an arm's own stake can set its price; `SameTarget` is one target for
+  all), and goes on while the policy's `StopRule`, read over every horizon at that target's price, is not met, so a
+  settled arm, worth nothing more, stops by itself, and every arm observes at most `step` units before deciding
   again (1 is KG*'s standard policy; value of information is not concave, so the best horizon is often the rest of
-  the design, and run whole it commits to all of it on one valuation). Its target is one arm's, and the screen's risk
+  the design, and run whole it commits to all of it on one valuation). Its targets are one arm's, and the screen's risk
   the sum of the arms' terms (`AdoptKeepAsk`'s is): a decision that does not decompose over arms, the best of several
   variants, is a one-arm screen whose outcome columns are the variants, observed together. A policy says how many
   more units to see and for which arms, never which units: the order is the replay's, so a belief that assumes
