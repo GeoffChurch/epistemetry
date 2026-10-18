@@ -1,9 +1,11 @@
 """The penalized-complexity prior as a SpreadPrior."""
 from __future__ import annotations
 
+import dataclasses
 import math
 
 import numpy as np
+import pytest
 from scipy import stats
 
 from epistemetry.ratings.posterior import Sampling, sample
@@ -39,8 +41,29 @@ def test_the_density_and_its_gradient_are_the_exponential_on_the_log_scale() -> 
     assert np.allclose(g2 - g, 0.7)          # the likelihood's part passes straight through
 
 
+def test_every_hyperparameter_is_stated() -> None:
+    """A spread prior's numbers change the answer, so the caller states each one: no field has a default. The
+    penalized-complexity prior at `PC_RATE` is named, `PENALIZED_COMPLEXITY`, for a caller to choose by name."""
+    with pytest.raises(TypeError):
+        PenalizedComplexity()                                                  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        Pooled(mean=math.log(0.25), mean_sd=1.5)                               # type: ignore[call-arg]
+    assert all(f.default is dataclasses.MISSING for c in (PenalizedComplexity, Pooled) for f in dataclasses.fields(c))
+    assert PENALIZED_COMPLEXITY == PenalizedComplexity(rate=PC_RATE)
+    for bad in (0.0, -1.0, math.inf, math.nan):
+        with pytest.raises(ValueError, match="rate"):
+            PenalizedComplexity(rate=bad)
+        with pytest.raises(ValueError, match="scale"):
+            Pooled(mean=math.log(0.25), mean_sd=1.5, scale=bad)
+
+
 def test_it_records_itself() -> None:
     assert PenalizedComplexity(rate=2.0).record() == {"type": "epistemetry.PenalizedComplexity", "rate": 2.0}
+
+
+#: The weakly informative population consumer measures the pooled prior at (its research/measure_spread_prior.py):
+#: offsets' spreads centred at 0.25.
+WEAK = Pooled(mean=math.log(0.25), mean_sd=1.5, scale=1.0)
 
 
 def _u(rng: np.random.Generator) -> np.ndarray:
@@ -53,17 +76,17 @@ def test_the_pooled_gradient_is_exact() -> None:
     u, g_ls = _u(rng), rng.normal(0.0, 1.0, (4, S))
 
     def total(x: np.ndarray) -> float:
-        return Pooled().logp_grad(x, S, np.zeros((4, S)))[0] + float(
-            np.sum(g_ls * np.log(Pooled().spreads(x, S))))
+        return WEAK.logp_grad(x, S, np.zeros((4, S)))[0] + float(
+            np.sum(g_ls * np.log(WEAK.spreads(x, S))))
 
-    _, g = Pooled().logp_grad(u, S, g_ls)
+    _, g = WEAK.logp_grad(u, S, g_ls)
     eps = 1e-6
     num = np.array([(total(u + eps * e) - total(u - eps * e)) / (2 * eps) for e in np.eye(u.size)])
     assert np.max(np.abs(num - g)) < 1e-6
 
 
 def test_the_pooled_density_equals_an_independent_evaluation() -> None:
-    p, rng = Pooled(), np.random.default_rng(1)
+    p, rng = WEAK, np.random.default_rng(1)
 
     def direct(u: np.ndarray) -> float:
         m, ls, eps = u[:4], u[4:8], u[8:]
@@ -79,7 +102,7 @@ def test_the_pooled_density_equals_an_independent_evaluation() -> None:
 
 
 def test_pooled_draws_share_a_population_and_have_its_centre() -> None:
-    d = Pooled().sample(np.random.default_rng(2), S, 20000)
+    d = WEAK.sample(np.random.default_rng(2), S, 20000)
     assert d.shape == (20000, 4, S) and bool(np.all(d > 0))
     log = np.log(d[:, 0, :])
     assert abs(float(log.mean()) - math.log(0.25)) < 0.1
@@ -98,9 +121,9 @@ def test_pooling_pulls_a_data_poor_instruments_offset_spread_toward_the_populati
     data = data_of([c for c in cs if c.instrument != 5] + poor, 8, 6)
     s = Sampling(chains=2, warmup=400, draws=400)
     pc = sample(data, s).terms(5).spreads.quality_offset.value
-    pooled = sample(data, s, Pooled()).terms(5).spreads.quality_offset.value
+    pooled = sample(data, s, WEAK).terms(5).spreads.quality_offset.value
     assert pooled > 1.3 * pc, (pooled, pc)
 
 
 def test_pooled_records_itself() -> None:
-    assert Pooled().record() == {"type": "epistemetry.Pooled", "mean": math.log(0.25), "mean_sd": 1.5, "scale": 1.0}
+    assert WEAK.record() == {"type": "epistemetry.Pooled", "mean": math.log(0.25), "mean_sd": 1.5, "scale": 1.0}

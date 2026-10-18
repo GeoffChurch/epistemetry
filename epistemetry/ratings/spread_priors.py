@@ -10,10 +10,12 @@ so a prior with hyperparameters (`Pooled`) adds them there and nowhere else. It 
 prior density of `u` with the Jacobian of `u -> spreads` included, and pulls the likelihood's
 gradient back through that map.
 
-`PenalizedComplexity` is the default: independent exponential priors on the spreads, at the rate
-that makes P(spread > 1) = 0.05 (Simpson et al., 2017). Its mode is zero, so a term is off unless
-the data demand it. Whether the offsets' scale should be learned across instruments instead is
-`Pooled`, and is measured before it is used.
+`PenalizedComplexity` puts independent exponential priors on the spreads; at the rate that makes
+P(spread > 1) = 0.05 (`PC_RATE`, Simpson et al., 2017) it is named, `PENALIZED_COMPLEXITY`. Its mode
+is zero, so a term is off unless the data demand it. Whether the offsets' scale should be learned
+across instruments instead is `Pooled`, and is measured before it is used. Every hyperparameter of
+both is required: each changes the answer where the data are thin, so the caller states it where it
+is configured, and a forgotten one is a TypeError rather than a value no one chose.
 """
 from __future__ import annotations
 
@@ -54,7 +56,13 @@ class SpreadPrior(Protocol):
 
 @dataclass(frozen=True, kw_only=True)
 class PenalizedComplexity(Recordable, namespace="epistemetry"):
-    rate: float = PC_RATE
+    """Independent exponential priors on the spreads, at `rate`."""
+
+    rate: float
+
+    def __post_init__(self) -> None:
+        if not (math.isfinite(self.rate) and self.rate > 0.0):
+            raise ValueError(f"rate must be positive and finite, got {self.rate}")
 
     def n_params(self, n_inst: int) -> int:
         return 4 * n_inst
@@ -75,21 +83,29 @@ class PenalizedComplexity(Recordable, namespace="epistemetry"):
         return rng.exponential(1.0 / self.rate, size=(n, 4, n_inst))
 
 
-PENALIZED_COMPLEXITY = PenalizedComplexity()
+#: The penalized-complexity prior at P(spread > 1) = 0.05, for a caller to choose by name.
+PENALIZED_COMPLEXITY = PenalizedComplexity(rate=PC_RATE)
 
 
 @dataclass(frozen=True, kw_only=True)
 class Pooled(Recordable, namespace="epistemetry"):
     """Each term's log spread has a population: `log sigma_ks = m_k + s_k * eps_ks`, with
-    `m_k ~ N(mean, mean_sd^2)` (the default centres at 0.25), `s_k` half-normal with `scale`, and
-    `eps_ks ~ N(0, 1)`. Instruments then borrow strength: one with little data has a spread
-    like its peers', not like the penalized-complexity prior's zero. The four terms are pooled
-    separately. The defaults are weakly informative, and how much the answer depends on them is
-    measured by `consumer`'s `research/measure_spread_prior.py`."""
+    `m_k ~ N(mean, mean_sd^2)`, `s_k` half-normal with `scale`, and `eps_ks ~ N(0, 1)`.
+    Instruments then borrow strength: one with little data has a spread like its peers', not like
+    the penalized-complexity prior's zero. The four terms are pooled separately. consumer's weakly
+    informative choice is mean log 0.25, mean_sd 1.5 and scale 1, and how much the answer depends
+    on them is measured by its `research/measure_spread_prior.py`."""
 
-    mean: float = math.log(0.25)
-    mean_sd: float = 1.5
-    scale: float = 1.0
+    mean: float
+    mean_sd: float
+    scale: float
+
+    def __post_init__(self) -> None:
+        if not math.isfinite(self.mean):
+            raise ValueError(f"mean must be finite, got {self.mean}")
+        for name, x in (("mean_sd", self.mean_sd), ("scale", self.scale)):
+            if not (math.isfinite(x) and x > 0.0):
+                raise ValueError(f"{name} must be positive and finite, got {x}")
 
     def n_params(self, n_inst: int) -> int:
         return 8 + 4 * n_inst
