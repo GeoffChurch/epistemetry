@@ -11,7 +11,9 @@ a level) and generalised:
   `Otherwise` (consumer's `Implied`) or partial through `Undefined`; and a tree declared child -> parent, compiled to
   one attribute per depth counted from the root (§2.2), not applicable past an arm's own depth.
 - **Factors** are declared tuples with no constituents added for them (§2.3); a spread is one named hyperparameter or
-  grouped by an attribute of the observation, and a name shared by two declarations is one hyperparameter (tying).
+  grouped by an attribute of the observation, either weighted per observation by a scale over an ordered attribute
+  (§1, §2.5: a seed draw's spread shrinking with size), and a name shared by two declarations is one hyperparameter
+  (tying).
 - **Fixed effects** are design columns with a required prior (§2.6).
 
 Nothing here knows a item, a run or a word: attribute names and levels are the caller's labels. The design these
@@ -28,7 +30,7 @@ from typing import Protocol, runtime_checkable
 import numpy as np
 
 from epistemetry._shape import Float
-from epistemetry.models.kernels import Coordinate, Kernel
+from epistemetry.models.kernels import Coordinate, Kernel, Log2
 
 #: The level an observation without an attribute has; no recorded or implied level may spell it.
 ABSENT = "absent"
@@ -330,6 +332,112 @@ class GroupedSpread:
         return self._lookup[group]
 
 
+@runtime_checkable
+class Scale(Protocol):
+    """A spread that varies with an ordered attribute of the observation (spec §1, §2.5): each observation's reading
+    of the factor is weighted by `weight` at its level's coordinate, a weight in A_F, so the factor's variance there is
+    the spread squared times the weight squared. Not a kernel: the kernel stays a correlation."""
+
+    @property
+    def attribute(self) -> str:
+        """The ordered attribute whose coordinate the weight reads."""
+        ...
+
+    @property
+    def hyperparameters(self) -> tuple[str, ...]: ...
+
+    def check(self, coordinate: Coordinate | None) -> None:
+        """Refuse an attribute this scale cannot read: `None` is a categorical attribute's."""
+        ...
+
+    def weight(self, values: Float[np.ndarray, "k"], *, theta: Mapping[str, float]) -> Float[np.ndarray, "k"]:
+        """The weight at each coordinate in `values` (none NaN: a scale reads recorded levels only)."""
+        ...
+
+
+@dataclass(frozen=True, kw_only=True)
+class FinitePoolScale:
+    """sqrt(1/z - 1/Z): a mean over the first z of one shuffled pool of `pool` (in the levels' own units), whose
+    variance is proportional to 1/z - 1/Z by the finite-population correction (spec §2.5: consumer's line draw, a seed's
+    first z MiB of a 200 MiB pool). The spread is then the sd of one unit's worth of the pool. It fixes the form from
+    the mechanism, so it has no hyperparameter; the finite-pool nesting kernel is its correlation. Reads a log2
+    coordinate."""
+
+    attribute: str
+    pool: float
+
+    def __post_init__(self) -> None:
+        if not (math.isfinite(self.pool) and self.pool > 0):
+            raise ValueError(f"the pool must be positive and finite, got {self.pool}")
+
+    @property
+    def hyperparameters(self) -> tuple[str, ...]:
+        return ()
+
+    def check(self, coordinate: Coordinate | None) -> None:
+        if not isinstance(coordinate, Log2):
+            raise ValueError("the finite-pool scale reads sizes, so its attribute's coordinate must be Log2")
+
+    def weight(self, values: Float[np.ndarray, "k"], *, theta: Mapping[str, float]) -> Float[np.ndarray, "k"]:
+        z = np.exp2(np.asarray(values, dtype=np.float64))
+        if np.any(z >= self.pool):
+            raise ValueError(f"size {float(z[z >= self.pool][0])} is at or past the pool of {self.pool}: no share of "
+                             "the pool is left to vary")
+        return np.asarray(np.sqrt(1 / z - 1 / self.pool))
+
+
+@dataclass(frozen=True, kw_only=True)
+class PowerScale:
+    """2^(-g (c - at) / 2) at coordinate c, g the hyperparameter `exponent`: on a log2 coordinate the variance is
+    (z / 2^at)^-g, a power of the size fitted rather than fixed (spec §2.5's exponential seed kernel, "a fitted
+    size-dependent spread"; g = 1 is infinite nesting's 1/z). The weight is 1 at `at`, so the spread is the sd
+    there."""
+
+    attribute: str
+    exponent: str
+    at: float
+
+    def __post_init__(self) -> None:
+        if not math.isfinite(self.at):
+            raise ValueError(f"the reference coordinate must be finite, got {self.at}")
+
+    @property
+    def hyperparameters(self) -> tuple[str, ...]:
+        return (self.exponent,)
+
+    def check(self, coordinate: Coordinate | None) -> None:
+        if coordinate is None:
+            raise ValueError("the power scale reads a coordinate, and this attribute is categorical")
+
+    def weight(self, values: Float[np.ndarray, "k"], *, theta: Mapping[str, float]) -> Float[np.ndarray, "k"]:
+        g = float(theta[self.exponent])
+        if not math.isfinite(g):
+            raise ValueError(f"exponent {self.exponent!r} must be finite, got {g}")
+        return np.asarray(np.exp2(-g * (np.asarray(values, dtype=np.float64) - self.at) / 2))
+
+
+@dataclass(frozen=True, kw_only=True)
+class ScaledSpread:
+    """`spread` (one, or grouped) weighted per observation by `scale` at its level of an ordered attribute (spec §1:
+    sigma_F varying with the observation, a function of log size, entering as a weight in A_F). Between two
+    observations the covariance is sigma_g(i) w(i) sigma_g(j) w(j) k. An observation the factor applies to must
+    record the scale's attribute."""
+
+    spread: Spread | GroupedSpread
+    scale: FinitePoolScale | PowerScale
+
+    @property
+    def hyperparameters(self) -> tuple[str, ...]:
+        return tuple(dict.fromkeys((*self.spread.hyperparameters, *self.scale.hyperparameters)))
+
+    @property
+    def reads(self) -> tuple[str, ...]:
+        return tuple(dict.fromkeys((*self.spread.reads, self.scale.attribute)))
+
+    def of(self, levels: Mapping[str, str]) -> str:
+        return self.spread.of(levels)
+
+
 @dataclass(frozen=True, kw_only=True)
 class Part:
     """One attribute of a factor, with the kernel this factor places on it."""
@@ -346,7 +454,7 @@ class Factor:
 
     name: str
     parts: tuple[Part, ...]
-    spread: Spread | GroupedSpread
+    spread: Spread | GroupedSpread | ScaledSpread
 
     def __post_init__(self) -> None:
         if not self.parts:
@@ -582,6 +690,11 @@ class Declarations:
                     raise ValueError(f"factor {f.name!r}, attribute {p.attribute!r}: {unsuited}") from None
             for a in f.spread.reads:
                 known(a, f"factor {f.name!r}'s spread")
+            if isinstance(f.spread, ScaledSpread):
+                try:
+                    f.spread.scale.check(attribute[f.spread.scale.attribute].coordinate)
+                except ValueError as unsuited:
+                    raise ValueError(f"factor {f.name!r}'s scale on {f.spread.scale.attribute!r}: {unsuited}") from None
         if len(set(self.covariates)) != len(self.covariates):
             raise ValueError(f"covariates are declared twice: {self.covariates}")
         effects = [e.name for e in self.fixed]

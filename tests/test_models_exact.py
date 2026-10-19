@@ -16,10 +16,10 @@ import numpy as np
 import pytest
 
 from epistemetry.models.declarations import (
-    AbsentLevel, Categorical, Covariate, Declarations, Factor, FixedEffect, Flat, Intercept, Normal, Observation,
-    Ordered, Part, Spread,
+    AbsentLevel, Categorical, Covariate, Declarations, Factor, FinitePoolScale, FixedEffect, Flat, Intercept, Normal,
+    Observation, Ordered, Part, PowerScale, ScaledSpread, Spread,
 )
-from epistemetry.models.kernels import Exponential, Identity, Log2, SquaredExponential
+from epistemetry.models.kernels import Exponential, FinitePoolNesting, Identity, Log2, SquaredExponential
 from epistemetry.models.lgm import CarryAll, Design, ExactGaussian, FoldCheapest, fit_reml
 from epistemetry.models.likelihoods import KnownVariance, VarianceFunction
 
@@ -203,6 +203,61 @@ def test_no_single_or_pair_of_further_folds_is_cheaper(draw: bool) -> None:
     rest = [f.name for f in factors if f.name not in model.folded]
     for more in [*({a} for a in rest), *(set(p) for p in itertools.combinations(rest, 2))]:
         assert rule.cost(factors, observed, model.folded | frozenset(more)) >= chosen
+
+
+class _FoldTheDraw:
+    """A `Folding` that folds the draw alone, so its scaled blocks are exercised whatever the cheapest would be."""
+
+    def folded(self, factors: Sequence[object], observed: np.ndarray) -> frozenset[str]:
+        return frozenset({"draw"})
+
+
+def _scaled(scale: FinitePoolScale | PowerScale, kernel: FinitePoolNesting | Exponential,
+            folding: CarryAll | _FoldTheDraw) -> tuple[ExactGaussian, np.ndarray]:
+    """`_model`'s design with the draw's spread weighted by a scale in size (spec §2.5's two seed kernels)."""
+    base = _declarations(draw=False, normal=True)
+    draw = Factor(name="draw", parts=(Part(attribute="venue", kernel=Identity()), Part(attribute="seed", kernel=Identity()),
+                                      Part(attribute="size", kernel=kernel)),
+                  spread=ScaledSpread(spread=Spread(name="draw_sd"), scale=scale))
+    declarations = Declarations(attributes=base.attributes, implications=(), nestings=(),
+                                factors=(*base.factors, draw), fixed=base.fixed, covariates=base.covariates)
+    rows = OBSERVED_ROWS + TARGET_ROWS
+    design = Design.of(declarations, _units(rows, normal=True))
+    observed = np.arange(len(OBSERVED_ROWS))
+    y = np.random.default_rng(3).normal(0.4, 0.2, len(observed))
+    noise = KnownVariance(values=np.random.default_rng(5).uniform(0.001, 0.004, len(observed)))
+    return (ExactGaussian.of(design=design, observed=observed, y=y, noise=noise, folding=folding),
+            np.arange(len(OBSERVED_ROWS), len(rows)))
+
+
+SCALES = [(FinitePoolScale(attribute="size", pool=200.0), FinitePoolNesting(pool=200.0), {"draw_sd": 0.12}),
+          (PowerScale(attribute="size", exponent="draw_exponent", at=3.0), Exponential(length="draw_length"),
+           {"draw_sd": 0.05, "draw_exponent": 0.7, "draw_length": 2.0})]
+
+
+@pytest.mark.parametrize("scale, kernel, draw", SCALES)
+def test_a_scaled_draw_is_exact_and_folding_it_changes_nothing(scale: FinitePoolScale | PowerScale,
+                                                                kernel: FinitePoolNesting | Exponential,
+                                                                draw: dict[str, float]) -> None:
+    """A draw whose spread shrinks with size: the Woodbury algebra matches the dense formulas, folded and carried
+    alike, and the posterior at targets is the same either way."""
+    theta = {**THETA, **draw}
+    folded, targets = _scaled(scale, kernel, _FoldTheDraw())
+    carried, _ = _scaled(scale, kernel, CarryAll())
+    assert folded.folded == {"draw"} and folded.blocks and not carried.folded
+    want, beta = _dense_reml(folded, theta)
+    assert folded.restricted(theta) == pytest.approx(want, rel=1e-12)
+    assert carried.restricted(theta) == pytest.approx(want, rel=1e-12)
+    latent, noise, xf, _, _ = _dense(folded, theta)
+    o = folded.observed
+    s = latent[np.ix_(o, o)] + np.diag(noise)
+    cty = latent[np.ix_(targets, o)]
+    want_mean = xf[targets] @ beta + cty @ np.linalg.solve(s, folded.y - xf[o] @ beta)
+    want_cov = latent[np.ix_(targets, targets)] - cty @ np.linalg.solve(s, cty.T)
+    for model in (folded, carried):
+        mean, cov = model.posterior(theta, beta=beta, targets=targets)
+        assert np.allclose(mean, want_mean, rtol=1e-10, atol=1e-12)
+        assert np.allclose(cov, want_cov, rtol=1e-9, atol=1e-12)
 
 
 def test_a_carried_draw_at_zero_spread_is_a_singular_prior_and_still_exact() -> None:

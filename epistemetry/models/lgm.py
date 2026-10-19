@@ -39,10 +39,10 @@ import numpy as np
 
 from epistemetry._shape import Float, Int
 from epistemetry.models.declarations import (
-    ABSENT, Declarations, Factor, Flat, Nesting, Normal, Observation,
+    ABSENT, Declarations, Factor, Flat, Nesting, Normal, Observation, Scale, ScaledSpread,
 )
 from epistemetry.models._threads import one_blas_thread
-from epistemetry.models.kernels import Kernel
+from epistemetry.models.kernels import Identity, Kernel
 from epistemetry.models.likelihoods import NoiseVariance
 
 #: How a joint level's parts are joined in a label.
@@ -52,6 +52,18 @@ LEVEL_JOIN = " | "
 def level_label(factor: str, level: str) -> str:
     """How a level is named beside its factor's: `factor=level`, in aliases and in readouts."""
     return f"{factor}={level}"
+
+
+@dataclass(frozen=True, kw_only=True)
+class Unscaled:
+    """A spread with no scale: every reading weighted 1 (a factor declared with a plain or grouped spread)."""
+
+    @property
+    def hyperparameters(self) -> tuple[str, ...]:
+        return ()
+
+    def weight(self, values: Float[np.ndarray, "k"], *, theta: Mapping[str, float]) -> Float[np.ndarray, "k"]:
+        return np.ones(len(values))
 
 
 @dataclass(frozen=True, eq=False, kw_only=True)
@@ -68,6 +80,9 @@ class CompiledFactor:
     level_of: Int[np.ndarray, "n"]               #: each unit's level, -1 where the factor does not apply
     spreads: tuple[str, ...]                     #: the spreads its units are scaled by
     spread_of: Int[np.ndarray, "n"]              #: each unit's spread in `spreads`, -1 where it does not apply
+    scale: Scale | Unscaled                      #: the spread's weight per unit (spec §1)
+    scale_at: Float[np.ndarray, "S"]             #: the distinct coordinates the scale reads
+    scale_of: Int[np.ndarray, "n"]               #: each unit's in `scale_at`, -1 where it does not apply
 
     def label(self, level: int) -> str:
         return LEVEL_JOIN.join(self.levels[level])
@@ -75,22 +90,56 @@ class CompiledFactor:
     @property
     def hyperparameters(self) -> tuple[str, ...]:
         """The hyperparameters its covariance reads."""
-        return tuple(dict.fromkeys((*self.spreads, *(h for k in self.kernels for h in k.hyperparameters))))
+        return tuple(dict.fromkeys((*self.spreads, *self.scale.hyperparameters,
+                                    *(h for k in self.kernels for h in k.hyperparameters))))
 
     def correlation(self, theta: Mapping[str, float]) -> Float[np.ndarray, "L L"]:
         """The product of its parts' kernels over its levels."""
-        k = np.ones((len(self.levels), len(self.levels)))
+        return self._correlation(np.arange(len(self.levels)), np.arange(len(self.levels)), theta)
+
+    def _correlation(self, a: Int[np.ndarray, "i"], b: Int[np.ndarray, "j"],
+                     theta: Mapping[str, float]) -> Float[np.ndarray, "i j"]:
+        """The product of its parts' kernels between levels `a` and levels `b` (a kernel is a function of each pair
+        of values, so this is the full correlation's block)."""
+        k = np.ones((len(a), len(b)))
         for kernel, v in zip(self.kernels, self.values, strict=True):
-            k = k * kernel.matrix(v, v, theta=theta)
+            k = k * kernel.matrix(v[a], v[b], theta=theta)
         return k
 
-    def incidence(self, theta: Mapping[str, float]) -> Float[np.ndarray, "n L"]:
-        """A_F: which level each unit reads, weighted by its spread (zero rows where it does not apply)."""
-        a = np.zeros((len(self.level_of), len(self.levels)))
+    def readings(self, theta: Mapping[str, float]) -> Float[np.ndarray, "n"]:
+        """Each unit's weight on its level: its spread times its scale's weight, zero where the factor does not
+        apply."""
+        out = np.zeros(len(self.level_of))
         on = self.level_of >= 0
         sd = np.array([theta[s] for s in self.spreads], dtype=np.float64)
-        a[np.flatnonzero(on), self.level_of[on]] = sd[self.spread_of[on]]
+        w = self.scale.weight(self.scale_at, theta=theta)
+        out[on] = sd[self.spread_of[on]] * w[self.scale_of[on]]
+        return out
+
+    def incidence(self, theta: Mapping[str, float]) -> Float[np.ndarray, "n L"]:
+        """A_F: which level each unit reads, weighted by its spread and scale (zero rows where it does not apply)."""
+        a = np.zeros((len(self.level_of), len(self.levels)))
+        on = self.level_of >= 0
+        a[np.flatnonzero(on), self.level_of[on]] = self.readings(theta)[on]
         return a
+
+    def variance(self, theta: Mapping[str, float]) -> Float[np.ndarray, "n"]:
+        """Each unit's variance of this factor's effect (every kernel is a correlation, its diagonal 1)."""
+        return self.readings(theta) ** 2
+
+    def cross(self, theta: Mapping[str, float], a: Int[np.ndarray, "i"],
+              b: Int[np.ndarray, "j"]) -> Float[np.ndarray, "i j"]:
+        """A_F[a] K_F A_F[b]^T, the covariance this factor puts between units `a` and units `b`, over the levels they
+        read only: a factor with thousands of levels (a seed draw) never forms its whole correlation."""
+        return self._cross(self.readings(theta), theta, a, b)
+
+    def _cross(self, w: Float[np.ndarray, "n"], theta: Mapping[str, float], a: Int[np.ndarray, "i"],
+               b: Int[np.ndarray, "j"]) -> Float[np.ndarray, "i j"]:
+        la, lb = self.level_of[a], self.level_of[b]
+        ua, ia = np.unique(np.where(la >= 0, la, 0), return_inverse=True)
+        ub, ib = np.unique(np.where(lb >= 0, lb, 0), return_inverse=True)
+        k = self._correlation(ua, ub, theta)
+        return np.asarray(w[a][:, None] * k[np.ix_(ia.reshape(-1), ib.reshape(-1))] * w[b][None, :])
 
 
 @dataclass(frozen=True, eq=False, kw_only=True)
@@ -166,7 +215,7 @@ def _canonical(codes: Sequence[int]) -> tuple[int, ...]:
 def _structure(f: CompiledFactor) -> Hashable:
     """What makes two factors the same random effect over these units: the partition, each part's kernel and what it
     reads at each level (in the partition's order; a part constant over the levels multiplies by 1, so a tuple with
-    a constant part is its other parts' factor), and the spreads' grouping."""
+    a constant part is its other parts' factor), the spreads' grouping, and the scale with what it reads."""
     order = list(dict.fromkeys(int(k) for k in f.level_of if k >= 0))
     parts = []
     for kernel, v, ordered in zip(f.kernels, f.values, f.ordered, strict=True):
@@ -179,7 +228,8 @@ def _structure(f: CompiledFactor) -> Hashable:
         if len(set(pattern)) > 1:                # a part constant over the levels multiplies by 1 throughout
             parts.append((kernel, pattern))
     return (_canonical([int(k) for k in f.level_of]), frozenset(parts),
-            _canonical([int(s) for s in f.spread_of]))
+            _canonical([int(s) for s in f.spread_of]), f.scale,
+            tuple(None if k < 0 else float(f.scale_at[k]) for k in f.scale_of))
 
 
 def _compile_factor(f: Factor, declarations: Declarations, rows: Sequence[Mapping[str, str]]) -> CompiledFactor:
@@ -204,11 +254,28 @@ def _compile_factor(f: Factor, declarations: Declarations, rows: Sequence[Mappin
         except ValueError as e:
             raise ValueError(f"factor {f.name!r}, unit {u}: {e}") from None
         spread_of.append(spreads.setdefault(name, len(spreads)))
+    scale: Scale | Unscaled = Unscaled()
+    at: dict[float, int] = {}
+    scale_of = []
+    if isinstance(f.spread, ScaledSpread):
+        scale = f.spread.scale
+        attribute = declarations.attribute(scale.attribute)
+        for u, (r, ok) in enumerate(zip(rows, applies, strict=True)):
+            if not ok:
+                scale_of.append(-1)
+                continue
+            if r[attribute.name] == ABSENT:
+                raise ValueError(f"factor {f.name!r}, unit {u}: its spread's scale reads {attribute.name!r}, which the "
+                                 "unit does not record")
+            scale_of.append(at.setdefault(float(attribute.values([r[attribute.name]])[0]), len(at)))
+    else:
+        scale_of = [-1 if not ok else at.setdefault(0.0, 0) for ok in applies]
     return CompiledFactor(
         name=f.name, main=f.main, parts=tuple(p.attribute for p in keep), kernels=tuple(p.kernel for p in keep),
         ordered=tuple(a.coordinate is not None for a in kept),
         levels=tuple(levels), values=tuple(a.values([lv[k] for lv in levels]) for k, a in enumerate(kept)),
-        level_of=level_of, spreads=tuple(spreads), spread_of=np.array(spread_of, dtype=np.int64))
+        level_of=level_of, spreads=tuple(spreads), spread_of=np.array(spread_of, dtype=np.int64), scale=scale,
+        scale_at=np.array(list(at), dtype=np.float64), scale_of=np.array(scale_of, dtype=np.int64))
 
 
 @dataclass(frozen=True, eq=False, kw_only=True)
@@ -280,9 +347,9 @@ class Design:
         """The latent field's covariance over the units, the sum over factors of A_F K_F A_F^T."""
         theta = self._theta(theta)
         out = np.zeros((self.units, self.units))
+        every = np.arange(self.units)
         for f in self.factors:
-            a = f.incidence(theta)
-            out += a @ f.correlation(theta) @ a.T
+            out += f.cross(theta, every, every)
         return out
 
     def aliasing(self, *, threshold: float) -> Aliasing:
@@ -337,9 +404,10 @@ def _reference_theta(factors: Sequence[CompiledFactor]) -> dict[str, float]:
 def _cells(factors: Sequence[CompiledFactor], observed: Int[np.ndarray, "m"]) -> tuple[Int[np.ndarray, "m"],
                                                                                        Int[np.ndarray, "c"]]:
     """Each observed unit's latent cell, and one unit standing for each cell: units reading every one of `factors` at
-    one level and one spread share a cell, so their latent field is one value."""
+    one level, one spread and one scale share a cell, so their latent field is one value."""
     if factors:
-        key = np.column_stack([a for f in factors for a in (f.level_of[observed], f.spread_of[observed])])
+        key = np.column_stack([a for f in factors
+                               for a in (f.level_of[observed], f.spread_of[observed], f.scale_of[observed])])
     else:
         key = np.zeros((len(observed), 1), dtype=np.int64)
     _, first, cell_of = np.unique(key, axis=0, return_index=True, return_inverse=True)
@@ -347,12 +415,36 @@ def _cells(factors: Sequence[CompiledFactor], observed: Int[np.ndarray, "m"]) ->
 
 
 def _level_components(f: CompiledFactor, reference: Mapping[str, float]) -> Int[np.ndarray, "L"]:
-    """Which of `f`'s levels its kernel ever relates: the connected components of its correlation's non-zeros."""
+    """Which of `f`'s levels its kernel ever relates: the connected components of its correlation's non-zeros. An
+    identity part relates equal levels only, so the levels are split by their identity parts first and each group's
+    other kernels read within it: a seed draw's thousands of levels never form one correlation."""
     from scipy.sparse import csr_matrix
     from scipy.sparse.csgraph import connected_components
 
-    _, comp = connected_components(csr_matrix(f.correlation(reference) != 0), directed=False)
-    return np.asarray(comp, dtype=np.int64)
+    n = len(f.levels)
+    identity = [k for k, kernel in enumerate(f.kernels) if isinstance(kernel, Identity)]
+    other = [k for k in range(len(f.kernels)) if k not in identity]
+    if identity:
+        _, group = np.unique(np.column_stack([f.values[k] for k in identity]), axis=0, return_inverse=True)
+        group = np.asarray(group, dtype=np.int64).reshape(-1)
+    else:
+        group = np.zeros(n, dtype=np.int64)
+    comp = np.empty(n, dtype=np.int64)
+    labels = 0
+    order = np.argsort(group, kind="stable")
+    for idx in np.split(order, np.flatnonzero(np.diff(group[order])) + 1):
+        if not idx.size:
+            continue
+        if other:
+            k = np.ones((len(idx), len(idx)))
+            for j in other:
+                k = k * f.kernels[j].matrix(f.values[j][idx], f.values[j][idx], theta=reference)
+            count, within = connected_components(csr_matrix(k != 0), directed=False)
+        else:
+            count, within = 1, np.zeros(len(idx), dtype=np.int64)
+        comp[idx] = labels + np.asarray(within, dtype=np.int64)
+        labels += int(count)
+    return comp
 
 
 def _blocks(factors: Sequence[CompiledFactor], observed: Int[np.ndarray, "m"],
@@ -543,21 +635,20 @@ class ExactGaussian:
         dt, nt = self._split(theta)
         o = self.observed
         diagonal = self.noise.variance(nt)
-        folded = [(f.incidence(dt)[o], f.correlation(dt)) for f in self.folding]
+        folded = [(f, f.readings(dt)) for f in self.folding]
         blocks = []
         logdet_n = float(np.log(diagonal).sum())
         for b in self.blocks:
             nb = np.diag(diagonal[b])
-            for a, k in folded:
-                nb += a[b] @ k @ a[b].T
+            for f, w in folded:
+                nb += f._cross(w, dt, o[b], o[b])
             chol = np.linalg.cholesky(nb)
             blocks.append((b, chol))
             logdet_n += 2.0 * float(np.log(np.diag(chol)).sum()) - float(np.log(diagonal[b]).sum())
         n_cells = len(self.representative)
         k_cells = np.zeros((n_cells, n_cells))
         for f in self.carried:
-            a = f.incidence(dt)[self.representative]
-            k_cells += a @ f.correlation(dt) @ a.T
+            k_cells += f.cross(dt, self.representative, self.representative)
         q = len(self.normal)
         c = np.zeros((n_cells + q, n_cells + q))
         c[:n_cells, :n_cells] = k_cells
@@ -652,8 +743,7 @@ class ExactGaussian:
         the normal-prior columns'."""
         out = np.zeros((len(a), len(b)))
         for f in self.design.factors:
-            inc = f.incidence(dt)
-            out += inc[a] @ f.correlation(dt) @ inc[b].T
+            out += f.cross(dt, a, b)
         xn = self.design.fixed.x[:, self.normal]
         return out + (xn[a] * self.normal_sd ** 2) @ xn[b].T
 

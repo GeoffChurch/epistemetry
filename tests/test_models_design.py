@@ -18,12 +18,12 @@ import numpy as np
 import pytest
 
 from epistemetry.models.declarations import (
-    ABSENT, AbsentLevel, Categorical, Covariate, Declarations, Factor, FixedEffect, Flat, GroupedSpread, Implied,
-    Intercept, Nesting, Normal, NotApplicable, Observation, Ordered, Otherwise, Part, PerLevel, PerLevelTimes, Spread,
-    Tree, Undefined,
+    ABSENT, AbsentLevel, Categorical, Covariate, Declarations, Factor, FinitePoolScale, FixedEffect, Flat,
+    GroupedSpread, Implied, Intercept, Nesting, Normal, NotApplicable, Observation, Ordered, Otherwise, Part, PerLevel,
+    PerLevelTimes, PowerScale, ScaledSpread, Spread, Tree, Undefined,
 )
-from epistemetry.models.kernels import Identity, Log2, SquaredExponential
-from epistemetry.models.lgm import Design
+from epistemetry.models.kernels import Exponential, FinitePoolNesting, Identity, Log2, SquaredExponential, Table
+from epistemetry.models.lgm import Design, _level_components
 
 #: consumer's threshold for a partial alias, now the caller's to state (it was `factors.PARTIAL`).
 PARTIAL = 0.7
@@ -267,6 +267,104 @@ def test_a_spread_grouped_by_the_observation_scales_each_reading() -> None:
     c = Design.of(d, units(rows)).covariance({"soft_sd": 0.3, "own_sd": 0.1, "external_sd": 0.2})
     assert c[0, 1] == pytest.approx(0.3 * 0.1) and c[0, 2] == pytest.approx(0.3 * 0.2)
     assert c[0, 0] == pytest.approx(0.09) and c[0, 3] == 0.0
+
+
+def _seed_draw(scale: FinitePoolScale | PowerScale, kernel: FinitePoolNesting | Exponential) -> Declarations:
+    """consumer's family seed draw (spec §2.5): (venue, seed, family) over log size, its spread grouped by own arm or
+    baseline and weighted by a scale in size."""
+    return Declarations(
+        attributes=(cat("venue"), Categorical(name="seed", absent=NotApplicable()), cat("family"), cat("own"),
+                    Ordered(name="size", coordinate=Log2(), absent=AbsentLevel())),
+        implications=(), nestings=(),
+        factors=(Factor(name="draw", parts=(Part(attribute="venue", kernel=Identity()),
+                                            Part(attribute="seed", kernel=Identity()),
+                                            Part(attribute="family", kernel=Identity()),
+                                            Part(attribute="size", kernel=kernel)),
+                        spread=ScaledSpread(spread=GroupedSpread(by="own", names=(("own", "own_sd"),
+                                                                                  ("baseline", "base_sd"))),
+                                            scale=scale)),),
+        fixed=(), covariates=())
+
+
+DRAW_ROWS = [{"venue": v, "seed": s, "family": f, "own": "own" if f == "softcooc" else "baseline", "size": z}
+             for v in ("frnews", "dewiki") for s in ("101", "102") for f in ("softcooc", "vecmap")
+             for z in ("2", "8", "32", "128")] + [{"venue": "frnews", "family": "softcooc", "own": "own", "size": "8"}]
+
+
+@pytest.mark.parametrize("scale, kernel", [
+    (FinitePoolScale(attribute="size", pool=200.0), FinitePoolNesting(pool=200.0)),
+    (PowerScale(attribute="size", exponent="g", at=4.0), Exponential(length="l")),
+])
+def test_a_scaled_spread_weights_each_reading_by_its_size(scale: FinitePoolScale | PowerScale,
+                                                           kernel: FinitePoolNesting | Exponential) -> None:
+    """The covariance is sigma_g(i) w(z_i) sigma_g(j) w(z_j) k(z_i, z_j) within a (venue, seed, family) level and zero
+    across them; a unit without a seed reads no draw (not applicable). Finite pool: w = sqrt(1/z - 1/200), so the
+    variance at size z is sigma^2 (1/z - 1/Z); power: w = (z / 16)^(-g / 2)."""
+    theta = {"own_sd": 0.3, "base_sd": 0.7, "g": 0.8, "l": 2.5}
+    design = Design.of(_seed_draw(scale, kernel), units(DRAW_ROWS))
+    c = design.covariance({h: theta[h] for h in design.hyperparameters})
+
+    def w(z: float) -> float:
+        if isinstance(scale, FinitePoolScale):
+            return float(np.sqrt(1 / z - 1 / 200))
+        return float((z / 16) ** (-theta["g"] / 2))
+
+    for i, a in enumerate(DRAW_ROWS):
+        for j, b in enumerate(DRAW_ROWS):
+            same = all(a.get(k) == b.get(k) for k in ("venue", "seed", "family")) and "seed" in a and "seed" in b
+            za, zb = float(a["size"]), float(b["size"])
+            k = float(kernel.matrix(np.log2([za]), np.log2([zb]), theta=theta)[0, 0])
+            sd = {"own": theta["own_sd"], "baseline": theta["base_sd"]}
+            want = sd[a["own"]] * w(za) * sd[b["own"]] * w(zb) * k if same else 0.0
+            assert c[i, j] == pytest.approx(want, rel=1e-12, abs=1e-15)
+    draw = design.factors[0]
+    assert np.allclose(draw.variance(theta), np.diag(c), rtol=1e-12, atol=0)
+
+
+def test_a_scale_reads_the_unit_s_own_size_and_refuses_a_unit_without_one() -> None:
+    d = _seed_draw(FinitePoolScale(attribute="size", pool=200.0), FinitePoolNesting(pool=200.0))
+    with pytest.raises(ValueError, match="size"):
+        Design.of(d, units([{"venue": "v", "seed": "1", "family": "f", "own": "own"},
+                            {"venue": "v", "seed": "2", "family": "f", "own": "own", "size": "8"}]))
+
+
+def test_a_scale_must_suit_its_attribute() -> None:
+    with pytest.raises(ValueError, match="Log2"):
+        Declarations(attributes=(cat("seed"), Ordered(name="q", coordinate=Table(values=(("a", 0.0),)),
+                                                      absent=AbsentLevel())),
+                     implications=(), nestings=(),
+                     factors=(Factor(name="f", parts=(Part(attribute="seed", kernel=Identity()),),
+                                     spread=ScaledSpread(spread=Spread(name="s"),
+                                                         scale=FinitePoolScale(attribute="q", pool=1.0))),),
+                     fixed=(), covariates=())
+    with pytest.raises(ValueError, match="categorical"):
+        Declarations(attributes=(cat("seed"),), implications=(), nestings=(),
+                     factors=(Factor(name="f", parts=(Part(attribute="seed", kernel=Identity()),),
+                                     spread=ScaledSpread(spread=Spread(name="s"),
+                                                         scale=PowerScale(attribute="seed", exponent="g", at=0.0))),),
+                     fixed=(), covariates=())
+
+
+def test_the_level_restricted_algebra_is_the_dense_one() -> None:
+    """`cross` over the levels two unit sets read is the block of A K A^T, and the components split by identity parts
+    first are those of the whole correlation's non-zeros."""
+    from scipy.sparse import csr_matrix
+    from scipy.sparse.csgraph import connected_components
+
+    d = _seed_draw(PowerScale(attribute="size", exponent="g", at=4.0), Exponential(length="l"))
+    design = Design.of(d, units(DRAW_ROWS))
+    f = design.factors[0]
+    theta = {"own_sd": 0.3, "base_sd": 0.7, "g": -0.4, "l": 1.5}
+    a = f.incidence(theta)
+    dense = a @ f.correlation(theta) @ a.T
+    rng = np.random.default_rng(0)
+    for _ in range(5):
+        i = rng.choice(len(DRAW_ROWS), size=7, replace=False)
+        j = rng.choice(len(DRAW_ROWS), size=11, replace=False)
+        assert np.allclose(f.cross(theta, i, j), dense[np.ix_(i, j)], rtol=1e-13, atol=0)
+    _, want = connected_components(csr_matrix(f.correlation(theta) != 0), directed=False)
+    got = _level_components(f, theta)
+    assert len(set(zip(got.tolist(), want.tolist()))) == len(set(want.tolist())) == len(set(got.tolist()))
 
 
 def test_a_group_the_spread_does_not_name_is_refused() -> None:
