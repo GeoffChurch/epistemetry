@@ -201,7 +201,9 @@ inference.
   total through `Otherwise` or partial through `Undefined`; a `Tree` declared child -> parent and counted from the
   root, one attribute per depth); `Nesting`; factors as declared tuples, each part with its kernel and the factor
   with a `Spread` or a `GroupedSpread` (a name shared is one hyperparameter); `FixedEffect`s with a required prior
-  (`Flat`, `Normal`). `Declarations.resolve` gives every unit's level of every attribute.
+  (`Flat`, `Normal`). `Declarations.resolve` gives every unit's level of every attribute. A `ShiftedPart` is an
+  ordered part each group of units (its level of a categorical `by`) reads moved by the group's own offset, a
+  hyperparameter named `offsets[by=group]` under N(0, sd^2) with the sd the hyperparameter `prior`.
 - `kernels`: `Identity`, `SquaredExponential`, `Exponential` and `FinitePoolNesting` (nested prefixes of one
   shuffled pool), each a correlation whose lengths are named hyperparameters.
 - `lgm`: `Design.of(declarations, observations)` compiles them over the caller's units under the spec's drop rule,
@@ -214,7 +216,8 @@ inference.
   log-likelihood (`restricted`, the flat-prior columns restricted out), `gls`, `log_likelihood` and the posterior at
   any units (`posterior`) are computed through Woodbury over latent cells, with the factors a `Folding` Strategy picks
   folded into block-diagonal noise (`FoldCheapest`: the cheapest structure, the seed draws in practice; `CarryAll`);
-  the numbers are the same either way. `fit_reml` maximises the restricted log-likelihood within bounds.
+  the numbers are the same either way. `fit_reml` maximises the restricted log-likelihood plus the offsets' log prior
+  (`log_prior`, 0 without a shifted part) within bounds, and reports the two apart (`RemlFit.reml`, `.log_prior`).
 
 ```python
 from epistemetry.models.declarations import (Categorical, Declarations, Factor, NotApplicable, Observation, Part,
