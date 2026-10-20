@@ -13,7 +13,8 @@ a level) and generalised:
 - **Factors** are declared tuples with no constituents added for them (§2.3); a spread is one named hyperparameter or
   grouped by an attribute of the observation, either weighted per observation by a scale over an ordered attribute
   (§1, §2.5: a seed draw's spread shrinking with size), and a name shared by two declarations is one hyperparameter
-  (tying).
+  (tying). An ordered part may be shifted: each group of units reads its coordinate moved by the group's own offset,
+  a hyperparameter under a normal prior (consumer's venues along shared size curves).
 - **Fixed effects** are design columns with a required prior (§2.6).
 
 Nothing here knows a item, a run or a word: attribute names and levels are the caller's labels. The design these
@@ -445,6 +446,59 @@ class Part:
     attribute: str
     kernel: Kernel
 
+    @property
+    def reads(self) -> tuple[str, ...]:
+        """The attributes whose levels make this part's level: its own."""
+        return (self.attribute,)
+
+    @property
+    def hyperparameters(self) -> tuple[str, ...]:
+        return self.kernel.hyperparameters
+
+
+@dataclass(frozen=True, kw_only=True)
+class ShiftedPart:
+    """An ordered attribute of a factor whose coordinate each group of units reads moved by the group's own offset: a
+    unit in group g (its level of the categorical attribute `by`) reads the kernel at coordinate(level) + offset_g
+    (consumer's venues, each at its own place along the size curves its factors share). With every offset at 0 the
+    factor's covariance is the one a `Part` gives.
+
+    The offsets are hyperparameters fitted with the rest, one per group among the units the factor applies to, each
+    N(0, theta[prior]^2) independently (`ExactGaussian.log_prior`). Group g's is named `offsets[by=g]` (`offset`): a
+    family's name holds no `[`, so the name before the first `[` is the family, the family fixes `by`, and the rest is
+    the group, and no two offsets share a name (`Design.of` refuses one another hyperparameter spells). A family named
+    by two parts is one set of offsets (tying), so the parts must agree on `attribute`, `by` and `prior`. Under a
+    stationary kernel the offsets move the groups only relative to each other, so their common shift is pinned by the
+    prior alone.
+
+    Two units in different groups are different levels of the factor even at one coordinate label, and a unit the
+    factor applies to must record its group, as one must record a scale's attribute (`ScaledSpread`)."""
+
+    attribute: str
+    kernel: Kernel
+    by: str
+    offsets: str
+    prior: str
+
+    def __post_init__(self) -> None:
+        if not self.offsets or "[" in self.offsets:
+            raise ValueError(f"an offset family's name must be non-empty and hold no '[' (its offsets are named "
+                             f"family[by=group]), got {self.offsets!r}")
+
+    @property
+    def reads(self) -> tuple[str, ...]:
+        """The attributes whose levels make this part's level: its own and its group's."""
+        return (self.attribute, self.by)
+
+    @property
+    def hyperparameters(self) -> tuple[str, ...]:
+        """Its kernel's and its offsets' prior sd. The offsets themselves are a design's, one per group it holds."""
+        return (*self.kernel.hyperparameters, self.prior)
+
+    def offset(self, group: str) -> str:
+        """Group `group`'s offset: `offsets[by=group]`."""
+        return f"{self.offsets}[{self.by}={group}]"
+
 
 @dataclass(frozen=True, kw_only=True)
 class Factor:
@@ -453,7 +507,7 @@ class Factor:
     its parts' kernels, scaled by its spread."""
 
     name: str
-    parts: tuple[Part, ...]
+    parts: tuple[Part | ShiftedPart, ...]
     spread: Spread | GroupedSpread | ScaledSpread
 
     def __post_init__(self) -> None:
@@ -471,8 +525,9 @@ class Factor:
 
     @property
     def hyperparameters(self) -> tuple[str, ...]:
-        return tuple(dict.fromkeys((*self.spread.hyperparameters,
-                                    *(h for p in self.parts for h in p.kernel.hyperparameters))))
+        """Its spread's and its parts' (a shifted part's prior sd included; its offsets are a design's, since they are
+        named per group the design holds)."""
+        return tuple(dict.fromkeys((*self.spread.hyperparameters, *(h for p in self.parts for h in p.hyperparameters))))
 
 
 # -- fixed effects (§2.6) ---------------------------------------------------------------------------------------------
@@ -640,7 +695,8 @@ def _ordered_implications(implications: Sequence[Implication],
 @dataclass(frozen=True, kw_only=True)
 class Declarations:
     """A model's declarations, validated once: every name they use is declared, implications are acyclic and each
-    attribute implied once, kernels suit their attributes."""
+    attribute implied once, kernels suit their attributes, a shift moves an ordered attribute by a categorical one,
+    and each family of offsets is one shift."""
 
     attributes: tuple[Categorical | Ordered, ...]
     implications: tuple[Implied | Tree, ...]
@@ -681,6 +737,7 @@ class Declarations:
         twice = sorted({n for n in factor_names if factor_names.count(n) > 1})
         if twice:
             raise ValueError(f"factor(s) {twice} are declared twice")
+        family: dict[str, tuple[str, str, str]] = {}
         for f in self.factors:
             for p in f.parts:
                 known(p.attribute, f"factor {f.name!r}")
@@ -688,6 +745,18 @@ class Declarations:
                     p.kernel.check(attribute[p.attribute].coordinate)
                 except ValueError as unsuited:
                     raise ValueError(f"factor {f.name!r}, attribute {p.attribute!r}: {unsuited}") from None
+                if isinstance(p, ShiftedPart):
+                    known(p.by, f"factor {f.name!r}'s shift of {p.attribute!r}")
+                    if attribute[p.attribute].coordinate is None:
+                        raise ValueError(f"factor {f.name!r} shifts {p.attribute!r}, which is categorical: a shift "
+                                         "moves a coordinate")
+                    if attribute[p.by].coordinate is not None:
+                        raise ValueError(f"factor {f.name!r} groups its shift of {p.attribute!r} by {p.by!r}, which "
+                                         "is ordered: the groups are a categorical attribute's levels")
+                    stated = family.setdefault(p.offsets, (p.attribute, p.by, p.prior))
+                    if stated != (p.attribute, p.by, p.prior):
+                        raise ValueError(f"offsets {p.offsets!r} shift (attribute, by, prior) {stated} in one part "
+                                         f"and {(p.attribute, p.by, p.prior)} in factor {f.name!r}")
             for a in f.spread.reads:
                 known(a, f"factor {f.name!r}'s spread")
             if isinstance(f.spread, ScaledSpread):

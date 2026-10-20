@@ -8,7 +8,8 @@ their likelihood, as `ratings.pairwise` composes items into verdicts today.
 
 **The drop rule** (§2.3), applied once per compilation:
 - an ordered part at one level among the units the factor applies to drops out of the factor's tuple, not the
-  factor (on a design at one V, consumer's factors keep their curves over size);
+  factor (on a design at one V, consumer's factors keep their curves over size); a shifted part's level is its
+  coordinate in its group, since the groups' offsets move them apart;
 - a factor whose units fall into fewer than two classes is left out, a unit the factor does not apply to counting as
   a class of its own (a depth of the arm tree with one applicable arm still adds its shift to that arm);
 - a joint factor with the partition, kernels and spread grouping of a main factor, or of a joint factor declared
@@ -25,7 +26,9 @@ threshold the caller states.
 (units reading every carried factor at one level and spread share a cell), the normal-prior fixed columns as latent
 effects, and in N the noise and the factors a `Folding` Strategy folds, block-diagonal by the groups they relate.
 Everything goes through Woodbury with the symmetric B = I + L^T U^T N^-1 U L (C = L L^T), the REML correction
--1/2 log |X^T Sigma^-1 X| included; folding changes no number, only the cost.
+-1/2 log |X^T Sigma^-1 X| included; folding changes no number, only the cost. A shifted part's offsets are
+hyperparameters under a normal prior, whose log density (`ExactGaussian.log_prior`) the fit adds to the restricted
+log-likelihood and reports apart from it.
 """
 from __future__ import annotations
 
@@ -33,13 +36,14 @@ import itertools
 import math
 from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Any, NamedTuple, Protocol, runtime_checkable
 
 import numpy as np
 
 from epistemetry._shape import Float, Int
 from epistemetry.models.declarations import (
-    ABSENT, Declarations, Factor, Flat, Nesting, Normal, Observation, Scale, ScaledSpread,
+    ABSENT, Declarations, Factor, Flat, Nesting, Normal, Observation, Part, Scale, ScaledSpread, ShiftedPart,
 )
 from epistemetry.models._threads import one_blas_thread
 from epistemetry.models.kernels import Identity, Kernel
@@ -66,6 +70,71 @@ class Unscaled:
         return np.ones(len(values))
 
 
+@runtime_checkable
+class Shift(Protocol):
+    """How a compiled part's levels read its kernel: at their values, or moved by their group's offset."""
+
+    @property
+    def hyperparameters(self) -> tuple[str, ...]:
+        """The offsets its levels read."""
+        ...
+
+    def at(self, values: Float[np.ndarray, "L"], *, theta: Mapping[str, float]) -> Float[np.ndarray, "L"]:
+        """What the kernel reads at each level, from the part's `values` there."""
+        ...
+
+    def priors(self, levels: Int[np.ndarray, "k"]) -> dict[str, str]:
+        """Each offset `levels` read, and its prior sd."""
+        ...
+
+    def key(self, levels: Sequence[int]) -> tuple[str | None, ...]:
+        """The offset each of `levels` reads (None where nothing moves it): with its values, what the part reads
+        there."""
+        ...
+
+
+@dataclass(frozen=True, kw_only=True)
+class Unshifted:
+    """A part every level reads at its own value (`declarations.Part`)."""
+
+    @property
+    def hyperparameters(self) -> tuple[str, ...]:
+        return ()
+
+    def at(self, values: Float[np.ndarray, "L"], *, theta: Mapping[str, float]) -> Float[np.ndarray, "L"]:
+        return values
+
+    def priors(self, levels: Int[np.ndarray, "k"]) -> dict[str, str]:
+        return {}
+
+    def key(self, levels: Sequence[int]) -> tuple[str | None, ...]:
+        return (None,) * len(levels)
+
+
+@dataclass(frozen=True, eq=False, kw_only=True)
+class Shifted:
+    """A shifted part over a factor's levels (`declarations.ShiftedPart`): level l reads its coordinate plus the offset
+    `offsets[offset_of[l]]`, each offset with the prior sd `prior`. Not comparable with `==`: it holds an array."""
+
+    offsets: tuple[str, ...]                     #: the offsets its levels read, sorted
+    offset_of: Int[np.ndarray, "L"]              #: each level's in `offsets`
+    prior: str
+
+    @property
+    def hyperparameters(self) -> tuple[str, ...]:
+        return self.offsets
+
+    def at(self, values: Float[np.ndarray, "L"], *, theta: Mapping[str, float]) -> Float[np.ndarray, "L"]:
+        d = np.array([theta[o] for o in self.offsets], dtype=np.float64)
+        return np.asarray(values + d[self.offset_of])
+
+    def priors(self, levels: Int[np.ndarray, "k"]) -> dict[str, str]:
+        return {self.offsets[k]: self.prior for k in np.unique(self.offset_of[levels]).tolist()}
+
+    def key(self, levels: Sequence[int]) -> tuple[str | None, ...]:
+        return tuple(self.offsets[int(self.offset_of[k])] for k in levels)
+
+
 @dataclass(frozen=True, eq=False, kw_only=True)
 class CompiledFactor:
     """One factor over the units. Not comparable with `==`: it holds arrays."""
@@ -75,8 +144,9 @@ class CompiledFactor:
     parts: tuple[str, ...]                       #: its attributes, less ordered ones at one level
     kernels: tuple[Kernel, ...]                  #: each part's kernel
     ordered: tuple[bool, ...]                    #: whether each part's attribute is ordered
-    levels: tuple[tuple[str, ...], ...]          #: each level's part labels, sorted
-    values: tuple[Float[np.ndarray, "L"], ...]   #: per part, what its kernel reads at each level
+    levels: tuple[tuple[str, ...], ...]          #: each level's part labels, then `by=group` per group not a part
+    values: tuple[Float[np.ndarray, "L"], ...]   #: per part, its coordinate or code at each level
+    shifts: tuple[Shift, ...]                    #: per part, how its levels move what its kernel reads
     level_of: Int[np.ndarray, "n"]               #: each unit's level, -1 where the factor does not apply
     spreads: tuple[str, ...]                     #: the spreads its units are scaled by
     spread_of: Int[np.ndarray, "n"]              #: each unit's spread in `spreads`, -1 where it does not apply
@@ -88,10 +158,15 @@ class CompiledFactor:
         return LEVEL_JOIN.join(self.levels[level])
 
     @property
+    def offsets(self) -> tuple[str, ...]:
+        """The offsets its shifted parts read."""
+        return tuple(dict.fromkeys(o for s in self.shifts for o in s.hyperparameters))
+
+    @property
     def hyperparameters(self) -> tuple[str, ...]:
         """The hyperparameters its covariance reads."""
         return tuple(dict.fromkeys((*self.spreads, *self.scale.hyperparameters,
-                                    *(h for k in self.kernels for h in k.hyperparameters))))
+                                    *(h for k in self.kernels for h in k.hyperparameters), *self.offsets)))
 
     def correlation(self, theta: Mapping[str, float]) -> Float[np.ndarray, "L L"]:
         """The product of its parts' kernels over its levels."""
@@ -100,10 +175,11 @@ class CompiledFactor:
     def _correlation(self, a: Int[np.ndarray, "i"], b: Int[np.ndarray, "j"],
                      theta: Mapping[str, float]) -> Float[np.ndarray, "i j"]:
         """The product of its parts' kernels between levels `a` and levels `b` (a kernel is a function of each pair
-        of values, so this is the full correlation's block)."""
+        of values, so this is the full correlation's block), each read where its shift puts the levels."""
         k = np.ones((len(a), len(b)))
-        for kernel, v in zip(self.kernels, self.values, strict=True):
-            k = k * kernel.matrix(v[a], v[b], theta=theta)
+        for kernel, v, shift in zip(self.kernels, self.values, self.shifts, strict=True):
+            at = shift.at(v, theta=theta)
+            k = k * kernel.matrix(at[a], at[b], theta=theta)
         return k
 
     def readings(self, theta: Mapping[str, float]) -> Float[np.ndarray, "n"]:
@@ -214,35 +290,63 @@ def _canonical(codes: Sequence[int]) -> tuple[int, ...]:
 
 def _structure(f: CompiledFactor) -> Hashable:
     """What makes two factors the same random effect over these units: the partition, each part's kernel and what it
-    reads at each level (in the partition's order; a part constant over the levels multiplies by 1, so a tuple with
-    a constant part is its other parts' factor), the spreads' grouping, and the scale with what it reads."""
+    reads at each level (its value and the offset moving it, in the partition's order; a part constant over the
+    levels multiplies by 1, so a tuple with a constant part is its other parts' factor), the spreads' grouping, and
+    the scale with what it reads."""
     order = list(dict.fromkeys(int(k) for k in f.level_of if k >= 0))
     parts = []
-    for kernel, v, ordered in zip(f.kernels, f.values, f.ordered, strict=True):
+    for kernel, v, ordered, shift in zip(f.kernels, f.values, f.ordered, f.shifts, strict=True):
         at = [float(v[k]) for k in order]
         if ordered:                              # coordinates, a held-apart level (NaN) spelled None
             pattern: tuple[object, ...] = tuple(None if math.isnan(x) else x for x in at)
         else:                                    # codes, by first appearance
             code: dict[float, int] = {}
             pattern = tuple(code.setdefault(x, len(code)) for x in at)
-        if len(set(pattern)) > 1:                # a part constant over the levels multiplies by 1 throughout
-            parts.append((kernel, pattern))
+        reads = tuple(zip(pattern, shift.key(order), strict=True))
+        if len(set(reads)) > 1:                  # a part constant over the levels multiplies by 1 throughout
+            parts.append((kernel, reads))
     return (_canonical([int(k) for k in f.level_of]), frozenset(parts),
             _canonical([int(s) for s in f.spread_of]), f.scale,
             tuple(None if k < 0 else float(f.scale_at[k]) for k in f.scale_of))
 
 
+def _shift(p: Part | ShiftedPart, rows: Sequence[Mapping[str, str]]) -> Shift:
+    """A kept part's shift over the factor's levels, `rows` a unit's levels at each (a level fixes its group)."""
+    if not isinstance(p, ShiftedPart):
+        return Unshifted()
+    groups = [r[p.by] for r in rows]
+    offsets = sorted({p.offset(g) for g in groups})
+    position = {o: k for k, o in enumerate(offsets)}
+    return Shifted(offsets=tuple(offsets), offset_of=np.array([position[p.offset(g)] for g in groups], dtype=np.int64),
+                   prior=p.prior)
+
+
 def _compile_factor(f: Factor, declarations: Declarations, rows: Sequence[Mapping[str, str]]) -> CompiledFactor:
     attributes = [declarations.attribute(p.attribute) for p in f.parts]
     applies = [all(r[a.name] != ABSENT or a.absent.applies for a in attributes) for r in rows]
+    for u, (r, ok) in enumerate(zip(rows, applies, strict=True)):
+        lacking = [x for p in f.parts for x in p.reads if x != p.attribute and r[x] == ABSENT]
+        if ok and lacking:
+            raise ValueError(f"factor {f.name!r}, unit {u}: a shifted part reads its group from {lacking[0]!r}, which "
+                             "the unit does not record")
     on = [r for r, ok in zip(rows, applies, strict=True) if ok]
+    # A shifted part's level is its coordinate in its group, so it stays wherever the units read two of those.
     keep = [p for p, a in zip(f.parts, attributes, strict=True)
-            if a.coordinate is None or len({r[a.name] for r in on}) >= 2]
+            if a.coordinate is None or len({tuple(r[x] for x in p.reads) for r in on}) >= 2]
     kept = [declarations.attribute(p.attribute) for p in keep]
-    levels = sorted({tuple(r[a.name] for a in kept) for r in on})
+    # The groups a kept part reads beyond the parts, so that units in two groups are two levels.
+    beyond = tuple(dict.fromkeys(x for p in keep for x in p.reads if x not in {q.attribute for q in keep}))
+
+    def key(r: Mapping[str, str]) -> tuple[str, ...]:
+        return (*(r[a.name] for a in kept), *(f"{x}={r[x]}" for x in beyond))
+
+    first: dict[tuple[str, ...], Mapping[str, str]] = {}
+    for r in on:
+        first.setdefault(key(r), r)              # a unit at each level, whose groups are the level's
+    levels = sorted(first)
     index = {lv: k for k, lv in enumerate(levels)}
-    level_of = np.array([index[tuple(r[a.name] for a in kept)] if ok else -1
-                         for r, ok in zip(rows, applies, strict=True)], dtype=np.int64)
+    level_of = np.array([index[key(r)] if ok else -1 for r, ok in zip(rows, applies, strict=True)], dtype=np.int64)
+    shifts = tuple(_shift(p, [first[lv] for lv in levels]) for p in keep)
     spreads: dict[str, int] = {}
     spread_of = []
     for u, (r, ok) in enumerate(zip(rows, applies, strict=True)):
@@ -274,21 +378,24 @@ def _compile_factor(f: Factor, declarations: Declarations, rows: Sequence[Mappin
         name=f.name, main=f.main, parts=tuple(p.attribute for p in keep), kernels=tuple(p.kernel for p in keep),
         ordered=tuple(a.coordinate is not None for a in kept),
         levels=tuple(levels), values=tuple(a.values([lv[k] for lv in levels]) for k, a in enumerate(kept)),
-        level_of=level_of, spreads=tuple(spreads), spread_of=np.array(spread_of, dtype=np.int64), scale=scale,
-        scale_at=np.array(list(at), dtype=np.float64), scale_of=np.array(scale_of, dtype=np.int64))
+        shifts=shifts, level_of=level_of, spreads=tuple(spreads), spread_of=np.array(spread_of, dtype=np.int64),
+        scale=scale, scale_at=np.array(list(at), dtype=np.float64), scale_of=np.array(scale_of, dtype=np.int64))
 
 
 @dataclass(frozen=True, eq=False, kw_only=True)
 class Design:
     """The compiled design over `units` units: its factors (declaration order, less those the drop rule leaves out),
-    its fixed columns, the declared nestings, and the hyperparameters. Not comparable with `==`: it holds arrays."""
+    its fixed columns, the declared nestings, and the hyperparameters. A shifted part's offsets are declared by the
+    design, one per group among the units its factor applies to (a factor the drop rule leaves out included, as its
+    spread is). Not comparable with `==`: it holds arrays."""
 
     units: int
     factors: tuple[CompiledFactor, ...]
     fixed: FixedColumns
     nestings: tuple[Nesting, ...]
-    hyperparameters: tuple[str, ...]             #: every declared one, sorted: what theta names
-    used: tuple[str, ...]                        #: those this design's factors read, sorted
+    hyperparameters: tuple[str, ...]             #: every declared one and every offset, sorted: what theta names
+    used: tuple[str, ...]                        #: those this design's factors read, and their offsets' prior sds
+    offsets: Mapping[str, str]                   #: every offset, sorted, and its prior sd
 
     @property
     def names(self) -> tuple[str, ...]:
@@ -298,8 +405,8 @@ class Design:
     def of(cls, declarations: Declarations, observations: Sequence[Observation]) -> Design:
         rows = declarations.resolve(observations)
         n = len(rows)
-        separating = [c for c in (_compile_factor(f, declarations, rows) for f in declarations.factors)
-                      if len(set(_canonical([int(k) for k in c.level_of]))) >= 2]
+        compiled = [_compile_factor(f, declarations, rows) for f in declarations.factors]
+        separating = [c for c in compiled if len(set(_canonical([int(k) for k in c.level_of]))) >= 2]
         of_mains = {_structure(c) for c in separating if c.main}
         of_joints: set[Hashable] = set()
         factors: list[CompiledFactor] = []
@@ -325,11 +432,17 @@ class Design:
             effects = sorted({labels[k].split("[", 1)[0] for k in flat})
             raise ValueError(f"the flat-prior columns of {effects} are not separable over these units, so REML "
                              "would have nothing to restrict them by")
-        declared = sorted({h for f in declarations.factors for h in f.hyperparameters})
-        used = sorted({h for c in factors for h in c.hyperparameters})
+        declared = {h for f in declarations.factors for h in f.hyperparameters}
+        offsets = {o: p for c in compiled for s in c.shifts for o, p in s.priors(np.arange(len(c.levels))).items()}
+        clash = sorted(declared & set(offsets))
+        if clash:
+            raise ValueError(f"hyperparameter(s) {clash} are named as a shifted part names an offset")
+        read = {p for c in factors for s in c.shifts for p in s.priors(np.arange(len(c.levels))).values()}
+        used = sorted({*(h for c in factors for h in c.hyperparameters), *read})
         return cls(units=n, factors=tuple(factors), fixed=FixedColumns(labels=tuple(labels), x=x,
                                                                        priors=tuple(priors)),
-                   nestings=declarations.nestings, hyperparameters=tuple(declared), used=tuple(used))
+                   nestings=declarations.nestings, hyperparameters=tuple(sorted(declared | set(offsets))),
+                   used=tuple(used), offsets=MappingProxyType(dict(sorted(offsets.items()))))
 
     def _theta(self, theta: Mapping[str, float]) -> Mapping[str, float]:
         missing = sorted(set(self.hyperparameters) - set(theta))
@@ -341,6 +454,13 @@ class Design:
         bad = sorted(s for s in spreads if not (math.isfinite(theta[s]) and theta[s] >= 0))
         if bad:
             raise ValueError(f"spreads {bad} must be finite and non-negative")
+        # A NaN offset would read as a held-apart coordinate, related to nothing: refused, not read.
+        bad = sorted(o for o in self.offsets if not math.isfinite(theta[o]))
+        if bad:
+            raise ValueError(f"offsets {bad} must be finite")
+        bad = sorted(s for s in set(self.offsets.values()) if not (math.isfinite(theta[s]) and theta[s] > 0))
+        if bad:
+            raise ValueError(f"the offsets' prior sds {bad} must be positive and finite")
         return theta
 
     def covariance(self, theta: Mapping[str, float]) -> Float[np.ndarray, "n n"]:
@@ -397,8 +517,9 @@ class Design:
 # -- the exact Gaussian Strategy (§5) ---------------------------------------------------------------------------------
 
 def _reference_theta(factors: Sequence[CompiledFactor]) -> dict[str, float]:
-    """Every hyperparameter at 1: where a kernel's zeros, and so a factor's structure, are read."""
-    return {h: 1.0 for f in factors for h in f.hyperparameters}
+    """Every hyperparameter at 1 and every offset at 0, its prior mean (the coordinates as declared): where a
+    kernel's zeros, and so a factor's structure, are read."""
+    return {h: 0.0 if h in f.offsets else 1.0 for f in factors for h in f.hyperparameters}
 
 
 def _cells(factors: Sequence[CompiledFactor], observed: Int[np.ndarray, "m"]) -> tuple[Int[np.ndarray, "m"],
@@ -429,6 +550,7 @@ def _level_components(f: CompiledFactor, reference: Mapping[str, float]) -> Int[
         group = np.asarray(group, dtype=np.int64).reshape(-1)
     else:
         group = np.zeros(n, dtype=np.int64)
+    at = {j: f.shifts[j].at(f.values[j], theta=reference) for j in other}
     comp = np.empty(n, dtype=np.int64)
     labels = 0
     order = np.argsort(group, kind="stable")
@@ -438,7 +560,7 @@ def _level_components(f: CompiledFactor, reference: Mapping[str, float]) -> Int[
         if other:
             k = np.ones((len(idx), len(idx)))
             for j in other:
-                k = k * f.kernels[j].matrix(f.values[j][idx], f.values[j][idx], theta=reference)
+                k = k * f.kernels[j].matrix(at[j][idx], at[j][idx], theta=reference)
             count, within = connected_components(csr_matrix(k != 0), directed=False)
         else:
             count, within = 1, np.zeros(len(idx), dtype=np.int64)
@@ -577,6 +699,7 @@ class ExactGaussian:
     flat: Int[np.ndarray, "p"]                   #: the flat-prior fixed columns
     normal: Int[np.ndarray, "q"]                 #: the normal-prior ones
     normal_sd: Float[np.ndarray, "q"]
+    offsets: Mapping[str, str]                   #: each offset the observations read, sorted, and its prior sd
 
     @classmethod
     def of(cls, *, design: Design, observed: Int[np.ndarray, "_"], y: Float[np.ndarray, "_"], noise: NoiseVariance,
@@ -611,9 +734,14 @@ class ExactGaussian:
         flat = np.array([k for k, p in enumerate(priors) if isinstance(p, Flat)], dtype=np.int64)
         normal = np.array([k for k, p in enumerate(priors) if isinstance(p, Normal)], dtype=np.int64)
         normal_sd = np.array([p.sd for p in priors if isinstance(p, Normal)], dtype=np.float64)
+        read: dict[str, str] = {}
+        for f in design.factors:
+            levels = f.level_of[observed]
+            for s in f.shifts:
+                read.update(s.priors(levels[levels >= 0]))
         return cls(design=design, observed=observed, y=y, noise=noise, folded=folded, carried=carried,
                    folding=folding_factors, cell_of=cell_of, representative=representative, blocks=blocks,
-                   flat=flat, normal=normal, normal_sd=normal_sd)
+                   flat=flat, normal=normal, normal_sd=normal_sd, offsets=MappingProxyType(dict(sorted(read.items()))))
 
     @property
     def hyperparameters(self) -> tuple[str, ...]:
@@ -725,6 +853,16 @@ class ExactGaussian:
             r_si_r, logdet_x = float(self.y @ siy), 0.0
         return -0.5 * ((m - p) * math.log(2 * math.pi) + fz.logdet + logdet_x + r_si_r)
 
+    def log_prior(self, theta: Mapping[str, float]) -> float:
+        """The offsets' log prior density at `theta`, what `fit_reml` adds to the restricted log-likelihood: each
+        offset the observations read is N(0, sd^2) at its prior sd, independently, so each adds
+        -1/2 (d / sd)^2 - log sd - 1/2 log 2 pi (0 for a design with no shifted part). An offset no observation reads
+        (a group only targets hold, a factor the drop rule left out) leaves the likelihood as it is, so integrating it
+        out is exact and leaves it out of the sum: its -log sd would pull the sd toward zero on no evidence."""
+        dt, _ = self._split(theta)
+        return math.fsum(-0.5 * (dt[o] / dt[s]) ** 2 - math.log(dt[s]) - 0.5 * math.log(2 * math.pi)
+                         for o, s in self.offsets.items())
+
     def _beta(self, beta: Float[np.ndarray, "p"]) -> np.ndarray:
         beta = np.asarray(beta, dtype=np.float64)
         if beta.shape != (len(self.flat),):
@@ -766,11 +904,13 @@ class ExactGaussian:
 
 @dataclass(frozen=True, eq=False, kw_only=True)
 class RemlFit:
-    """A REML fit: the hyperparameters, the restricted log-likelihood there, the flat columns' GLS estimate, and the
-    optimiser's record. Not comparable with `==`: it holds an array."""
+    """A REML fit: the hyperparameters, the restricted log-likelihood and the offsets' log prior there (the search
+    maximised their sum), the flat columns' GLS estimate, and the optimiser's record. Not comparable with `==`: it
+    holds an array."""
 
     theta: Mapping[str, float]
     reml: float
+    log_prior: float                             #: `ExactGaussian.log_prior` at theta, 0 without a shifted part
     beta: Float[np.ndarray, "p"]
     evaluations: int
     converged: bool
@@ -780,9 +920,16 @@ class RemlFit:
 @one_blas_thread
 def fit_reml(model: ExactGaussian, *, start: Mapping[str, float], lower: Mapping[str, float],
              upper: Mapping[str, float], log_scale: frozenset[str], max_iterations: int) -> RemlFit:
-    """Maximise the restricted log-likelihood over every hyperparameter, by L-BFGS-B within [lower, upper] (finite
-    differences, as consumer's fit does), the names in `log_scale` searched on the log of their value. The start is
-    clipped into the bounds."""
+    """Maximise the restricted log-likelihood plus the offsets' log prior (`ExactGaussian.log_prior`, 0 for a design
+    with no shifted part) over every hyperparameter, by L-BFGS-B within [lower, upper] (finite differences, as
+    consumer's fit does), the names in `log_scale` searched on the log of their value. The start is clipped into the
+    bounds.
+
+    The offsets' prior sds need a positive lower bound. Their mode is a joint one with the offsets, not a marginal
+    one: with every offset at 0 the log prior is -G log sd + const over G offsets, unbounded as the sd falls, so the
+    sd the data support is a local maximum, the box's own only while G log(sd / floor) stays short of what the
+    offsets gain in REML: the floor must sit well below it. An offset no observation reads is flat in the objective
+    and stays where it starts."""
     from scipy.optimize import minimize
 
     names = model.hyperparameters
@@ -795,6 +942,10 @@ def fit_reml(model: ExactGaussian, *, start: Mapping[str, float], lower: Mapping
     bad = sorted(h for h in log_scale if not lower[h] > 0)
     if bad:
         raise ValueError(f"a hyperparameter searched on the log scale needs a positive lower bound: {bad}")
+    bad = sorted(s for s in set(model.design.offsets.values()) if not lower[s] > 0)
+    if bad:
+        raise ValueError(f"an offsets' prior sd needs a positive lower bound, since their log prior grows without "
+                         f"bound as it falls to zero with them: {bad}")
     if not max_iterations > 0:
         raise ValueError(f"max_iterations must be positive, got {max_iterations}")
 
@@ -811,13 +962,14 @@ def fit_reml(model: ExactGaussian, *, start: Mapping[str, float], lower: Mapping
     def negative(x: np.ndarray) -> float:
         nonlocal count
         count += 1
+        theta = from_x(x)
         try:
-            return -model.restricted(from_x(x))
+            return -(model.restricted(theta) + model.log_prior(theta))
         except np.linalg.LinAlgError:
             return math.inf
 
     res = minimize(negative, x0, method="L-BFGS-B", bounds=list(zip(lo, hi, strict=True)),
                    options={"maxiter": max_iterations})
     theta = from_x(np.clip(res.x, lo, hi))
-    return RemlFit(theta=theta, reml=model.restricted(theta), beta=model.gls(theta), evaluations=count,
-                   converged=bool(res.success), message=str(res.message))
+    return RemlFit(theta=theta, reml=model.restricted(theta), log_prior=model.log_prior(theta), beta=model.gls(theta),
+                   evaluations=count, converged=bool(res.success), message=str(res.message))
