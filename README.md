@@ -210,14 +210,20 @@ inference.
   gives the latent covariance for a `theta` naming every declared hyperparameter (`covariance`), the fixed columns,
   and the aliasing readout (`aliasing(threshold=...)`): which levels no number of observations can separate, read
   before any are spent.
-- `likelihoods`: the Gaussian sampling distribution's variance, a Strategy: `KnownVariance` per observation, or a
-  `VarianceFunction` of hyperparameters and per-observation covariates fitted with the spreads (consumer's seed noise).
+- `likelihoods`: the noise the exact path reads, a Strategy: Gaussian, its variance `KnownVariance` per observation or
+  a `VarianceFunction` of hyperparameters and per-observation covariates fitted with the spreads (consumer's seed
+  noise); or a `GaussianMixture` of components per observation, each tied to the latent predictor or at a location of
+  its own (a seed that converges or fails), fitted by variational EM: given its responsibilities the exact path reads
+  the tied components' effective variance and adds the noise's `bound`, the sum the evidence lower bound, and
+  `updated` is the E-step. Every noise gives the exact density of observations whose latent is N(mean, cov)
+  (`log_predictive`) and the CDF of their mean (`mean_cdf`), what a held-out check scores.
 - `lgm.ExactGaussian.of(design=, observed=, y=, noise=, folding=)`: the exact Gaussian Strategy. Its restricted
   log-likelihood (`restricted`, the flat-prior columns restricted out), `gls`, `log_likelihood` and the posterior at
   any units (`posterior`) are computed through Woodbury over latent cells, with the factors a `Folding` Strategy picks
   folded into block-diagonal noise (`FoldCheapest`: the cheapest structure, the seed draws in practice; `CarryAll`);
   the numbers are the same either way. `fit_reml` maximises the restricted log-likelihood plus the offsets' log prior
-  (`log_prior`, 0 without a shifted part) within bounds, and reports the two apart (`RemlFit.reml`, `.log_prior`).
+  (`log_prior`, 0 without a shifted part) within bounds, and reports the two apart (`RemlFit.reml`, `.log_prior`);
+  under a mixture noise, `restricted` and `log_likelihood` are the evidence lower bound at its responsibilities.
 
 ```python
 from epistemetry.models.declarations import (Categorical, Declarations, Factor, NotApplicable, Observation, Part,

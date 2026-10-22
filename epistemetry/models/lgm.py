@@ -839,8 +839,9 @@ class ExactGaussian:
 
     def restricted(self, theta: Mapping[str, float]) -> float:
         """The restricted log-likelihood with the flat-prior columns integrated out,
-        -1/2 [(m - p) log 2 pi + log |Sigma| + log |X^T Sigma^-1 X| + r^T Sigma^-1 r] at the GLS estimate. (consumer's
-        `_reml` omits the (p/2) log 2 pi.)"""
+        -1/2 [(m - p) log 2 pi + log |Sigma| + log |X^T Sigma^-1 X| + r^T Sigma^-1 r] at the GLS estimate, plus the
+        noise's `bound` (0 for Gaussian noise; a mixture's at its responsibilities, which makes the sum the restricted
+        evidence lower bound). (consumer's `_reml` omits the (p/2) log 2 pi.)"""
         fz, x, six, siy = self._fixed(theta)
         m, p = len(self.observed), x.shape[1]
         if p:
@@ -851,7 +852,11 @@ class ExactGaussian:
             logdet_x = 2.0 * float(np.log(np.diag(chol_x)).sum())
         else:
             r_si_r, logdet_x = float(self.y @ siy), 0.0
-        return -0.5 * ((m - p) * math.log(2 * math.pi) + fz.logdet + logdet_x + r_si_r)
+        return -0.5 * ((m - p) * math.log(2 * math.pi) + fz.logdet + logdet_x + r_si_r) + self._bound(theta)
+
+    def _bound(self, theta: Mapping[str, float]) -> float:
+        _, nt = self._split(theta)
+        return self.noise.bound(nt, y=self.y)
 
     def log_prior(self, theta: Mapping[str, float]) -> float:
         """The offsets' log prior density at `theta`, what `fit_reml` adds to the restricted log-likelihood: each
@@ -870,11 +875,12 @@ class ExactGaussian:
         return beta
 
     def log_likelihood(self, theta: Mapping[str, float], *, beta: Float[np.ndarray, "p"]) -> float:
-        """The observations' Gaussian log density at `theta` and the flat-prior columns at `beta`."""
+        """The observations' log density at `theta` and the flat-prior columns at `beta`: the Gaussian one at the
+        noise's variance plus its `bound` (for a mixture, the evidence lower bound at its responsibilities)."""
         beta = self._beta(beta)
         fz = self._factorise(theta)
         r = self.y - self.design.fixed.x[self.observed][:, self.flat] @ beta
-        return -0.5 * (len(r) * math.log(2 * math.pi) + fz.logdet + float(r @ self._solve(fz, r)))
+        return -0.5 * (len(r) * math.log(2 * math.pi) + fz.logdet + float(r @ self._solve(fz, r))) + self._bound(theta)
 
     def _cross(self, dt: Mapping[str, float], a: np.ndarray, b: np.ndarray) -> np.ndarray:
         """The latent predictor's covariance between units `a` and units `b`: every factor's, carried or folded, and

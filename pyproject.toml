@@ -84,6 +84,7 @@ files = [
     "tests/test_models_exact.py",
     "tests/test_models_offsets.py",
     "tests/test_models_likelihoods.py",
+    "tests/test_models_mixture.py",
     "tests/test_models_lme4_reference.py",
     "tests/data/lme4/make_cases.py",
 ]
