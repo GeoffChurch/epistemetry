@@ -8,10 +8,10 @@ campaign and a replay of its recorded readings cannot disagree about when it ask
 
     unexpected   `Surprise` (a result's standardized predictive error past a bound), `CalibrationDrift` (the recent
                  errors' root mean square too far above 1, the belief too sure, or too far below, too unsure; each
-                 side its own tolerance)
+                 side its own tolerance), `RiskRise` (the target's risk after a result higher than all but a tail of
+                 the risks after the belief before it predicted)
     significant  `SettledFlip` (a call that was settled before this result, by the share of draws agreeing with
-                 it, changed with it), `DecisionChange` (any call changed: chatty while a belief is wide),
-                 `LevelShift` (one result moved the target's level by more than a fraction)
+                 it, changed with it), `DecisionChange` (any call changed: chatty while a belief is wide)
 
 `AnyOf` combines them and records every reading. `outcome` builds what they read from the beliefs before and after a
 measurement. Every bound is required."""
@@ -27,7 +27,7 @@ import numpy as np
 from epistemetry._shape import Float
 from epistemetry._values import ByValue
 from epistemetry.design.decide import DrawTarget
-from epistemetry.stats.belief import LinearGaussian
+from epistemetry.stats.belief import LinearGaussian, psd_root
 from epistemetry.stats.records import Recordable
 
 #: A reading as recorded: a non-finite number is `None`, and a rule reads `None` as "not met".
@@ -42,9 +42,11 @@ def _positive(name: str, x: float) -> None:
 @dataclass(frozen=True, eq=False, kw_only=True)
 class Outcome(ByValue):
     """One result read against the belief before it: each new measurement's standardized predictive error `z`, the
-    target's decisions and level before and after, each call's confidence before (the share of the draws whose own
-    decision is the decided one), and the recent standardized errors this one ends (the window a drift rule reads).
-    Compared by value, its arrays element by element (`ByValue`)."""
+    target's decisions and level (its risk) before and after, the levels after that the belief before predicted (its
+    preposterior: one per outcome it could have found, read on the same random numbers as `level_after`), each call's
+    confidence before (the share of the draws whose own decision is the decided one), and the recent standardized
+    errors this one ends (the window a drift rule reads). Compared by value, its arrays element by element
+    (`ByValue`)."""
 
     label: str
     z: Float[np.ndarray, "k"]
@@ -52,6 +54,7 @@ class Outcome(ByValue):
     decided_after: np.ndarray
     level_before: float
     level_after: float
+    level_predicted: Float[np.ndarray, "o"]
     recent_z: Float[np.ndarray, "r"]
     confidence_before: Float[np.ndarray, "q"]
 
@@ -121,22 +124,32 @@ class SettledFlip(Recordable, namespace="epistemetry"):
 
 
 @dataclass(frozen=True, kw_only=True)
-class LevelShift(Recordable, namespace="epistemetry"):
-    """Met when one result moved the target's level by more than `fraction` of the level before it."""
+class RiskRise(Recordable, namespace="epistemetry"):
+    """Met when the target's risk after a result lies in the upper `tail` of what the belief before it predicted: the
+    reading is the predictive probability that the risk after is at least the one found, (1 + k) / (1 + o) over the o
+    predicted risks (`Outcome.level_predicted`) of which k are at least it, which the risk found is exchangeable with
+    under the belief, so a correct belief meets the rule on at most a `tail` share of results.
 
-    fraction: float
+    Upper tail only: a result that leaves the decision less certain than the belief expected is the surprise worth a
+    person's attention, and one that lowers the risk, however far, is the campaign learning, which every measurement is
+    chosen to do (a fall past the predictive is the belief too unsure, `CalibrationDrift`'s lower side). Scale-free,
+    and defined at a risk before of 0, where a shift relative to it is not (GeoffChurch/epistemetry#12). The reading
+    cannot go below 1 / (1 + o), so a tail below that is never met. Also records the change in risk, for a reader."""
+
+    tail: float
 
     def __post_init__(self) -> None:
-        _positive("fraction", self.fraction)
+        if not 0.0 < self.tail < 1.0:
+            raise ValueError(f"tail is a probability in (0, 1), got {self.tail}")
 
     def reading(self, o: Outcome) -> dict[str, float]:
-        if o.level_before == 0:
-            return {"level_shift": math.nan}
-        return {"level_shift": abs(o.level_after - o.level_before) / abs(o.level_before)}
+        k = int((o.level_predicted >= o.level_after).sum())
+        return {"risk_upper_tail": (1 + k) / (1 + o.level_predicted.size),
+                "risk_change": o.level_after - o.level_before}
 
     def met_reading(self, r: Recorded) -> bool:
-        s = r["level_shift"]
-        return s is not None and s > self.fraction
+        p = r["risk_upper_tail"]
+        return p is not None and p <= self.tail
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -186,11 +199,20 @@ class AnyOf(Recordable, namespace="epistemetry"):
 
 
 def outcome(before: LinearGaussian, after: LinearGaussian, take: np.ndarray, *, target: DrawTarget,
-            functionals: Float[np.ndarray, "p n"], rng: np.random.Generator, draws: int,
+            functionals: Float[np.ndarray, "p n"], rng: np.random.Generator, draws: int, outer: int,
             recent_z: Float[np.ndarray, "r"], label: str) -> Outcome:
     """What the rules read after the measurements `take` arrived: `before` the belief that chose them, `after` the
     belief with their values present. Each new value is standardized by its marginal predictive under `before`; the
-    decisions and levels are the target's on `draws` joint draws of the functionals under each belief."""
+    decisions and the level before are the target's on `draws` joint draws of the functionals under each belief.
+
+    The level after and the `outer` levels after the belief before predicted (its preposterior, `before.revise`) are
+    read on ONE set of `draws` draws of what is left unknown after (whose covariance a Gaussian belief fixes before
+    the values arrive): the mean after found, and each mean after predicted, plus the same spread. Read on fresh draws,
+    the level found would differ from every predicted one by its Monte Carlo error alone, and a result that taught
+    nothing would read as above all of them half the time; on shared ones it is exchangeable with them under the
+    belief, so `RiskRise`'s tail is exact."""
+    if outer < 1:
+        raise ValueError(f"outer must be at least 1, got {outer}")
     new = take & ~before.present
     if not after.present[new].all():
         raise ValueError("every measurement of the outcome must be present after it")
@@ -202,7 +224,14 @@ def outcome(before: LinearGaussian, after: LinearGaussian, take: np.ndarray, *, 
     # Each draw decided on its own, one at a time (a target's `decide` reads its draws on axis 0 or -2, so a batch of
     # one-draw sets is not portable across targets): the share agreeing with the decision.
     per_draw = np.stack([np.asarray(target.decide(d_before[i:i + 1])) for i in range(len(d_before))])
+    revision = before.revise(take, functionals)
+    p = len(revision.centre)
+    spread = rng.standard_normal((draws, p)) @ psd_root(revision.cov_after).T
+    means = revision.centre + rng.standard_normal((outer, p)) @ psd_root(revision.shift_cov).T
+    mean_after, _ = after.moments(functionals)
+    # One outcome at a time: an (outer, draws, p) array of them all can outgrow a small job's memory.
+    predicted = np.array([float(target.risk(m + spread)) for m in means])
     return Outcome(label=label, z=z, decided_before=decided, decided_after=target.decide(d_after),
-                   level_before=float(target.risk(d_before)), level_after=float(target.risk(d_after)),
-                   recent_z=np.concatenate([recent_z, z]),
+                   level_before=float(target.risk(d_before)), level_after=float(target.risk(mean_after + spread)),
+                   level_predicted=predicted, recent_z=np.concatenate([recent_z, z]),
                    confidence_before=np.asarray((per_draw == decided).mean(axis=0), dtype=float))

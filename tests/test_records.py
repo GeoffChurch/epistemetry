@@ -21,7 +21,7 @@ from epistemetry.design.decide import (AdoptKeepAsk, AdoptKeepAskByStake, AtLeve
 from epistemetry.design.replay import AsksApart, Design, Exact, Order
 from epistemetry.design.screen import (STOP, Bootstrap, Decision, Judgement, MeanSoFar, NoVeto, ProportionalTo, Running,
                                        SameTarget, Screen, Step, Stopped, ValueOfMoreUnits, VetoBelow)
-from epistemetry.design.escalate import (AnyOf, CalibrationDrift, DecisionChange, LevelShift, SettledFlip, Surprise)
+from epistemetry.design.escalate import (AnyOf, CalibrationDrift, DecisionChange, RiskRise, SettledFlip, Surprise)
 from epistemetry.ratings import spread_priors
 from epistemetry.ratings.spread_priors import PenalizedComplexity, Pooled
 from epistemetry.stats.records import Recordable, revive
@@ -45,7 +45,7 @@ EXAMPLES: tuple[Recordable, ...] = (
     VALUE_STOP, AtLevel(level=0.05, margin=StandardErrors(k=0.0), blocks=10),
     ProbabilisticRegret(epsilon=0.01, delta=0.05, margin=StandardErrors(k=2.0)),
     Observed(rules=(VALUE_STOP, AtLevel(level=0.05, margin=StandardErrors(k=1.0), blocks=10))),
-    Surprise(bound=3.0), DecisionChange(), SettledFlip(confidence=0.9), LevelShift(fraction=0.1),
+    Surprise(bound=3.0), DecisionChange(), SettledFlip(confidence=0.9), RiskRise(tail=0.01),
     CalibrationDrift(window=20, too_sure=0.5, too_unsure=0.9),
     AnyOf(rules=(Surprise(bound=3.0), DecisionChange())),
     NoVeto(), VetoBelow(threshold=-0.1, column=0, call=-1), Exact(), AsksApart(ask=0),

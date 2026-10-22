@@ -10,15 +10,17 @@ import numpy as np
 import pytest
 
 from epistemetry.design.decide import LevelSet, recorded
-from epistemetry.design.escalate import (AnyOf, CalibrationDrift, DecisionChange, LevelShift, Outcome, Surprise,
+from epistemetry.design.escalate import (AnyOf, CalibrationDrift, DecisionChange, Outcome, RiskRise, Surprise,
                                          outcome)
 from epistemetry.stats.belief import LinearGaussian
 
 
-def _outcome(z, *, before=(0,), after=(0,), level_before=1.0, level_after=1.0, recent=()) -> Outcome:
+def _outcome(z, *, before=(0,), after=(0,), level_before=1.0, level_after=1.0, predicted=(1.0,),
+             recent=()) -> Outcome:
     return Outcome(label="m", z=np.array(z, dtype=float), decided_before=np.array(before),
                    decided_after=np.array(after), level_before=level_before, level_after=level_after,
-                   recent_z=np.array(recent, dtype=float), confidence_before=np.ones(len(before)))
+                   level_predicted=np.array(predicted, dtype=float), recent_z=np.array(recent, dtype=float),
+                   confidence_before=np.ones(len(before)))
 
 
 def test_surprise_is_met_when_a_result_is_further_than_its_bound_from_what_the_belief_expected() -> None:
@@ -35,10 +37,20 @@ def test_a_decision_change_is_met_when_any_call_differs_after_the_result() -> No
     assert r == {"decisions_changed": 1.0} and rule.met_reading(recorded(r))
 
 
-def test_a_level_shift_is_met_when_one_result_moves_the_objective_by_more_than_the_fraction() -> None:
-    rule = LevelShift(fraction=0.2)
-    assert not rule.met_reading(recorded(rule.reading(_outcome([0.0], level_before=10.0, level_after=9.0))))
-    assert rule.met_reading(recorded(rule.reading(_outcome([0.0], level_before=10.0, level_after=7.5))))
+def test_a_risk_rise_reads_where_the_risk_after_falls_among_the_risks_after_the_belief_predicted() -> None:
+    """The reading is the predictive probability that the risk after is at least the one found, (1 + k) / (1 + o) over
+    o predicted risks of which k are at least it (the realized risk is exchangeable with them under the belief): met at
+    or below the tail. A fall in risk, however large, reads as the campaign learning."""
+    rule = RiskRise(tail=0.05)
+    predicted = np.linspace(0.1, 0.3, 99)
+    r = rule.reading(_outcome([0.0], level_before=0.3, level_after=0.31, predicted=predicted))
+    assert r == {"risk_upper_tail": pytest.approx(0.01), "risk_change": pytest.approx(0.01)}
+    assert rule.met_reading(recorded(r))
+    fell = rule.reading(_outcome([0.0], level_before=0.3, level_after=0.0, predicted=predicted))
+    assert fell["risk_upper_tail"] == pytest.approx(1.0) and not rule.met_reading(recorded(fell))
+    within = rule.reading(_outcome([0.0], level_before=0.3, level_after=0.2, predicted=predicted))
+    assert not rule.met_reading(recorded(within))
+    assert rule.record() == {"type": "epistemetry.RiskRise", "tail": 0.05}
 
 
 def test_calibration_drift_needs_a_full_window_and_reads_the_rms_of_recent_standardized_errors() -> None:
@@ -73,7 +85,8 @@ def test_a_reading_that_could_not_be_computed_never_escalates() -> None:
     assert not Surprise(bound=3.0).met_reading({"max_abs_z": None})
 
 
-@pytest.mark.parametrize("make", [lambda: Surprise(bound=0.0), lambda: LevelShift(fraction=math.inf),
+@pytest.mark.parametrize("make", [lambda: Surprise(bound=0.0), lambda: RiskRise(tail=0.0), lambda: RiskRise(tail=1.0),
+                                  lambda: RiskRise(tail=math.nan),
                                   lambda: CalibrationDrift(window=0, too_sure=0.5, too_unsure=0.5),
                                   lambda: CalibrationDrift(window=3, too_sure=-1.0, too_unsure=0.5),
                                   lambda: CalibrationDrift(window=3, too_sure=0.5, too_unsure=0.0),
@@ -95,7 +108,7 @@ def test_an_outcome_standardizes_each_result_by_the_belief_before_it_and_compare
     before, after = _one_unit(np.nan, present=False), _one_unit(8.0, present=True)
     take = np.array([True])
     o = outcome(before, after, take, target=LevelSet(threshold=1.0), functionals=np.eye(1),
-                rng=np.random.default_rng(0), draws=4000, recent_z=np.array([0.3]), label="unit 0")
+                rng=np.random.default_rng(0), draws=4000, outer=200, recent_z=np.array([0.3]), label="unit 0")
     assert o.z.tolist() == pytest.approx([4.0])
     assert o.decided_before.tolist() == [False] and o.decided_after.tolist() == [True]
     assert o.level_after < o.level_before
@@ -107,12 +120,13 @@ def test_a_settled_flip_needs_a_call_that_was_confident_before_and_changed() -> 
     from epistemetry.design.escalate import SettledFlip
     rule = SettledFlip(confidence=0.9)
     o = Outcome(label="m", z=np.array([0.0]), decided_before=np.array([1, 0, -1]), decided_after=np.array([1, 1, 1]),
-                level_before=1.0, level_after=1.0, recent_z=np.array([0.0]),
+                level_before=1.0, level_after=1.0, level_predicted=np.ones(1), recent_z=np.array([0.0]),
                 confidence_before=np.array([0.99, 0.95, 0.6]))
     r = rule.reading(o)
     assert r == {"settled_flips": 1.0} and rule.met_reading(recorded(r))     # call 1 flipped at 0.95; call 2 was open
     calm = Outcome(label="m", z=np.array([0.0]), decided_before=np.array([1, 0]), decided_after=np.array([1, 1]),
-                   level_before=1.0, level_after=1.0, recent_z=np.array([0.0]), confidence_before=np.array([0.99, 0.7]))
+                   level_before=1.0, level_after=1.0, level_predicted=np.ones(1), recent_z=np.array([0.0]),
+                   confidence_before=np.array([0.99, 0.7]))
     assert not rule.met_reading(recorded(rule.reading(calm)))
 
 
@@ -121,7 +135,7 @@ def test_an_outcome_records_each_call_s_confidence_before_the_result() -> None:
     level 1 is decided `not above` with probability P(X <= 1) = 0.69."""
     before, after = _one_unit(np.nan, present=False), _one_unit(8.0, present=True)
     o = outcome(before, after, np.array([True]), target=LevelSet(threshold=1.0), functionals=np.eye(1),
-                rng=np.random.default_rng(0), draws=20000, recent_z=np.array([]), label="u")
+                rng=np.random.default_rng(0), draws=20000, outer=50, recent_z=np.array([]), label="u")
     assert o.confidence_before.tolist() == pytest.approx([0.6915], abs=0.01)
 
 
@@ -136,3 +150,72 @@ def test_an_outcome_compares_by_value() -> None:
     assert _outcome([0.5, -1.0], recent=(0.1,)) == _outcome([0.5, -1.0], recent=(0.1,))
     assert _outcome([0.5, -1.0], recent=(0.1,)) != _outcome([0.5, -1.1], recent=(0.1,))
     assert _outcome([0.5], level_before=math.nan) == _outcome([0.5], level_before=math.nan)
+    assert _outcome([0.5], predicted=(0.1, 0.2)) != _outcome([0.5], predicted=(0.1, 0.3))
+
+
+def _noisy_unit(value: float, *, mean: float, var: float) -> LinearGaussian:
+    """One unit with prior N(mean, var), measured once with noise of variance 1 (present when `value` is not nan)."""
+    present = not math.isnan(value)
+    return LinearGaussian(prior_mean=np.array([mean]), prior_cov=np.array([[var]]), rows=np.array([[1.0]]),
+                          values=np.array([value]), noise_cov=np.array([[1.0]]), present=np.array([present]),
+                          predecessor=np.array([-1]))
+
+
+def _risk_rise(value: float, *, mean: float, var: float, threshold: float) -> tuple[Outcome, dict[str, float]]:
+    before, after = _noisy_unit(math.nan, mean=mean, var=var), _noisy_unit(value, mean=mean, var=var)
+    o = outcome(before, after, np.array([True]), target=LevelSet(threshold=threshold), functionals=np.eye(1),
+                rng=np.random.default_rng(0), draws=4000, outer=4000, recent_z=np.array([]), label="u")
+    return o, RiskRise(tail=0.01).reading(o)
+
+
+def test_a_result_that_lowers_the_risk_sharply_does_not_escalate() -> None:
+    """The issue's case (GeoffChurch/epistemetry#12): N(0, 4) against the level 0 at risk 0.5; a reading of 4 moves the
+    mean to 3.2 with sd 0.89, so the risk falls to about 0.0002. Read as a relative shift it is 100%, past any
+    fraction; it is the result a measurement is chosen for, and the belief before it gave the risk after a chance of at
+    least P(|m| <= 3.2) = 0.93 to be as high (m ~ N(0, 3.2), the mean after; more where the risks tie at 0)."""
+    o, r = _risk_rise(4.0, mean=0.0, var=4.0, threshold=0.0)
+    assert o.level_before == pytest.approx(0.5, abs=0.02) and o.level_after < 0.01
+    assert r["risk_upper_tail"] >= 0.9
+    assert not RiskRise(tail=0.01).met_reading(recorded(r))
+
+
+def test_a_risk_far_above_what_the_belief_predicted_escalates() -> None:
+    """N(5, 1) against the level 1, all but decided; a reading of -1 moves the mean to 2 with sd 0.71, so the risk rises
+    to 0.08. The belief before gave the mean after N(5, 0.5), so a risk that high had P(m <= 2) = 1e-5: outside every
+    one of the 4000 outcomes predicted, read at its floor 1 / 4001."""
+    o, r = _risk_rise(-1.0, mean=5.0, var=1.0, threshold=1.0)
+    assert o.level_after == pytest.approx(0.079, abs=0.01)
+    assert r["risk_upper_tail"] == pytest.approx(1 / 4001)
+    assert RiskRise(tail=0.01).met_reading(recorded(r))
+
+
+def test_a_risk_rise_is_read_where_the_level_before_is_zero() -> None:
+    """N(6, 1) against the level 1: no draw of 4000 is below it, so the risk before is 0 and a shift relative to it is
+    undefined. The predictive is not: a reading of 6.5 leaves the risk at 0, as the belief expected (not met); a reading
+    of 0 moves the mean to 3 with sd 0.71, the risk to 0.002, where the belief gave the mean after N(6, 0.5) and so
+    P(m <= 3) = 1e-5 (met)."""
+    calm, r = _risk_rise(6.5, mean=6.0, var=1.0, threshold=1.0)
+    assert calm.level_before == 0.0 and calm.level_after == 0.0
+    assert r["risk_upper_tail"] == pytest.approx(1.0) and not RiskRise(tail=0.01).met_reading(recorded(r))
+    rose, r = _risk_rise(0.0, mean=6.0, var=1.0, threshold=1.0)
+    assert rose.level_before == 0.0 and rose.level_after > 0.0
+    assert r["risk_upper_tail"] <= 2 / 4001
+    assert RiskRise(tail=0.01).met_reading(recorded(r))
+
+
+def test_the_risks_after_are_read_on_the_same_random_numbers_as_the_one_found() -> None:
+    """A measurement that teaches nothing (noise far above the prior) leaves the risk where it was whatever it reads;
+    read on fresh draws the risk found would differ from every predicted one by its Monte Carlo error alone, above
+    them half the time. On the draws they share, it sits among them."""
+    before = LinearGaussian(prior_mean=np.array([0.0]), prior_cov=np.array([[1.0]]), rows=np.array([[1.0]]),
+                            values=np.array([np.nan]), noise_cov=np.array([[1e8]]), present=np.array([False]),
+                            predecessor=np.array([-1]))
+    tails = []
+    for seed in range(20):
+        after = LinearGaussian(prior_mean=np.array([0.0]), prior_cov=np.array([[1.0]]), rows=np.array([[1.0]]),
+                               values=np.array([1e4]), noise_cov=np.array([[1e8]]), present=np.array([True]),
+                               predecessor=np.array([-1]))
+        o = outcome(before, after, np.array([True]), target=LevelSet(threshold=0.3), functionals=np.eye(1),
+                    rng=np.random.default_rng(seed), draws=500, outer=200, recent_z=np.array([]), label="u")
+        tails.append(RiskRise(tail=0.01).reading(o)["risk_upper_tail"])
+    assert min(tails) > 0.01
