@@ -132,9 +132,10 @@ class RiskRise(Recordable, namespace="epistemetry"):
 
     Upper tail only: a result that leaves the decision less certain than the belief expected is the surprise worth a
     person's attention, and one that lowers the risk, however far, is the campaign learning, which every measurement is
-    chosen to do (a fall past the predictive is the belief too unsure, `CalibrationDrift`'s lower side). Scale-free,
-    and defined at a risk before of 0, where a shift relative to it is not (GeoffChurch/epistemetry#12). The reading
-    cannot go below 1 / (1 + o), so a tail below that is never met. Also records the change in risk, for a reader."""
+    chosen to do (a fall past the predictive comes with a result far from what the belief expected, which `Surprise`
+    reads). Scale-free, and defined at a risk before of 0, where a shift relative to it is not
+    (GeoffChurch/epistemetry#12). The reading cannot go below 1 / (1 + o), so a tail below that is never met. Also
+    records the change in risk, for a reader."""
 
     tail: float
 
