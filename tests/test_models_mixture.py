@@ -313,12 +313,13 @@ def test_a_mixture_refuses_responsibilities_that_are_not_a_distribution_over_its
     ok = np.tile([0.7, 0.3], (4, 1))
     # Too few rows: under shape checking (pytest --shapecheck, as CI runs) the annotation's `m` refuses them before the
     # constructor's own check, which is the refusal without it
+    refusal: type[Exception]
     if conftest.SHAPE_CHECKING_OFF is None:
         from jaxtyping import TypeCheckError
-        too_few = pytest.raises(TypeCheckError, match="responsibilities")
+        refusal, why = TypeCheckError, "responsibilities"
     else:
-        too_few = pytest.raises(ValueError, match="one row per observation")
-    with too_few:
+        refusal, why = ValueError, "one row per observation"
+    with pytest.raises(refusal, match=why):
         GaussianMixture(hyperparameters=("p",), tied=(True, False), covariates=cov, function=_location_mixture,
                         responsibilities=ok[:3])
     with pytest.raises(ValueError, match="sums to 1"):
