@@ -19,6 +19,7 @@ from scipy.stats import multivariate_normal, norm
 
 from epistemetry.models.lgm import CarryAll, Design, ExactGaussian, FoldCheapest
 from epistemetry.models.likelihoods import Components, GaussianMixture, KnownVariance, VarianceFunction
+from tests import conftest
 from tests.test_models_exact import OBSERVED_ROWS, THETA, TARGET_ROWS, _declarations, _dense, _units
 
 M = len(OBSERVED_ROWS)
@@ -310,7 +311,14 @@ def test_the_cdf_of_a_held_out_mean_is_its_draws_share_below(kind: str) -> None:
 def test_a_mixture_refuses_responsibilities_that_are_not_a_distribution_over_its_components() -> None:
     cov = _covariates(4, seed=1)
     ok = np.tile([0.7, 0.3], (4, 1))
-    with pytest.raises(ValueError, match="one row per observation"):
+    # Too few rows: under shape checking (pytest --shapecheck, as CI runs) the annotation's `m` refuses them before the
+    # constructor's own check, which is the refusal without it
+    if conftest.SHAPE_CHECKING_OFF is None:
+        from jaxtyping import TypeCheckError
+        too_few = pytest.raises(TypeCheckError, match="responsibilities")
+    else:
+        too_few = pytest.raises(ValueError, match="one row per observation")
+    with too_few:
         GaussianMixture(hyperparameters=("p",), tied=(True, False), covariates=cov, function=_location_mixture,
                         responsibilities=ok[:3])
     with pytest.raises(ValueError, match="sums to 1"):
