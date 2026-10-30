@@ -370,3 +370,24 @@ def test_greedy_batch_prices_its_stop_at_its_target_s_price() -> None:
     greedy_batch(b, np.eye(3), Priced(target=ThreeWay(margin=0.1), price=0.0123), acts, spy, capacity=3,
                  rng=np.random.default_rng(16), outer=64, inner=32, blocks=4)
     assert spy.readings and all(r["price"] == 0.0123 for r in spy.readings)
+
+
+def test_kg_star_and_greedy_batch_value_the_same_on_a_thread_pool_as_serially() -> None:
+    """Each action is valued from its own copy of the random state, so where it is valued (`Threads`, `Serial`)
+    changes no valuation and no pick, and the caller's state moves on alike."""
+    from epistemetry.design.decide import Serial, Threads
+    b, acts = _three_units()
+    runs = []
+    for pool in (Serial(), Threads(workers=3)):
+        rng = np.random.default_rng(16)
+        pick, vals = kg_star(b, np.eye(3), BestArm(), acts, rng=rng, outer=64, inner=32, blocks=4, pool=pool)
+        picks = greedy_batch(b, np.eye(3), Priced(target=ThreeWay(margin=0.1), price=1e-12), acts,
+                             ValueOfInformation(margin=StandardErrors(k=0.0)), capacity=2, rng=rng, outer=64, inner=32, blocks=4, pool=pool)
+        runs.append((pick.label, vals, [(p.action.label, p.valuation) for p in picks], rng.random()))
+    assert runs[0] == runs[1]
+
+
+def test_a_thread_pool_needs_a_worker() -> None:
+    from epistemetry.design.decide import Threads
+    with pytest.raises(ValueError, match="workers"):
+        Threads(workers=0)

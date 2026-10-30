@@ -32,7 +32,9 @@ Every target, stopping rule and escalation rule here records itself as data and 
 `kg_star` values every candidate action on the same random numbers (common random numbers across actions too: each
 revision samples from a copy of one generator), on any `epistemetry.stats.belief.Belief`, which refuses an action it
 cannot take (a `LinearGaussian`: a measurement before its predecessor), and returns the best value per cost with
-every valuation, which is what a stopping rule reads and a ledger records.
+every valuation, which is what a stopping rule reads and a ledger records. Where the actions are valued is a `Pool`
+(`Serial`, or `Threads`: numpy's array work releases the GIL, so a menu's valuations run in parallel), which changes
+no valuation: each is computed from its own copy of the generator, made before any is valued.
 
 STOPPING turns evidence into a flat READING and decides from the reading alone (a consumer's
 `consumer/stopping.py`, generalised from value per call to value per unit cost), so a live run and a replay of its
@@ -43,7 +45,8 @@ from __future__ import annotations
 
 import copy
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any, Generic, Protocol, TypeVar
 
@@ -362,18 +365,60 @@ class Valuation:
     cost: float
 
 
+X = TypeVar("X")
+Y = TypeVar("Y")
+
+
+class Pool(Protocol):
+    """Where a menu's actions are valued: `fn` over `items`, the results in their order."""
+
+    def map(self, fn: Callable[[X], Y], items: Sequence[X]) -> list[Y]: ...
+
+
+@dataclass(frozen=True, kw_only=True)
+class Serial:
+    """One after another, in the caller's thread."""
+
+    def map(self, fn: Callable[[X], Y], items: Sequence[X]) -> list[Y]:
+        return [fn(x) for x in items]
+
+
+@dataclass(frozen=True, kw_only=True)
+class Threads:
+    """On `workers` threads. A valuation is array work that releases the GIL, so with the BLAS held to one thread
+    each (its own threads would contend with these) the menu runs about `workers` times faster: 3.5 times on 4 CPUs
+    for consumer's grid executor (2026-10-30), where 4 BLAS threads alone bought nothing."""
+
+    workers: int
+
+    def __post_init__(self) -> None:
+        if self.workers < 1:
+            raise ValueError(f"a thread pool needs at least one worker, got workers={self.workers}")
+
+    def map(self, fn: Callable[[X], Y], items: Sequence[X]) -> list[Y]:
+        with ThreadPoolExecutor(max_workers=self.workers) as ex:
+            return list(ex.map(fn, items))
+
+
+#: The default pool. Where an action is valued cannot change its valuation, so it is not a parameter of a result.
+SERIAL = Serial()
+
+
 def kg_star(b: Belief[T], functionals: Float[np.ndarray, "p n"], target: DrawTarget, actions: Sequence[Action[T]], *,
-            rng: np.random.Generator, outer: int, inner: int, blocks: int) -> tuple[Action[T], list[Valuation]]:
+            rng: np.random.Generator, outer: int, inner: int, blocks: int,
+            pool: Pool = SERIAL) -> tuple[Action[T], list[Valuation]]:
     """Every action valued from one set of standard draws; the best value per cost first. An action menu holding
     several horizons of one unit set (continue 10 steps, 40, to the end) is KG*: value of information is not concave
-    in the measurements (Frazier & Powell 2010)."""
+    in the measurements (Frazier & Powell 2010). Each action is valued on `pool` from its own copy of `rng`."""
     if not actions:
         raise ValueError("kg_star needs at least one action")
-    vals = []
-    for a in actions:
-        v = value(target, b.revise(a.take, functionals).draws(copy.deepcopy(rng), outer=outer, inner=inner),
-                  blocks=blocks)
-        vals.append(Valuation(label=a.label, value=v.value, se=v.se, cost=a.cost))
+
+    def valued(job: tuple[Action[T], np.random.Generator]) -> Valuation:
+        a, own = job
+        v = value(target, b.revise(a.take, functionals).draws(own, outer=outer, inner=inner), blocks=blocks)
+        return Valuation(label=a.label, value=v.value, se=v.se, cost=a.cost)
+
+    vals = pool.map(valued, [(a, copy.deepcopy(rng)) for a in actions])
     # `rng` itself moves on by one set of standard normal draws, whatever the belief, so a caller's later draws do
     # not depend on what was valued.
     p = functionals.shape[0]
@@ -400,12 +445,12 @@ class Pick:
 
 def greedy_batch(b: Belief[T], functionals: Float[np.ndarray, "p n"], target: PricedTarget,
                  actions: Sequence[Action[T]], stop: StopRule, *, capacity: int, rng: np.random.Generator,
-                 outer: int, inner: int, blocks: int) -> list[Pick]:
+                 outer: int, inner: int, blocks: int, pool: Pool = SERIAL) -> list[Pick]:
     """Fill up to `capacity` slots (free GPUs, say) greedily: each pick the best value per cost given the picks
     before it as pending (`Belief.believe`), until the capacity is full, nothing measures anything new, or `stop` is
-    met on what remains. A Gaussian belief's covariance after a batch does not depend on its outcomes, so the
-    approximation is only in valuing each pick by its own information rather than the batch's joint value. `stop`
-    reads the values at `target`'s price."""
+    met on what remains, each pick's menu valued on `pool`. A Gaussian belief's covariance after a batch does not
+    depend on its outcomes, so the approximation is only in valuing each pick by its own information rather than the
+    batch's joint value. `stop` reads the values at `target`'s price."""
     if capacity < 1:
         raise ValueError(f"capacity must be at least 1, got {capacity}")
     picks: list[Pick] = []
@@ -416,7 +461,7 @@ def greedy_batch(b: Belief[T], functionals: Float[np.ndarray, "p n"], target: Pr
         if not offered:
             break
         best, vals = kg_star(believed, functionals, target, [a for _, a in offered], rng=rng, outer=outer,
-                             inner=inner, blocks=blocks)
+                             inner=inner, blocks=blocks, pool=pool)
         evidence = Evidence(valuations=tuple(vals), target=target, draws=believed.draw(functionals, rng, draws=inner))
         if stop.met_reading(recorded(stop.reading(evidence))):
             break
