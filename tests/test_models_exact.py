@@ -205,6 +205,24 @@ def test_no_single_or_pair_of_further_folds_is_cheaper(draw: bool) -> None:
         assert rule.cost(factors, observed, model.folded | frozenset(more)) >= chosen
 
 
+@pytest.mark.parametrize("draw", [False, True])
+def test_a_folding_s_cost_counts_the_cells_the_model_builds(draw: bool) -> None:
+    """The search counts cells on each factor's rank instead of its key columns (once per factor, not per fold), which
+    must count the cells `_cells` builds for every fold."""
+    from epistemetry.models.lgm import _blocks, _cells, _level_components, _reference_theta
+    model = _wide(draw=draw)
+    factors, observed = model.design.factors, model.observed
+    reference = _reference_theta(factors)
+    components = {f.name: _level_components(f, reference) for f in factors}
+    names = [f.name for f in factors]
+    for k in range(len(names) + 1):
+        for fold in map(frozenset, itertools.combinations(names, k)):
+            _, representative = _cells([f for f in factors if f.name not in fold], observed)
+            blocks = _blocks([f for f in factors if f.name in fold], observed, components)
+            assert FoldCheapest().cost(factors, observed, fold) == (len(representative) ** 3
+                                                                     + sum(len(b) ** 3 for b in blocks))
+
+
 class _FoldTheDraw:
     """A `Folding` that folds the draw alone, so its scaled blocks are exercised whatever the cheapest would be."""
 

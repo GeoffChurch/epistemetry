@@ -641,12 +641,16 @@ class FoldCheapest:
         reference = _reference_theta(factors)
         components = {f.name: _level_components(f, reference) for f in factors}
         by_name = {f.name: f for f in factors}
+        # Each factor's (level, spread, scale) as its rank among them, once: the carried factors' ranks have the
+        # distinct rows their key columns have (`_cells`), at a third of the columns and none restacked per fold.
+        rank = {f.name: _unique_rows(np.column_stack([f.level_of[observed], f.spread_of[observed],
+                                                      f.scale_of[observed]]))[1] for f in factors}
 
         def cost(fold: frozenset[str]) -> int:
-            carried = [f for f in factors if f.name not in fold]
-            _, representative = _cells(carried, observed)
+            carried = [rank[f.name] for f in factors if f.name not in fold]
+            cells = len(_unique_rows(np.column_stack(carried))[0]) if carried else min(len(observed), 1)
             blocks = _blocks([by_name[n] for n in sorted(fold)], observed, components)
-            return len(representative) ** 3 + sum(len(b) ** 3 for b in blocks)
+            return cells ** 3 + sum(len(b) ** 3 for b in blocks)
 
         return cost
 
