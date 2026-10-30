@@ -40,10 +40,16 @@ A = TypeVar("A", contravariant=True)
 
 
 def psd_root(cov: np.ndarray) -> np.ndarray:
-    """L with L L^T = cov: a symmetrised eigendecomposition with negative eigenvalues clipped, since a shift
-    covariance cov_now - cov_after is PSD in exact arithmetic but often low-rank."""
+    """L with L L^T = cov: a symmetrised eigendecomposition V sqrt(w), negative eigenvalues clipped, since a shift
+    covariance cov_now - cov_after is PSD in exact arithmetic but often low-rank. Its columns go in the order of the
+    eigenvalues, so every action's largest shift reads the same random numbers (common random numbers across actions,
+    which `kg_star`'s comparisons rest on; the symmetric root V sqrt(w) V^T gives each unit's its own, and is not used
+    for that reason). Each eigenvector's sign is fixed, its largest entry positive: the eigensolver's signs vary with
+    the BLAS's thread count, and with them every Monte Carlo value of consumer's grid executor between 1 and 4 threads
+    (2026-10-30). Only a repeated eigenvalue's basis is left to the solver."""
     w, V = np.linalg.eigh((cov + cov.T) / 2)
-    return np.asarray(V * np.sqrt(np.clip(w, 0.0, None)))
+    sign = np.sign(V[np.argmax(np.abs(V), axis=0), np.arange(V.shape[1])])
+    return np.asarray(V * np.where(sign == 0.0, 1.0, sign) * np.sqrt(np.clip(w, 0.0, None)))
 
 
 def gaussian_draw(centre: Float[np.ndarray, "p"], cov: Float[np.ndarray, "p p"], rng: np.random.Generator, *,

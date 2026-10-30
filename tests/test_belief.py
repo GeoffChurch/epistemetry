@@ -211,3 +211,22 @@ def test_the_predictive_refuses_a_measurement_before_its_predecessor() -> None:
     take[4] = True
     with pytest.raises(ValueError, match="predecessor"):
         b.predictive(take)
+
+
+def test_the_psd_root_does_not_depend_on_the_eigenvectors_signs() -> None:
+    """Each eigenvector's sign is fixed (its largest entry positive), so a draw does not depend on which signs the
+    eigensolver returns (they vary with the BLAS's thread count), and the columns stay in the eigenvalues' order, so
+    every action's largest shift reads the same random numbers."""
+    from unittest import mock
+
+    from epistemetry.stats.belief import psd_root
+    rng = np.random.default_rng(3)
+    a = rng.normal(size=(5, 3))
+    cov = a @ a.T                                       # rank 3: a shift covariance is often low-rank
+    root = psd_root(cov)
+    np.testing.assert_allclose(root @ root.T, cov, atol=1e-10)
+    w, v = np.linalg.eigh(cov)
+    np.testing.assert_allclose(np.abs(root), np.abs(v) * np.sqrt(np.clip(w, 0.0, None)), atol=1e-12)
+    with mock.patch("numpy.linalg.eigh", return_value=(w, -v)):
+        flipped = psd_root(cov)
+    np.testing.assert_array_equal(flipped, root)
