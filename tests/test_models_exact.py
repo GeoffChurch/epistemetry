@@ -399,3 +399,16 @@ def test_the_reml_fit_needs_every_bound_and_positive_log_scale_bounds() -> None:
                  max_iterations=5)
     with pytest.raises(ValueError, match="log scale names"):
         fit_reml(model, start=truth, lower=lower, upper=upper, log_scale=frozenset({"nope"}), max_iterations=5)
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_the_unique_rows_are_numpy_s_row_unique_in_its_order(seed: int) -> None:
+    """`_unique_rows` (a lexsort) is `np.unique(key, axis=0, return_index=True, return_inverse=True)`'s index and
+    inverse exactly: the rows in lexicographic order, each one's first occurrence, every row's place among them."""
+    from epistemetry.models.lgm import _unique_rows
+    rng = np.random.default_rng(seed)
+    key = rng.integers(-1, 3, size=(500, 4)).astype(np.int64)      # -1: a factor's absent level
+    _, first, inverse = np.unique(key, axis=0, return_index=True, return_inverse=True)
+    got_first, got_inverse = _unique_rows(key)
+    np.testing.assert_array_equal(got_first, first)
+    np.testing.assert_array_equal(got_inverse, np.asarray(inverse).reshape(-1))

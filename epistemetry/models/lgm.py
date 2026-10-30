@@ -531,8 +531,22 @@ def _cells(factors: Sequence[CompiledFactor], observed: Int[np.ndarray, "m"]) ->
                                for a in (f.level_of[observed], f.spread_of[observed], f.scale_of[observed])])
     else:
         key = np.zeros((len(observed), 1), dtype=np.int64)
-    _, first, cell_of = np.unique(key, axis=0, return_index=True, return_inverse=True)
-    return np.asarray(cell_of, dtype=np.int64).reshape(-1), np.asarray(observed[first], dtype=np.int64)
+    first, cell_of = _unique_rows(key)
+    return cell_of, np.asarray(observed[first], dtype=np.int64)
+
+
+def _unique_rows(key: Int[np.ndarray, "m k"]) -> tuple[Int[np.ndarray, "c"], Int[np.ndarray, "m"]]:
+    """`np.unique(key, axis=0, return_index=True, return_inverse=True)`'s index and inverse, by a stable lexsort: the
+    distinct rows in lexicographic order, each one's first occurrence, and every row's place among them. numpy's
+    row-unique sorts the rows as structured records, which made `FoldCheapest`'s search most of a round of consumer's
+    grid executor (16 s of 20, over 963 foldings of 5523 observations)."""
+    order = np.lexsort(key.T[::-1])                     # stable: equal rows keep their order, so the first comes first
+    ranked = key[order]
+    starts = np.ones(len(order), dtype=bool)
+    starts[1:] = np.any(ranked[1:] != ranked[:-1], axis=1)
+    inverse = np.empty(len(order), dtype=np.int64)
+    inverse[order] = np.cumsum(starts) - 1
+    return np.asarray(order[starts], dtype=np.int64), inverse
 
 
 def _level_components(f: CompiledFactor, reference: Mapping[str, float]) -> Int[np.ndarray, "L"]:
