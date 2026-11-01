@@ -1,12 +1,25 @@
-"""One scheduling problem: what to run, in what shape, against every resource it uses
-(docs/superpowers/specs/2026-11-01-joint-scheduling.md; this module is step 1 of its order of work).
+"""One scheduling problem: what to run, and how, against every resource it uses
+(docs/superpowers/specs/2026-11-01-joint-scheduling.md; this module is steps 1 and 2 of its order of work).
 
-THE PROBLEM. Value sources (campaigns) state actions; each action has a menu of SHAPES, alternatives that give the same
-result, each launching one or more jobs (`Launch`: a place and a `Use`, named resource quantities held for a run time).
-An action whose shape launches several jobs is a BUNDLE: its value is the source's for all of them together, which is
-how a value that is not additive (one unmeasured baseline worth nothing, the four worth the most) is stated. Resource
-models own disjoint sets of resource names and answer for them: what is free (`snapshot`), and for one use or a set,
-whether it fits, what it costs and when it is expected to start (`quote`, `fits`).
+THE PROBLEM. Value sources (campaigns) state actions; an action is the measurements it takes, the jobs it launches
+(`Launch`: a place and a `Use`, named resource quantities held for a run time) and its cost. An action launching
+several jobs is a BUNDLE: its value is the source's for all of them together, which is how a value that is not additive
+(one unmeasured baseline worth nothing, the four worth the most) is stated. Resource models own disjoint sets of
+resource names and answer for them: what is free (`snapshot`), and for one use or a set, whether it fits, what it costs
+and when it is expected to start (`quote`, `fits`).
+
+ALTERNATIVES ARE ACTIONS, AND THEIR EQUIVALENCE IS THE BELIEF'S (the spec's decision of 2026-11-01). Two ways to run one
+job (a builder at 1 or 8 CPUs, a run on two card models) are two actions, each its own candidate measurement in the
+statement's belief. Their outcomes share every latent the run's outcome has (in consumer, the seed's line draw, shared
+across arms, and the run's own residual, shared only by alternatives of that run) and differ by an independent deviation
+of variance tau^2, each candidate's own noise (`FactoredGaussian.noise`). With tau small a second alternative tells
+almost nothing once the first is believed, so the solver takes it only when nothing else is worth more: the equivalence
+is soft evidence, and the solver rediscovers it at the bottom of the barrel. A SHARED ERROR MUST BE A LATENT, never each
+alternative's independent noise: alternatives with independent residuals look like fresh seeds and are valued as such.
+tau = 0, which only a typed guarantee licenses, is one measurement both actions name (one take), so once one is believed
+the other adds nothing; never two candidates with no deviation, whose second would be conditioned on a predictive
+variance of zero. tau is the source's required setting, recorded with its belief, and what sets it is what differs
+between the alternatives (the spec's decision 6).
 
 THE PROTOCOLS ARE STRUCTURAL (`typing.Protocol`), so a project implements one without importing epistemetry, and what
 crosses between a source, a model and a solver is a plain record (`epistemetry.stats.records`): a `Statement`, a
@@ -16,13 +29,13 @@ ONE ROUTE: A STATEMENT CARRIES THE SOURCE'S BELIEF (the spec's §2). A source st
 (`StatedBelief`: any `epistemetry.stats.belief.Belief` over boolean masks of its declared measurements, read through
 linear functionals and conditioned by `believe` and `revise`, naming its `Representation` and with a record of its own),
 the rows of its decisions (`functionals`), its candidate actions (each a mask of the measurements it takes, whose rows
-are the belief's, and a shape menu), its jobs underway, its priced target and stop rule, and its horizon. A solver
-values any action given any others taken from that statement alone, with epistemetry's own valuation, never calling the
-source: in process it reads the very belief the source holds (no copy), and across a process boundary the statement's
-record, which revives each belief implementation by its type. How the belief is held (dense, factored; later an
-approximation or a remote one) is the source's Strategy, and the solver cannot tell them apart.
+are the belief's, with its launches and cost), its jobs underway, its priced target and stop rule, and its horizon. A
+solver values any action given any others taken from that statement alone, with epistemetry's own valuation, never
+calling the source: in process it reads the very belief the source holds (no copy), and across a process boundary the
+statement's record, which revives each belief implementation by its type. How the belief is held (dense, factored;
+later an approximation or a remote one) is the source's Strategy, and the solver cannot tell them apart.
 
-THE COMPOSITION RULE (`Composition`). A shape's price is the sum of its models' prices; it fits when every model it
+THE COMPOSITION RULE (`Composition`). An action's price is the sum of its models' prices; it fits when every model it
 uses says so; its start is the latest of their starts (never before now), and it arrives when its last launch ends.
 That rule is only right for independent models, so two models naming one resource are refused when composed: coupled
 resources belong to one model. A model's quote and fit are its own admission rule run as a dry run, never
@@ -32,10 +45,10 @@ that model (`Refusal`), and its rate a canary, never a solver error. Each model'
 start that happened (`StartForecast`), the forecast canary.
 
 THE SOLVER IS A STRATEGY (`Scheduler`), chosen once in configuration. `Decomposed` is today's arrangement made
-explicit: each source solves its own subset problem over action x shape against the models' quotes, greedily as
-`epistemetry.design.decide.greedy_batch` does, and with one shape per action, no price and no delay it picks exactly
-what `greedy_batch` picks. A joint solver over every source's statement (the spec's `JointGreedy`) and an exact one
-for recorded rounds (`Exact`) implement the same Protocol later.
+explicit: each source solves its own subset problem over its actions against the models' quotes, greedily as
+`epistemetry.design.decide.greedy_batch` does, and with no price and no delay it picks exactly what `greedy_batch`
+picks. A joint solver over every source's statement (the spec's `JointGreedy`) and an exact one for recorded rounds
+(`Exact`) implement the same Protocol later.
 
 THE VALUE OF TIME (the spec's §4) is computed, not assumed: an offer arriving at T is valued on the statement's belief
 with the jobs that land no later than T believed (`Belief.believe`), so a delay costs value only when a related result
@@ -55,15 +68,14 @@ import numpy as np
 
 from epistemetry._shape import Float
 from epistemetry._values import ByValue
-from epistemetry.design.decide import (Evidence, PricedTarget, StopRule, Valuation, Value, best_per_cost, recorded,
-                                       value)
+from epistemetry.design.decide import (Evidence, PricedTarget, StopRule, Valuation, best_per_cost, recorded, value)
 from epistemetry.stats.belief import Belief, Representation
 from epistemetry.stats.records import Recordable
 
 #: The `Statement` record's version. A solver reads statements of its own version only, so sources at different
 #: commits and epistemetry versions are solved together exactly when they share it. 2 since step 2: a statement
-#: carries its belief.
-STATEMENT_VERSION = 2
+#: carries its belief. 3 since 2026-11-01: an action is its take, launches and cost, with no shape menu.
+STATEMENT_VERSION = 3
 
 
 # ---- the problem's records -------------------------------------------------------------------------------------------
@@ -94,27 +106,10 @@ class Use(Recordable, namespace="epistemetry"):
 
 @dataclass(frozen=True, kw_only=True)
 class Launch(Recordable, namespace="epistemetry"):
-    """One job of a shape: its use, at a place (a node; a model whose resources have no place ignores it)."""
+    """One job an action launches: its use, at a place (a node; a model whose resources have no place ignores it)."""
 
     where: str
     use: Use
-
-
-@dataclass(frozen=True, kw_only=True)
-class Shape(Recordable, namespace="epistemetry"):
-    """One way to take an action, giving the same result as its other shapes (the source asserts that, and its tests
-    prove it): the jobs it launches, and its `cost` in the source's own cost unit (what the source charges itself,
-    a GPU-second say; under `Decomposed` a model's price is added to it)."""
-
-    label: str
-    cost: float
-    launches: tuple[Launch, ...]
-
-    def __post_init__(self) -> None:
-        if not (math.isfinite(self.cost) and self.cost > 0.0):
-            raise ValueError(f"the cost of shape {self.label!r} must be positive and finite, got {self.cost}")
-        if not self.launches:
-            raise ValueError(f"shape {self.label!r} must launch at least one job")
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -231,7 +226,7 @@ class FixedModel(Recordable, namespace="epistemetry"):
 
 @dataclass(frozen=True, kw_only=True)
 class Quoted:
-    """A shape's composed quote: whether every model fits it now, the sum of their prices, its start (the latest of
+    """An action's composed quote: whether every model fits it now, the sum of their prices, its start (the latest of
     theirs, never before now), its arrival (when its last launch ends), and each launch's quotes by model."""
 
     fits: bool
@@ -271,14 +266,15 @@ class Composition:
             parts.setdefault(owner[r], {})[r] = q
         return {name: Use(amounts=a, runtime=use.runtime) for name, a in parts.items()}
 
-    def quote(self, shape: Shape, *, now: float) -> Quoted:
+    def quote(self, launches: Sequence[Launch], *, now: float) -> Quoted:
+        """The composed quote of an action's launches."""
         owner = self._owners()
         quotes = tuple({name: self.models[name].quote(part, where=launch.where)
-                        for name, part in self._split(launch.use, owner).items()} for launch in shape.launches)
+                        for name, part in self._split(launch.use, owner).items()} for launch in launches)
         starts = [max([now, *(q.start for q in qs.values())]) for qs in quotes]
         return Quoted(fits=all(q.fits for qs in quotes for q in qs.values()),
                       price=sum(q.price for qs in quotes for q in qs.values()), start=max(starts),
-                      arrival=max(s + launch.use.runtime for s, launch in zip(starts, shape.launches, strict=True)),
+                      arrival=max(s + launch.use.runtime for s, launch in zip(starts, launches, strict=True)),
                       quotes=quotes)
 
     def refusing(self, launches: Sequence[Launch]) -> tuple[str, ...]:
@@ -317,17 +313,21 @@ class StatedBelief(Belief[np.ndarray], Protocol):
 @dataclass(frozen=True, eq=False, kw_only=True)
 class Action(ByValue, Recordable, namespace="epistemetry"):
     """A candidate action of a statement: `take`, the measurements it adds (a boolean mask over its belief's declared
-    measurements, whose rows are the belief's), and its shape menu. A bundle is an action whose take covers several
-    jobs and whose shapes launch them all."""
+    measurements, whose rows are the belief's), the jobs it launches, and its `cost` in the source's own cost unit
+    (what the source charges itself, a GPU-second say; under `Decomposed` a model's price is added to it). A bundle is
+    an action whose take covers several jobs and which launches them all. Another way to run the same job is another
+    action, its equivalence to this one stated in the belief (the module's doc)."""
 
     label: str
     take: np.ndarray
-    shapes: tuple[Shape, ...]
+    cost: float
+    launches: tuple[Launch, ...]
 
     def __post_init__(self) -> None:
-        labels = [s.label for s in self.shapes]
-        if not labels or len(set(labels)) != len(labels):
-            raise ValueError(f"action {self.label!r} must offer one or more shapes, each labelled once; got {labels}")
+        if not (math.isfinite(self.cost) and self.cost > 0.0):
+            raise ValueError(f"the cost of action {self.label!r} must be positive and finite, got {self.cost}")
+        if not self.launches:
+            raise ValueError(f"action {self.label!r} must launch at least one job")
 
 
 @dataclass(frozen=True, eq=False, kw_only=True)
@@ -390,11 +390,10 @@ class ValueSource(Protocol):
 
 @dataclass(frozen=True, kw_only=True)
 class _Offer:
-    """One (action, shape) a step offers: its cost (the shape's own plus its models' price) and the moment its result
-    is expected to arrive."""
+    """One action a step offers: its cost (the action's own plus its models' price) and the moment its result is
+    expected to arrive."""
 
     action: str
-    shape: str
     cost: float
     arrival: float
 
@@ -404,7 +403,6 @@ class Valued(Recordable, namespace="epistemetry"):
     """An offer's value to its source, in the source's own units, and the value's Monte Carlo standard error."""
 
     action: str
-    shape: str
     value: float
     se: float
     cost: float
@@ -422,14 +420,14 @@ class Appraisal(Recordable, namespace="epistemetry"):
 
 @dataclass(frozen=True, kw_only=True)
 class Chosen(Recordable, namespace="epistemetry"):
-    """An (action, shape) a solver chose for a source: the shape, each launch's quotes by model, the composed price,
-    start and arrival, and its value and cost (the shape's own plus the price) when chosen. It starts now when every
+    """An action a solver chose for a source: what it launches, each launch's quotes by model, the composed price,
+    start and arrival, and its value and cost (the action's own plus the price) when chosen. It starts now when every
     quote fits (`fits_now`); otherwise it is chosen to wait for its expected start, which commits to nothing, since the
     next round solves again."""
 
     source: str
     action: str
-    shape: Shape
+    launches: tuple[Launch, ...]
     quotes: tuple[Mapping[str, Quote], ...]
     price: float
     start: float
@@ -464,11 +462,12 @@ class Scheduler(Protocol):
 @dataclass(frozen=True, kw_only=True)
 class Decomposed:
     """Today's arrangement, made explicit (the spec's §6.1): each source, alone and against the same quotes, solves
-    its own subset problem over action x shape, greedily as `epistemetry.design.decide.greedy_batch` does. Each step
-    offers every remaining (action, shape) that fits beside what this source has already launched this round (one
-    whose quote does not fit now is offered to wait for its expected start), at its shape's cost plus its models'
-    price, and picks the best value per cost (the first among ties) unless the source's stop is met. Sources are not
-    compared, so it needs no exchange rate; arbitrating between them is each model's own rule.
+    its own subset problem over its actions, greedily as `epistemetry.design.decide.greedy_batch` does. Each step
+    offers every remaining action that fits beside what this source has already launched this round (one whose quote
+    does not fit now is offered to wait for its expected start), at its own cost plus its models' price, and picks the
+    best value per cost (the first among ties) unless the source's stop is met. Sources are not compared, so it needs
+    no exchange rate; arbitrating between them is each model's own rule. Alternatives of one job are actions like any
+    other, and the belief says what a second one is worth beside the first (the module's doc).
 
     Values come from the statement's belief, with the value of time (the spec's §4): an offer arriving at T is valued
     (`epistemetry.design.decide.value` of its action's revision) on the belief with the jobs expected to land no later
@@ -494,18 +493,15 @@ class Decomposed:
             raise ValueError(f"source {st.source!r} states version {st.version}; this solver reads version "
                              f"{STATEMENT_VERSION}")
         menu = {a.label: a for a in st.actions}
-        shapes = {(a.label, s.label): s for a in st.actions for s in a.shapes}
-        quoted = {k: self.models.quote(s, now=now) for k, s in shapes.items()}
+        quoted = {a.label: self.models.quote(a.launches, now=now) for a in st.actions}
         remaining = list(menu)
         chosen: list[Chosen] = []
         launched: list[Launch] = []
         appraisals: list[Appraisal] = []
         stopped = False
         while True:
-            offers = [_Offer(action=a, shape=s.label, cost=s.cost + quoted[a, s.label].price,
-                             arrival=quoted[a, s.label].arrival)
-                      for a in remaining for s in menu[a].shapes
-                      if not quoted[a, s.label].fits or self.models.fits([*launched, *s.launches])]
+            offers = [_Offer(action=a, cost=menu[a].cost + quoted[a].price, arrival=quoted[a].arrival)
+                      for a in remaining if not quoted[a].fits or self.models.fits([*launched, *menu[a].launches])]
             if not offers:
                 break
             jobs = (*st.underway, *(Underway(label=c.action, take=menu[c.action].take, finish=c.arrival)
@@ -517,14 +513,14 @@ class Decomposed:
                 break
             if not ap.valued:
                 break
-            v = ap.valued[best_per_cost([Valuation(label=f"{x.action}/{x.shape}", value=x.value, se=x.se,
-                                                   cost=x.cost) for x in ap.valued])]
-            q, shape = quoted[v.action, v.shape], shapes[v.action, v.shape]
-            chosen.append(Chosen(source=st.source, action=v.action, shape=shape, quotes=q.quotes, price=q.price,
+            v = ap.valued[best_per_cost([Valuation(label=x.action, value=x.value, se=x.se, cost=x.cost)
+                                         for x in ap.valued])]
+            q, launches = quoted[v.action], menu[v.action].launches
+            chosen.append(Chosen(source=st.source, action=v.action, launches=launches, quotes=q.quotes, price=q.price,
                                  start=q.start, arrival=q.arrival, value=v.value, se=v.se, cost=v.cost))
             remaining.remove(v.action)
             if q.fits:
-                launched.extend(shape.launches)
+                launched.extend(launches)
         return Plan(statement=st, appraisals=tuple(appraisals), chosen=tuple(chosen), stopped=stopped)
 
     def _appraise(self, st: Statement, offers: Sequence[_Offer], *, jobs: Sequence[Underway],
@@ -537,33 +533,26 @@ class Decomposed:
         if not offered:
             return Appraisal(valued=(), stop=False)
         entry = copy.deepcopy(rng)
-        # An offer is valued on the belief with the jobs that land no later than it does believed (`landed`), so
-        # offers that no landing separates share one valuation, and one step costs a valuation per action and
-        # distinct `landed` among its shapes' arrivals.
+        # An offer is valued on the belief with the jobs that land no later than it does believed (`landed`); offers
+        # landing after the same jobs share that conditioned belief.
         conditioned: dict[tuple[int, ...], Belief[np.ndarray]] = {tuple(range(len(jobs))): believed}
-        values: dict[tuple[str, tuple[int, ...]], Value] = {}
         valued = []
         for o in offered:
             if not _within(o.arrival, st.horizon):
-                valued.append(Valued(action=o.action, shape=o.shape, value=0.0, se=0.0, cost=o.cost,
-                                     arrival=o.arrival))
+                valued.append(Valued(action=o.action, value=0.0, se=0.0, cost=o.cost, arrival=o.arrival))
                 continue
             landed = tuple(i for i, j in enumerate(jobs) if j.finish <= o.arrival)
             if landed not in conditioned:
                 conditioned[landed] = _believed(st.belief, [jobs[i].take for i in landed])
-            if (o.action, landed) not in values:
-                values[o.action, landed] = value(st.target, conditioned[landed].revise(
-                    takes[o.action], st.functionals).draws(copy.deepcopy(entry), outer=self.outer, inner=self.inner),
-                    blocks=self.blocks)
-            v = values[o.action, landed]
-            valued.append(Valued(action=o.action, shape=o.shape, value=v.value, se=v.se, cost=o.cost,
-                                 arrival=o.arrival))
+            v = value(st.target, conditioned[landed].revise(takes[o.action], st.functionals).draws(
+                copy.deepcopy(entry), outer=self.outer, inner=self.inner), blocks=self.blocks)
+            valued.append(Valued(action=o.action, value=v.value, se=v.se, cost=o.cost, arrival=o.arrival))
         # `rng` moves on by one set of standard draws, as `kg_star`'s does, whatever was valued.
         p = st.functionals.shape[0]
         rng.standard_normal((self.outer, p))
         rng.standard_normal((self.inner, p))
-        evidence = Evidence(valuations=tuple(Valuation(label=f"{x.action}/{x.shape}", value=x.value, se=x.se,
-                                                       cost=x.cost) for x in valued),
+        evidence = Evidence(valuations=tuple(Valuation(label=x.action, value=x.value, se=x.se, cost=x.cost)
+                                             for x in valued),
                             target=st.target, draws=believed.draw(st.functionals, rng, draws=self.inner))
         return Appraisal(valued=tuple(valued), stop=st.stop.met_reading(recorded(st.stop.reading(evidence))))
 
@@ -590,7 +579,6 @@ class Refusal(Recordable, namespace="epistemetry"):
 
     source: str
     action: str
-    shape: str
     quoted_at: float
     refused_at: float
     models: tuple[str, ...]
@@ -616,13 +604,13 @@ def admit(plans: Sequence[Plan], *, models: Composition, at: float) -> Admission
         for c in plan.chosen:
             if not c.fits_now():
                 continue
-            refusing = models.refusing([*held, *c.shape.launches])
+            refusing = models.refusing([*held, *c.launches])
             if refusing:
-                refused.append(Refusal(source=c.source, action=c.action, shape=c.shape.label,
-                                       quoted_at=plan.statement.at, refused_at=at, models=refusing))
+                refused.append(Refusal(source=c.source, action=c.action, quoted_at=plan.statement.at, refused_at=at,
+                                       models=refusing))
             else:
                 launched.append(c)
-                held.extend(c.shape.launches)
+                held.extend(c.launches)
     return Admission(at=at, launched=tuple(launched), refused=tuple(refused))
 
 
@@ -641,7 +629,6 @@ class StartForecast(Recordable, namespace="epistemetry"):
 
     source: str
     action: str
-    shape: str
     where: str
     model: str
     quoted_at: float
@@ -651,9 +638,9 @@ class StartForecast(Recordable, namespace="epistemetry"):
 
 def forecasts(chosen: Chosen, *, quoted_at: float, actual: float) -> tuple[StartForecast, ...]:
     """One record per launch and model of a chosen job that started at `actual`, quoted in the round at `quoted_at`."""
-    return tuple(StartForecast(source=chosen.source, action=chosen.action, shape=chosen.shape.label,
-                               where=launch.where, model=name, quoted_at=quoted_at, quoted=q.start, actual=actual)
-                 for launch, qs in zip(chosen.shape.launches, chosen.quotes, strict=True)
+    return tuple(StartForecast(source=chosen.source, action=chosen.action, where=launch.where, model=name,
+                               quoted_at=quoted_at, quoted=q.start, actual=actual)
+                 for launch, qs in zip(chosen.launches, chosen.quotes, strict=True)
                  for name, q in qs.items())
 
 

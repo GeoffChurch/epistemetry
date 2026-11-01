@@ -300,7 +300,14 @@ class FactoredGaussian(ByValue, Recordable, namespace="epistemetry"):
     latent space: taking k candidates is a rank-k update of `cov` (`believe`, `revise`), and nothing m x m is formed.
     The latent belief is the posterior given the candidates already taken (`present`), whose values it has absorbed, so
     taking one again adds nothing. Errors shared between candidates (a later forecast nested in an earlier one) are
-    latents of their own here; a model whose errors are correlated otherwise is the dense `LinearGaussian`'s."""
+    latents of their own here; a model whose errors are correlated otherwise is the dense `LinearGaussian`'s.
+
+    So are alternatives of one run (two ways to run one job, offered as two actions: `epistemetry.design.schedule`):
+    each is its own candidate, loading on every latent the run's outcome loads on, the run's own residual included as
+    a latent shared only by its alternatives, and its `noise` is only its own deviation from the others, tau^2. Never
+    give each alternative the run's residual as independent noise: a second alternative would then look like a fresh
+    run and be valued as one. tau = 0 is one candidate both actions take, not two with no noise, whose second would be
+    conditioned on a predictive variance of zero."""
 
     mean: Float[np.ndarray, "p"]
     cov: Float[np.ndarray, "p p"]

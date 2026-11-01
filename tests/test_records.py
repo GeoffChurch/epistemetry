@@ -23,7 +23,7 @@ from epistemetry.design.screen import (STOP, Bootstrap, Decision, Judgement, Mea
                                        SameTarget, Screen, Step, Stopped, ValueOfMoreUnits, VetoBelow)
 from epistemetry.design.escalate import (AnyOf, CalibrationDrift, DecisionChange, RiskRise, SettledFlip, Surprise)
 from epistemetry.design.schedule import (STATEMENT_VERSION, Action, Admission, Appraisal, Capacity, Chosen,
-                                         FixedModel, Launch, Plan, Quote, Refusal, Shape, StartForecast, Statement,
+                                         FixedModel, Launch, Plan, Quote, Refusal, StartForecast, Statement,
                                          Underway, Use, Valued)
 from epistemetry.ratings import spread_priors
 from epistemetry.ratings.spread_priors import PenalizedComplexity, Pooled
@@ -44,7 +44,6 @@ POLICY = ValueOfMoreUnits(belief=Bootstrap(), functionals=((1.0, 0.0), (0.0, 1.0
                           floor=5, outer=200, inner=50, blocks=10, draws=1000)
 
 USE = Use(amounts={"cards": 1.0, "cpus": 8.0}, runtime=6.0)
-SHAPE = Shape(label="8cpu", cost=48.0, launches=(Launch(where="n1", use=USE),))
 CAPACITY = Capacity(at=100.0, free={"n1": {"cards": 2.0, "cpus": 16.0}})
 #: Two units, the first measured; a later forecast of each, nested in its first, yet to take.
 DENSE = LinearGaussian(prior_mean=np.zeros(2), prior_cov=np.array([[1.0, 0.5], [0.5, 1.0]]),
@@ -54,13 +53,14 @@ DENSE = LinearGaussian(prior_mean=np.zeros(2), prior_cov=np.array([[1.0, 0.5], [
 FACTORED = FactoredGaussian(mean=np.array([0.3, -0.1]), cov=np.array([[1.0, 0.2], [0.2, 0.5]]),
                             loadings=np.array([[1.0, 0.0], [0.5, 0.5], [0.0, 1.0]]), noise=np.array([0.1, 0.2, 0.3]),
                             present=np.array([True, False, False]))
-ACTION = Action(label="a", take=np.array([False, False, True, False]), shapes=(SHAPE,))
+LAUNCH = Launch(where="n1", use=USE)
+ACTION = Action(label="a", take=np.array([False, False, True, False]), cost=48.0, launches=(LAUNCH,))
 UNDERWAY = Underway(label="b", take=np.array([False, True, False, False]), finish=110.0)
 STATEMENT = Statement(source="c", version=STATEMENT_VERSION, at=100.0, horizon=None, belief=DENSE,
                       functionals=np.eye(2), target=Priced(target=BestArm(), price=1e-4), stop=VALUE_STOP,
                       actions=(ACTION,), underway=(UNDERWAY,))
-VALUED = Valued(action="a", shape="8cpu", value=0.01, se=0.001, cost=48.5, arrival=106.0)
-CHOSEN = Chosen(source="c", action="a", shape=SHAPE, quotes=({"gpu": Quote(fits=True, price=0.5, start=100.0)},),
+VALUED = Valued(action="a", value=0.01, se=0.001, cost=48.5, arrival=106.0)
+CHOSEN = Chosen(source="c", action="a", launches=(LAUNCH,), quotes=({"gpu": Quote(fits=True, price=0.5, start=100.0)},),
                 price=0.5, start=100.0, arrival=106.0, value=0.01, se=0.001, cost=48.5)
 
 #: One instance of every recordable configuration class, nested ones included.
@@ -87,16 +87,16 @@ EXAMPLES: tuple[Recordable, ...] = (
             want={0: (4, 1, 0, 3, 2)}),
     Stopped(decisions=(Decision(at=5, arm_units=(5, 5), live=frozenset({0, 1}), judgement=JUDGED),),
             arm_units=(5, 9), vetoed={0: -1}, calls=((-1,), (1,))),
-    USE, Launch(where="n1", use=USE), SHAPE, Quote(fits=True, price=0.5, start=100.0), CAPACITY,
+    USE, LAUNCH, Quote(fits=True, price=0.5, start=100.0), CAPACITY,
     FixedModel(owned=frozenset({"cards", "cpus"}), capacity=CAPACITY, prices={"cards": 0.5, "cpus": 0.0},
                later={"n1": 150.0}),
     DENSE, FACTORED, Representation(kind="dense", exact=True, settings={}), ACTION, UNDERWAY, STATEMENT, VALUED,
     Appraisal(valued=(VALUED,), stop=False), CHOSEN,
     Plan(statement=STATEMENT, appraisals=(Appraisal(valued=(VALUED,), stop=False),), chosen=(CHOSEN,), stopped=False),
-    Admission(at=101.0, launched=(CHOSEN,), refused=(Refusal(source="c", action="b", shape="8cpu", quoted_at=100.0,
+    Admission(at=101.0, launched=(CHOSEN,), refused=(Refusal(source="c", action="b", quoted_at=100.0,
                                                              refused_at=101.0, models=("gpu",)),)),
-    Refusal(source="c", action="b", shape="8cpu", quoted_at=100.0, refused_at=101.0, models=("gpu",)),
-    StartForecast(source="c", action="a", shape="8cpu", where="n1", model="gpu", quoted_at=100.0, quoted=100.0,
+    Refusal(source="c", action="b", quoted_at=100.0, refused_at=101.0, models=("gpu",)),
+    StartForecast(source="c", action="a", where="n1", model="gpu", quoted_at=100.0, quoted=100.0,
                   actual=104.0),
 )
 

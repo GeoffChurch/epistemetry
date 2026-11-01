@@ -11,9 +11,9 @@ import numpy as np
 import pytest
 
 from epistemetry.design.decide import (Action as DecideAction, BestArm, Priced, PricedTarget, StandardErrors,
-                                       StopRule, ThreeWay, ValueOfInformation, greedy_batch)
+                                       StopRule, ThreeWay, ValueOfInformation, greedy_batch, value)
 from epistemetry.design.schedule import (STATEMENT_VERSION, Action, Capacity, Composition, Decomposed, FixedModel,
-                                         Launch, Plan, Quote, Refusal, Shape, StatedBelief, Statement, Underway, Use, admit,
+                                         Launch, Plan, Quote, Refusal, StatedBelief, Statement, Underway, Use, admit,
                                          admits, forecasts, refusal_rate, start_errors)
 from epistemetry.stats.belief import FactoredGaussian, LinearGaussian, Representation
 from epistemetry.stats.records import revive
@@ -35,12 +35,13 @@ def _disk(*, gb: float, gb_price: float = 0.0, later: float = NOW + 80.0) -> Fix
                       prices={"gb_disk": gb_price}, later={"store": later})
 
 
-def _shape(label: str, *, cost: float = 1.0, cards: float = 1.0, cpus: float = 1.0, runtime: float = 10.0,
-           gb: float | None = None) -> Shape:
+def _launches(*, cards: float = 1.0, cpus: float = 1.0, runtime: float = 10.0, gb: float | None = None,
+              ) -> tuple[Launch, ...]:
+    """One job on a card and CPUs of node n1, and with `gb` a second holding disk on the store."""
     launches = [Launch(where="n1", use=Use(amounts={"cards": cards, "cpus": cpus}, runtime=runtime))]
     if gb is not None:
         launches.append(Launch(where="store", use=Use(amounts={"gb_disk": gb}, runtime=runtime)))
-    return Shape(label=label, cost=cost, launches=tuple(launches))
+    return tuple(launches)
 
 
 # ---- the fixed model: its quote and its fit are one admission rule -------------------------------------------------
@@ -81,37 +82,37 @@ def test_a_fixed_model_refuses_what_it_does_not_own_or_know() -> None:
                    prices={"cards": 0.0}, later={"n1": NOW})
 
 
-def test_a_use_and_a_shape_are_checked_where_they_are_made() -> None:
+def test_a_use_and_an_action_are_checked_where_they_are_made() -> None:
     with pytest.raises(ValueError, match="runtime"):
         Use(amounts={"cards": 1}, runtime=-1.0)
     with pytest.raises(ValueError, match="amount"):
         Use(amounts={"cards": -1}, runtime=1.0)
     with pytest.raises(ValueError, match="cost"):
-        Shape(label="s", cost=0.0, launches=(Launch(where="n1", use=Use(amounts={"cards": 1}, runtime=1.0)),))
+        Action(label="a", take=np.ones(1, dtype=bool), cost=0.0, launches=_launches())
     with pytest.raises(ValueError, match="launch"):
-        Shape(label="s", cost=1.0, launches=())
+        Action(label="a", take=np.ones(1, dtype=bool), cost=1.0, launches=())
 
 
 # ---- the composition rule ------------------------------------------------------------------------------------------
 
 def test_prices_add_every_model_must_fit_and_the_start_is_the_latest() -> None:
     models = Composition(models={"gpu": _gpu(cards=1, cpus=8, card_price=0.5), "disk": _disk(gb=10, gb_price=0.1)})
-    q = models.quote(_shape("s", gb=4.0, runtime=6.0), now=NOW)
+    q = models.quote(_launches(gb=4.0, runtime=6.0), now=NOW)
     assert q.price == pytest.approx(0.5 * 6.0 + 0.1 * 4.0 * 6.0)
     assert q.fits and q.start == NOW and q.arrival == NOW + 6.0
     assert q.quotes == ({"gpu": Quote(fits=True, price=3.0, start=NOW)},
                         {"disk": Quote(fits=True, price=0.1 * 4.0 * 6.0, start=NOW)})
-    full = models.quote(_shape("s", gb=40.0, runtime=6.0), now=NOW)               # the disk refuses
+    full = models.quote(_launches(gb=40.0, runtime=6.0), now=NOW)                 # the disk refuses
     assert not full.fits and full.start == NOW + 80.0 and full.arrival == NOW + 86.0
-    assert models.fits(_shape("s", gb=4.0).launches) and not models.fits(_shape("s", gb=40.0).launches)
-    assert models.refusing(_shape("s", gb=40.0).launches + _shape("t").launches) == ("disk", "gpu")
+    assert models.fits(_launches(gb=4.0)) and not models.fits(_launches(gb=40.0))
+    assert models.refusing(_launches(gb=40.0) + _launches()) == ("disk", "gpu")
 
 
 def test_a_start_is_never_before_now() -> None:
     """A model's snapshot is read before the round: a fitting quote's start is the snapshot's moment, and a job
     cannot start in the past."""
     models = Composition(models={"gpu": _gpu(cards=1, cpus=8, at=NOW - 30.0)})
-    assert models.quote(_shape("s", runtime=6.0), now=NOW).start == NOW
+    assert models.quote(_launches(runtime=6.0), now=NOW).start == NOW
 
 
 def test_two_models_owning_one_resource_are_refused_when_composed() -> None:
@@ -124,13 +125,13 @@ def test_two_models_owning_one_resource_are_refused_when_composed() -> None:
 def test_a_resource_no_model_owns_is_refused() -> None:
     models = Composition(models={"gpu": _gpu(cards=1, cpus=8)})
     with pytest.raises(ValueError, match="gb_disk"):
-        models.quote(_shape("s", gb=1.0), now=NOW)
+        models.quote(_launches(gb=1.0), now=NOW)
     with pytest.raises(ValueError, match="gb_disk"):
-        models.fits(_shape("s", gb=1.0).launches)
+        models.fits(_launches(gb=1.0))
 
 
 def test_the_problem_s_records_revive() -> None:
-    for x in (_shape("s", gb=2.0), Quote(fits=True, price=0.0, start=NOW), _gpu(cards=1, cpus=8),
+    for x in (*_launches(gb=2.0), Quote(fits=True, price=0.0, start=NOW), _gpu(cards=1, cpus=8),
               Capacity(at=NOW, free={"n1": {"cards": 1.0}})):
         assert revive(x.record()) == x
 
@@ -179,10 +180,12 @@ def _units(seed: int, n: int = 5) -> LinearGaussian:
                           predecessor=np.concatenate([np.full(n, -1), np.arange(n)]))
 
 
-def _one_card(cost: float) -> tuple[Shape, ...]:
-    """The single shape of today's actions: a card, no run time (so nothing is waited for), at the action's cost."""
-    return (Shape(label="only", cost=cost, launches=(Launch(where="n1", use=Use(amounts={"cards": 1.0},
-                                                                                   runtime=0.0)),)),)
+ONE_CARD = (Launch(where="n1", use=Use(amounts={"cards": 1.0}, runtime=0.0)),)
+"""What today's actions launch: one job on a card, no run time (so nothing is waited for)."""
+
+
+def _on_a_card(label: str, take: np.ndarray, cost: float) -> Action:
+    return Action(label=label, take=take, cost=cost, launches=ONE_CARD)
 
 
 def _cards(n: float) -> Composition:
@@ -194,8 +197,8 @@ COSTS = (1.0, 1.5, 2.0, 1.2, 3.0)
 
 
 def _anchor_statement(seed: int, target: PricedTarget) -> Statement:
-    return _statement(_units(seed), [Action(label=f"u{u}", take=np.arange(10) == 5 + u, shapes=_one_card(COSTS[u]))
-                                     for u in range(5)], functionals=np.eye(5), target=target)
+    return _statement(_units(seed), [_on_a_card(f"u{u}", np.arange(10) == 5 + u, COSTS[u]) for u in range(5)],
+                      functionals=np.eye(5), target=target)
 
 
 @pytest.mark.parametrize(("seed", "capacity", "target"), [
@@ -205,7 +208,7 @@ def _anchor_statement(seed: int, target: PricedTarget) -> Statement:
     (3, 5, Priced(target=BestArm(), price=0.02)),                  # the stop is met before the capacity is full
 ])
 def test_decomposed_picks_what_greedy_batch_picks(seed: int, capacity: int, target: PricedTarget) -> None:
-    """One shape per action, zero prices, no delay and no horizon: the same picks, in the same order, at the same
+    """One action per job, zero prices, no delay and no horizon: the same picks, in the same order, at the same
     values, on the same random numbers (the no-behaviour-change anchor), valued from the statement's belief."""
     b = _units(seed)
     takes = [np.arange(10) == 5 + u for u in range(5)]
@@ -225,7 +228,7 @@ def test_decomposed_picks_what_greedy_batch_picks(seed: int, capacity: int, targ
 
 def test_the_solver_reads_the_statement_s_belief_in_process_with_no_copy() -> None:
     b = _units(0)
-    st = _statement(b, [Action(label="u0", take=np.arange(10) == 5, shapes=_one_card(1.0))], functionals=np.eye(5))
+    st = _statement(b, [_on_a_card("u0", np.arange(10) == 5, 1.0)], functionals=np.eye(5))
     assert st.belief is b
 
 
@@ -246,17 +249,14 @@ def test_a_statement_records_its_belief_and_menu_and_revives_to_the_same_picks()
 def test_a_statement_is_checked_against_its_belief_where_it_is_made() -> None:
     b = _independent([1.0, 1.0])
     with pytest.raises(ValueError, match="mask"):
-        _statement(b, [Action(label="a", take=np.ones(3, dtype=bool), shapes=_one_card(1.0))], functionals=np.eye(2))
+        _statement(b, [_on_a_card("a", np.ones(3, dtype=bool), 1.0)], functionals=np.eye(2))
     with pytest.raises(ValueError, match="labelled once"):
-        _statement(b, [Action(label="a", take=_measures(2, 0), shapes=_one_card(1.0)),
-                       Action(label="a", take=_measures(2, 1), shapes=_one_card(1.0))], functionals=np.eye(2))
-    with pytest.raises(ValueError, match="shape"):
-        Action(label="a", take=_measures(2, 0), shapes=())
+        _statement(b, [_on_a_card("a", _measures(2, 0), 1.0), _on_a_card("a", _measures(2, 1), 1.0)],
+                   functionals=np.eye(2))
 
 
 def test_a_solver_refuses_a_statement_of_another_version() -> None:
-    st = _statement(_independent([1.0, 1.0]), [Action(label="a", take=_measures(2, 0), shapes=_one_card(1.0))],
-                    functionals=np.eye(2))
+    st = _statement(_independent([1.0, 1.0]), [_on_a_card("a", _measures(2, 0), 1.0)], functionals=np.eye(2))
     old = Statement(source="old", version=STATEMENT_VERSION + 1, at=NOW, horizon=None, belief=st.belief,
                     functionals=st.functionals, target=st.target, stop=st.stop, actions=st.actions, underway=())
     with pytest.raises(ValueError, match="version"):
@@ -282,19 +282,20 @@ def _joint_predictive(fac: FactoredGaussian, functionals: np.ndarray) -> tuple[L
 def test_dense_and_factored_representations_of_one_model_value_and_pick_alike() -> None:
     """A linear-Gaussian model held three ways (dense over its latents, factored, and the dense joint predictive of
     its candidates and decisions): the same values to float tolerance, and the same picks, with a job underway that
-    lands before the slower shapes arrive, so the redundancy conditioning is exercised too."""
+    lands before the slower alternatives arrive, so the redundancy conditioning is exercised too. Each candidate is
+    offered two ways, at once on a card or later and cheaper, two actions naming one measurement (the exact case)."""
     dense = _latent_model(7, p=6, m=12, taken=4)
     fac = _factored(dense)
     F = np.random.default_rng(8).normal(size=(3, 6))
     fresh = FactoredGaussian(mean=fac.mean, cov=fac.cov, loadings=fac.loadings, noise=fac.noise,
                              present=np.zeros(12, dtype=bool))
     joint, G = _joint_predictive(fresh, F)
-    slow = Shape(label="slow", cost=1.0, launches=(Launch(where="n1", use=Use(amounts={"cards": 1.0},
-                                                                               runtime=10.0)),))
+    slow = (Launch(where="n1", use=Use(amounts={"cards": 1.0}, runtime=10.0)),)
 
     def stated(belief: StatedBelief, functionals: np.ndarray) -> Statement:
-        actions = [Action(label=f"c{j}", take=_measures(12, j), shapes=(*_one_card(1.0 + 0.1 * j), slow))
-                   for j in range(5, 12)]
+        actions = [a for j in range(5, 12) for a in (
+            _on_a_card(f"c{j}", _measures(12, j), 1.0 + 0.1 * j),
+            Action(label=f"c{j}/slow", take=_measures(12, j), cost=1.0, launches=slow))]
         return _statement(belief, actions, functionals=functionals,
                           underway=(Underway(label="u", take=_measures(12, 4), finish=NOW + 5.0),))
 
@@ -302,18 +303,19 @@ def test_dense_and_factored_representations_of_one_model_value_and_pick_alike() 
     plans = [solver.choose([stated(b, f)], now=NOW, rng=np.random.default_rng(9))[0]
              for b, f in ((dense, F), (fac, F), (joint, G))]
     assert [st.statement.representation().kind for st in plans] == ["dense", "factored", "dense"]
-    picks = [[(c.action, c.shape.label) for c in plan.chosen] for plan in plans]
+    picks = [[c.action for c in plan.chosen] for plan in plans]
     assert picks[0] == picks[1] == picks[2] and len(picks[0]) == 4
     # Float tolerance through a square root: a shift of rank k has p - k eigenvalues that are zero exactly and about
     # eps in floating point, each read through its square root (`psd_root`), so the draws agree to about sqrt(eps).
     values = [[v.value for ap in plan.appraisals for v in ap.valued] for plan in plans]
     np.testing.assert_allclose(values[1], values[0], rtol=1e-6, atol=1e-8)
     np.testing.assert_allclose(values[2], values[0], rtol=1e-6, atol=1e-8)
-    assert len({v for v in values[0]}) > 7                       # the shapes' delays are valued apart
+    assert len({v for v in values[0]}) > 7                       # the alternatives' delays are valued apart
 
 
 # ---- the value of time ---------------------------------------------------------------------------------------------
-# The builder's case: one job, the same result as 1 CPU for 18 or 8 CPUs for 6, priced per CPU per unit of time.
+# The builder's case: one job, the same result as 1 CPU for 18 or 8 CPUs for 6, priced per CPU per unit of time. Its
+# alternatives are proven byte-exact, so they are two actions naming one measurement (the exact case, below).
 # Units A and R are correlated, U is independent of both; the source decides on A and R.
 
 CPU_PRICE = 0.01
@@ -331,8 +333,8 @@ def _take(unit: int) -> np.ndarray:
     return np.arange(6) == 3 + unit
 
 
-BUILDER = (Shape(label="1cpu", cost=1.0, launches=(Launch(where="n1", use=Use(amounts={"cpus": 1.0}, runtime=18.0)),)),
-           Shape(label="8cpu", cost=1.0, launches=(Launch(where="n1", use=Use(amounts={"cpus": 8.0}, runtime=6.0)),)))
+BUILDER = {"1cpu": (Launch(where="n1", use=Use(amounts={"cpus": 1.0}, runtime=18.0)),),
+           "8cpu": (Launch(where="n1", use=Use(amounts={"cpus": 8.0}, runtime=6.0)),)}
 
 
 def _cpus() -> Composition:
@@ -341,9 +343,10 @@ def _cpus() -> Composition:
 
 
 def _builder(*, underway: tuple[Underway, ...], horizon: float | None, price: float = 1e-12,
-             shapes: tuple[Shape, ...] = BUILDER) -> Statement:
-    return _statement(_three(), [Action(label="A", take=_take(0), shapes=shapes)], functionals=np.eye(3)[:2],
-                      target=Priced(target=ThreeWay(margin=0.3), price=price), underway=underway, horizon=horizon)
+             alternatives: Sequence[str] = ("1cpu", "8cpu")) -> Statement:
+    return _statement(_three(), [Action(label=x, take=_take(0), cost=1.0, launches=BUILDER[x]) for x in alternatives],
+                      functionals=np.eye(3)[:2], target=Priced(target=ThreeWay(margin=0.3), price=price),
+                      underway=underway, horizon=horizon)
 
 
 def _builder_round(*, underway: tuple[Underway, ...], horizon: float | None, price: float = 1e-12) -> Plan:
@@ -353,69 +356,159 @@ def _builder_round(*, underway: tuple[Underway, ...], horizon: float | None, pri
 
 
 def _values(plan: Plan) -> dict[str, float]:
-    return {v.shape: v.value for v in plan.appraisals[0].valued}
+    return {v.action: v.value for v in plan.appraisals[0].valued}
 
 
-def test_equivalent_shapes_whose_delays_tie_go_to_the_cheaper() -> None:
+def test_equivalent_actions_whose_delays_tie_go_to_the_cheaper() -> None:
     """Nothing the source is waiting on lands between the two arrivals, so both are worth the same, and the cheaper
     (1 CPU for 18: 1.18 against 1.48) is chosen."""
     plan = _builder_round(underway=(), horizon=None)
     assert _values(plan)["1cpu"] == _values(plan)["8cpu"]
-    assert [(c.action, c.shape.label) for c in plan.chosen] == [("A", "1cpu")]
+    assert [c.action for c in plan.chosen] == ["1cpu"]
     assert plan.chosen[0].cost == pytest.approx(1.0 + CPU_PRICE * 18.0)
 
 
-def test_a_related_job_landing_first_makes_the_later_shape_worth_less() -> None:
-    """R's job lands at +10: the 8-CPU shape (arriving at +6) is valued on the belief now, the 1-CPU shape (+18) on the
-    belief with R measured at its predictive mean, which has already answered most of the question (redundancy), so
-    the dearer, earlier shape is chosen."""
+def test_a_related_job_landing_first_makes_the_later_alternative_worth_less() -> None:
+    """R's job lands at +10: the 8-CPU action (arriving at +6) is valued on the belief now, the 1-CPU action (+18) on
+    the belief with R measured at its predictive mean, which has already answered most of the question (redundancy),
+    so the dearer, earlier action is chosen."""
     plan = _builder_round(underway=(Underway(label="R", take=_take(1), finish=NOW + 10.0),), horizon=None)
     v = _values(plan)
     assert v["1cpu"] < 0.5 * v["8cpu"]
-    assert [c.shape.label for c in plan.chosen] == ["8cpu"]
+    assert [c.action for c in plan.chosen] == ["8cpu"]
     alone = _values(_builder_round(underway=(), horizon=None))
     assert v["8cpu"] == pytest.approx(alone["8cpu"], abs=1e-12)            # R lands after it: no effect
 
 
 def test_an_unrelated_job_landing_first_costs_nothing() -> None:
     """U is independent of what the source decides on, so waiting past it loses nothing: the values tie and the
-    cheaper shape is chosen."""
+    cheaper action is chosen."""
     plan = _builder_round(underway=(Underway(label="U", take=_take(2), finish=NOW + 10.0),), horizon=None)
     v = _values(plan)
     assert v["1cpu"] == pytest.approx(v["8cpu"], abs=1e-12)
-    assert [c.shape.label for c in plan.chosen] == ["1cpu"]
+    assert [c.action for c in plan.chosen] == ["1cpu"]
 
 
 def test_a_horizon_zeroes_the_value_of_what_arrives_past_it() -> None:
     plan = _builder_round(underway=(), horizon=NOW + 12.0)
     v = _values(plan)
     assert v["1cpu"] == 0.0 and v["8cpu"] > 0.0
-    assert [c.shape.label for c in plan.chosen] == ["8cpu"]
+    assert [c.action for c in plan.chosen] == ["8cpu"]
     late = _builder_round(underway=(), horizon=NOW + 5.0, price=1e-3)
     assert _values(late) == {"1cpu": 0.0, "8cpu": 0.0} and late.stopped and late.chosen == ()
 
 
-def test_a_shape_that_cannot_start_now_is_an_option_scored_at_its_expected_start() -> None:
-    """The node is full now and frees at +30: the 8-CPU shape waits for it (arriving at +36), the 1-CPU shape fits now
-    (arriving at +18). Both are scored at their own arrival; one chosen to wait is not launched (`fits_now`)."""
+def test_an_action_that_cannot_start_now_is_an_option_scored_at_its_expected_start() -> None:
+    """The node is full now and frees at +30: the 8-CPU action waits for it (arriving at +36), the 1-CPU action fits
+    now (arriving at +18). Both are scored at their own arrival; one chosen to wait is not launched (`fits_now`)."""
     full = Composition(models={"cpu": FixedModel(owned=frozenset({"cpus"}), capacity=Capacity(
         at=NOW, free={"n1": {"cpus": 4.0}}), prices={"cpus": CPU_PRICE}, later={"n1": NOW + 30.0})})
     (plan,) = _decomposed(full).choose([_builder(underway=(), horizon=NOW + 20.0)], now=NOW,
                                        rng=np.random.default_rng(1))
-    assert {o.shape: o.arrival for o in plan.appraisals[0].valued} == {"1cpu": NOW + 18.0, "8cpu": NOW + 36.0}
+    assert {o.action: o.arrival for o in plan.appraisals[0].valued} == {"1cpu": NOW + 18.0, "8cpu": NOW + 36.0}
     assert _values(plan)["8cpu"] == 0.0 and _values(plan)["1cpu"] > 0.0
-    assert [(c.shape.label, c.fits_now()) for c in plan.chosen] == [("1cpu", True)]
-    (plan,) = _decomposed(full).choose([_builder(underway=(), horizon=None, shapes=BUILDER[1:])], now=NOW,
+    assert [(c.action, c.fits_now()) for c in plan.chosen] == [("1cpu", True)]
+    (plan,) = _decomposed(full).choose([_builder(underway=(), horizon=None, alternatives=("8cpu",))], now=NOW,
                                        rng=np.random.default_rng(1))
-    assert [(c.shape.label, c.fits_now(), c.start) for c in plan.chosen] == [("8cpu", False, NOW + 30.0)]
+    assert [(c.action, c.fits_now(), c.start) for c in plan.chosen] == [("8cpu", False, NOW + 30.0)]
+
+
+# ---- alternatives of one run: the equivalence is the belief's, and soft ---------------------------------------------
+# Two arms, whose comparison is the decision, and two seeds. A run of arm a at seed s measures mu_a + d_s + r_as: d_s
+# the seed's line draw, shared by every arm's run at that seed, and r_as the run's own residual, shared only by
+# alternatives of that run. Each candidate adds only its own deviation, of variance tau^2 (its `noise`). Run (0, 0) is
+# offered two ways, "x" and "y" (two card models, say); the other runs one way each.
+
+RUNS = ((0, 0), (0, 1), (1, 0), (1, 1))
+CANDIDATES = (("x", (0, 0)), ("y", (0, 0)), ("r01", (0, 1)), ("r10", (1, 0)), ("r11", (1, 1)))
+TAU = 0.1                                       # 10% of the residual's sd: a variance ratio of 1e-2
+
+
+def _runs(*, tau: float, shared: bool) -> FactoredGaussian:
+    """The latents mu_0, mu_1, d_0, d_1 and, with `shared`, each run's residual (the rule: a shared error is a latent).
+    Without it each candidate's residual is its own independent noise, the error the rule forbids, under which the two
+    alternatives of run (0, 0) are as two runs."""
+    p = 4 + (len(RUNS) if shared else 0)
+    loadings = np.zeros((len(CANDIDATES), p))
+    for j, (_, (a, s)) in enumerate(CANDIDATES):
+        loadings[j, a] = loadings[j, 2 + s] = 1.0
+        if shared:
+            loadings[j, 4 + RUNS.index((a, s))] = 1.0
+    return FactoredGaussian(mean=np.zeros(p), cov=np.diag([1.0, 1.0, 0.25, 0.25] + [1.0] * (p - 4)),
+                            loadings=loadings, noise=np.full(len(CANDIDATES), tau ** 2 + (0.0 if shared else 1.0)),
+                            present=np.zeros(len(CANDIDATES), dtype=bool))
+
+
+def _candidate(label: str) -> np.ndarray:
+    return _measures(len(CANDIDATES), [x for x, _ in CANDIDATES].index(label))
+
+
+def _runs_statement(belief: FactoredGaussian, labels: Sequence[str]) -> Statement:
+    return _statement(belief, [_on_a_card(x, _candidate(x), 1.0) for x in labels],
+                      functionals=np.eye(len(belief.mean))[:2])
+
+
+def test_a_second_alternative_of_a_run_is_not_taken_while_better_work_exists() -> None:
+    """Room for four jobs, and four distinct runs on offer: the solver takes one alternative of run (0, 0) and the
+    three other runs. Once one alternative is chosen, the other is worth less than any other run at every step, and a
+    small fraction of the best."""
+    (plan,) = _decomposed(_cards(4)).choose([_runs_statement(_runs(tau=TAU, shared=True),
+                                                             [x for x, _ in CANDIDATES])],
+                                            now=NOW, rng=np.random.default_rng(0))
+    chosen = [c.action for c in plan.chosen]
+    assert len(chosen) == 4 and len({"x", "y"} & set(chosen)) == 1
+    (first,) = {"x", "y"} & set(chosen)
+    (second,) = {"x", "y"} - {first}
+    later = plan.appraisals[chosen.index(first) + 1:]
+    assert later
+    for ap in later:
+        v = {x.action: x.value for x in ap.valued}
+        others = [w for a, w in v.items() if a != second]
+        assert v[second] < min(others) and v[second] < 0.2 * max(others)
+
+
+def test_with_nothing_else_worth_taking_the_second_alternative_is_taken() -> None:
+    """The equivalence is soft: offered only the two alternatives, the solver takes both, the second for a small but
+    positive value (tau > 0: it does tell the run's residual from the first's deviation), so the solver rediscovers
+    the equivalence at the bottom of the barrel. The draws are many because the value is small."""
+    (plan,) = _decomposed(_cards(2), outer=2000, inner=2000, blocks=20).choose(
+        [_runs_statement(_runs(tau=TAU, shared=True), ["x", "y"])], now=NOW, rng=np.random.default_rng(0))
+    assert [c.action for c in plan.chosen] == ["x", "y"]
+    first, second = plan.chosen
+    assert 0.0 < second.value < 0.05 * first.value
+
+
+def test_a_shared_residual_held_as_independent_noise_makes_a_second_alternative_look_like_a_fresh_seed() -> None:
+    """Why a shared error must be a latent: after "x" is believed, "y" is worth a small fraction of arm 0's run at the
+    other seed when the run's residual is a latent, and over half of it when the residual is each candidate's own
+    noise, as if "y" were a fresh run."""
+    def after_x(shared: bool) -> dict[str, float]:
+        b = _runs(tau=TAU, shared=shared).believe(_candidate("x"))
+        F = np.eye(len(b.mean))[:2]
+        return {x: value(BestArm(), b.revise(_candidate(x), F).draws(np.random.default_rng(3), outer=400, inner=60),
+                         blocks=10).value for x in ("y", "r01")}
+    latent, independent = after_x(True), after_x(False)
+    assert latent["y"] < 0.05 * latent["r01"]
+    assert independent["y"] > 0.5 * independent["r01"]
+
+
+def test_two_actions_naming_one_measurement_are_the_exact_case() -> None:
+    """tau = 0, which only a typed guarantee licenses, is one measurement both actions name (one take), never two
+    candidates with no deviation: once one is believed the other measures nothing new and is not offered, however
+    much room is free."""
+    st = _statement(_runs(tau=TAU, shared=True), [_on_a_card("x", _candidate("x"), 1.0),
+                                                  _on_a_card("x'", _candidate("x"), 1.0)], functionals=np.eye(8)[:2])
+    (plan,) = _decomposed(_cards(2)).choose([st], now=NOW, rng=np.random.default_rng(0))
+    assert [c.action for c in plan.chosen] == ["x"]
+    assert plan.appraisals[-1].valued == ()
 
 
 # ---- the launch check, and what it records ---------------------------------------------------------------------------
 
 def _card_statement(name: str, sds: Sequence[float], labels: Sequence[str]) -> Statement:
     """Independent units, one action per unit measuring it, each on one card; the first unit most uncertain."""
-    return _statement(_independent(sds), [Action(label=x, take=_measures(len(sds), u), shapes=_one_card(1.0))
-                                          for u, x in enumerate(labels)], functionals=np.eye(len(sds)), name=name)
+    return _statement(_independent(sds), [_on_a_card(x, _measures(len(sds), u), 1.0) for u, x in enumerate(labels)],
+                      functionals=np.eye(len(sds)), name=name)
 
 
 def test_a_launch_is_refused_after_a_fitting_quote_only_when_capacity_changed_between() -> None:
@@ -430,7 +523,7 @@ def test_a_launch_is_refused_after_a_fitting_quote_only_when_capacity_changed_be
     assert [c.action for c in same.launched] == ["a", "b"] and same.refused == ()
     moved = admit([plan], models=_cards(1), at=NOW + 1.0)
     assert [c.action for c in moved.launched] == ["a"]
-    assert moved.refused == (Refusal(source="c", action="b", shape="only", quoted_at=NOW, refused_at=NOW + 1.0,
+    assert moved.refused == (Refusal(source="c", action="b", quoted_at=NOW, refused_at=NOW + 1.0,
                                      models=("gpu",)),)
     assert refusal_rate([same, moved]) == pytest.approx(1 / 4)
     assert revive(moved.record()) == moved
@@ -452,7 +545,7 @@ def test_two_deciders_on_one_snapshot_can_choose_the_last_card_and_the_launch_ch
 def test_a_job_chosen_to_wait_is_neither_launched_nor_refused() -> None:
     full = Composition(models={"cpu": FixedModel(owned=frozenset({"cpus"}), capacity=Capacity(
         at=NOW, free={"n1": {"cpus": 4.0}}), prices={"cpus": 0.0}, later={"n1": NOW + 30.0})})
-    (plan,) = _decomposed(full).choose([_builder(underway=(), horizon=None, shapes=BUILDER[1:])], now=NOW,
+    (plan,) = _decomposed(full).choose([_builder(underway=(), horizon=None, alternatives=("8cpu",))], now=NOW,
                                        rng=np.random.default_rng(1))
     adm = admit([plan], models=full, at=NOW)
     assert len(plan.chosen) == 1 and adm.launched == () and adm.refused == ()
@@ -463,7 +556,7 @@ def test_each_quoted_start_is_recorded_beside_the_actual_start() -> None:
     """One record per launch and model, so a model whose forecasts are wrong is read apart from the others."""
     models = Composition(models={"gpu": _gpu(cards=0, cpus=8, later=NOW + 50.0), "disk": _disk(gb=10)})
     (plan,) = _decomposed(models).choose([_statement(_independent([1.0, 1.0]), [Action(
-        label="a", take=_measures(2, 0), shapes=(_shape("s", gb=1.0),))], functionals=np.eye(2))], now=NOW,
+        label="a", take=_measures(2, 0), cost=1.0, launches=_launches(gb=1.0))], functionals=np.eye(2))], now=NOW,
                                          rng=np.random.default_rng(0))
     (c,) = plan.chosen
     assert not c.fits_now() and c.start == NOW + 50.0
