@@ -22,13 +22,14 @@ from epistemetry.design.replay import AsksApart, Design, Exact, Order
 from epistemetry.design.screen import (STOP, Bootstrap, Decision, Judgement, MeanSoFar, NoVeto, ProportionalTo, Running,
                                        SameTarget, Screen, Step, Stopped, ValueOfMoreUnits, VetoBelow)
 from epistemetry.design.escalate import (AnyOf, CalibrationDrift, DecisionChange, RiskRise, SettledFlip, Surprise)
-from epistemetry.design.schedule import (STATEMENT_VERSION, Admission, Appraisal, Capacity, Chosen, FixedModel,
-                                         FixedSource, Launch, Offer, Pending, Plan, Quote, Refusal, Shape,
-                                         StartForecast, Statement, Use, Valued)
+from epistemetry.design.schedule import (STATEMENT_VERSION, Action, Admission, Appraisal, Capacity, Chosen,
+                                         FixedModel, Launch, Plan, Quote, Refusal, Shape, StartForecast, Statement,
+                                         Underway, Use, Valued)
 from epistemetry.ratings import spread_priors
 from epistemetry.ratings.spread_priors import PenalizedComplexity, Pooled
 from epistemetry._shape import Float
 from epistemetry._values import ByValue
+from epistemetry.stats.belief import LinearGaussian, Representation
 from epistemetry.stats.records import Recordable, revive
 from tests._package import package_classes
 
@@ -45,7 +46,16 @@ POLICY = ValueOfMoreUnits(belief=Bootstrap(), functionals=((1.0, 0.0), (0.0, 1.0
 USE = Use(amounts={"cards": 1.0, "cpus": 8.0}, runtime=6.0)
 SHAPE = Shape(label="8cpu", cost=48.0, launches=(Launch(where="n1", use=USE),))
 CAPACITY = Capacity(at=100.0, free={"n1": {"cards": 2.0, "cpus": 16.0}})
-STATEMENT = Statement(source="c", version=STATEMENT_VERSION, at=100.0, horizon=None, actions={"a": (SHAPE,)})
+#: Two units, the first measured; a later forecast of each, nested in its first, yet to take.
+DENSE = LinearGaussian(prior_mean=np.zeros(2), prior_cov=np.array([[1.0, 0.5], [0.5, 1.0]]),
+                       rows=np.vstack([np.eye(2), np.eye(2)]), values=np.array([0.3, math.nan, math.nan, math.nan]),
+                       noise_cov=np.diag([1.0, 1.0, 0.1, 0.1]), present=np.array([True, False, False, False]),
+                       predecessor=np.array([-1, -1, 0, 1]))
+ACTION = Action(label="a", take=np.array([False, False, True, False]), shapes=(SHAPE,))
+UNDERWAY = Underway(label="b", take=np.array([False, True, False, False]), finish=110.0)
+STATEMENT = Statement(source="c", version=STATEMENT_VERSION, at=100.0, horizon=None, belief=DENSE,
+                      functionals=np.eye(2), target=Priced(target=BestArm(), price=1e-4), stop=VALUE_STOP,
+                      actions=(ACTION,), underway=(UNDERWAY,))
 VALUED = Valued(action="a", shape="8cpu", value=0.01, se=0.001, cost=48.5, arrival=106.0)
 CHOSEN = Chosen(source="c", action="a", shape=SHAPE, quotes=({"gpu": Quote(fits=True, price=0.5, start=100.0)},),
                 price=0.5, start=100.0, arrival=106.0, value=0.01, se=0.001, cost=48.5)
@@ -77,10 +87,9 @@ EXAMPLES: tuple[Recordable, ...] = (
     USE, Launch(where="n1", use=USE), SHAPE, Quote(fits=True, price=0.5, start=100.0), CAPACITY,
     FixedModel(owned=frozenset({"cards", "cpus"}), capacity=CAPACITY, prices={"cards": 0.5, "cpus": 0.0},
                later={"n1": 150.0}),
-    STATEMENT, Offer(action="a", shape="8cpu", cost=48.5, arrival=106.0), Pending(action="b", finish=110.0), VALUED,
+    DENSE, Representation(kind="dense", exact=True, settings={}), ACTION, UNDERWAY, STATEMENT, VALUED,
     Appraisal(valued=(VALUED,), stop=False), CHOSEN,
     Plan(statement=STATEMENT, appraisals=(Appraisal(valued=(VALUED,), stop=False),), chosen=(CHOSEN,), stopped=False),
-    FixedSource(name="c", horizon=200.0, price=1e-4, values={"a": 0.01}, shapes={"a": (SHAPE,)}),
     Admission(at=101.0, launched=(CHOSEN,), refused=(Refusal(source="c", action="b", shape="8cpu", quoted_at=100.0,
                                                              refused_at=101.0, models=("gpu",)),)),
     Refusal(source="c", action="b", shape="8cpu", quoted_at=100.0, refused_at=101.0, models=("gpu",)),
@@ -257,8 +266,8 @@ DATA = {decide.Value, decide.Action, decide.Valuation, decide.Pick, decide.Evide
 EXECUTION = {decide.Serial, decide.Threads}
 # What holds live objects (a belief, a generator, a resource model): resolved where a program meets its configuration
 # and passed down, never recorded; a round's record is what they state and choose.
-LIVE = {schedule.Composition, schedule.Decomposed, schedule.BeliefSource}
-DATA |= {schedule.Quoted, schedule.Action, schedule.Underway}
+LIVE = {schedule.Composition, schedule.Decomposed}
+DATA |= {schedule.Quoted, schedule._Offer}
 
 
 def _dataclasses(module: ModuleType) -> set[type]:

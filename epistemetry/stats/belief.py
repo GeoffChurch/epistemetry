@@ -21,15 +21,24 @@ errors it shares learn too, and only a joint covariance says how much.
 `revise` is the preposterior: with the measurements an action would add, the posterior covariance after is
 deterministic, and the posterior mean of any functional moves by a Gaussian with covariance
 cov_now - cov_after (the law of total covariance). Targets value an action by their expected risk after.
+
+HOW A BELIEF IS HELD is its implementation's, and a scheduling statement names it
+(docs/superpowers/specs/2026-11-01-joint-scheduling.md, §2): `Representation` is its kind, whether it is exact, and its
+settings (an approximation's landmarks or draws). `LinearGaussian` is the dense one, and records as itself
+(`epistemetry.stats.records`: its arrays as data), so a statement holding it crosses a process boundary and is revived
+by type.
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Protocol, TypeVar
 
 import numpy as np
 
 from epistemetry._shape import Float
+from epistemetry._values import ByValue
+from epistemetry.stats.records import Recordable
 
 #: Relative eigenvalue tolerance of the positive-semidefiniteness checks. Validation only: it never changes a
 #: result, so it is not a parameter.
@@ -115,6 +124,17 @@ class Belief(Protocol[A]):
         ...
 
 
+@dataclass(frozen=True, kw_only=True)
+class Representation(Recordable, namespace="epistemetry"):
+    """How a belief is held: its `kind` (`"dense"`, `"factored"`), whether it is `exact` (an approximation is a
+    modelling choice that can change the picks, and earns its place by measurement), and its `settings` (an
+    approximation's landmarks or draws; an exact one has none)."""
+
+    kind: str
+    exact: bool
+    settings: Mapping[str, float]
+
+
 def _psd(name: str, m: np.ndarray) -> None:
     if m.ndim != 2 or m.shape[0] != m.shape[1]:
         raise ValueError(f"{name} must be square, got shape {m.shape}")
@@ -133,10 +153,12 @@ class GaussianState:
     cov: Float[np.ndarray, "n n"]
 
 
-@dataclass(frozen=True, kw_only=True)
-class LinearGaussian:
+@dataclass(frozen=True, eq=False, kw_only=True)
+class LinearGaussian(ByValue, Recordable, namespace="epistemetry"):
     """Units with a Gaussian prior, read through potential measurements `rows @ units + noise`. A `Belief` whose
-    actions are boolean masks of the measurements to take."""
+    actions are boolean masks of the measurements to take. Dense: one joint noise covariance over every potential
+    measurement (m x m), so correlated errors (a later forecast nested in an earlier one) are exact. Its record is its
+    fields, compared by value."""
 
     prior_mean: Float[np.ndarray, "n"]
     prior_cov: Float[np.ndarray, "n n"]
@@ -167,6 +189,9 @@ class LinearGaussian:
         _psd("noise_cov", self.noise_cov)
         if not np.all(np.isfinite(self.values[self.present])):
             raise ValueError("every present measurement needs a finite value")
+
+    def representation(self) -> Representation:
+        return Representation(kind="dense", exact=True, settings={})
 
     def _after(self, take: np.ndarray) -> np.ndarray:
         """The measurements present after taking `take`; refuses one taken before its predecessor."""

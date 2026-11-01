@@ -10,7 +10,17 @@ whether it fits, what it costs and when it is expected to start (`quote`, `fits`
 
 THE PROTOCOLS ARE STRUCTURAL (`typing.Protocol`), so a project implements one without importing epistemetry, and what
 crosses between a source, a model and a solver is a plain record (`epistemetry.stats.records`): a `Statement`, a
-`Quote`, a `Capacity`, an `Offer`.
+`Quote`, a `Capacity`.
+
+ONE ROUTE: A STATEMENT CARRIES THE SOURCE'S BELIEF (the spec's §2). A source states, for one round, its belief
+(`StatedBelief`: any `epistemetry.stats.belief.Belief` over boolean masks of its declared measurements, read through
+linear functionals and conditioned by `believe` and `revise`, naming its `Representation` and with a record of its own),
+the rows of its decisions (`functionals`), its candidate actions (each a mask of the measurements it takes, whose rows
+are the belief's, and a shape menu), its jobs underway, its priced target and stop rule, and its horizon. A solver
+values any action given any others taken from that statement alone, with epistemetry's own valuation, never calling the
+source: in process it reads the very belief the source holds (no copy), and across a process boundary the statement's
+record, which revives each belief implementation by its type. How the belief is held (dense, factored; later an
+approximation or a remote one) is the source's Strategy, and the solver cannot tell them apart.
 
 THE COMPOSITION RULE (`Composition`). A shape's price is the sum of its models' prices; it fits when every model it
 uses says so; its start is the latest of their starts (never before now), and it arrives when its last launch ends.
@@ -27,8 +37,8 @@ explicit: each source solves its own subset problem over action x shape against 
 what `greedy_batch` picks. A joint solver over every source's statement (the spec's `JointGreedy`) and an exact one
 for recorded rounds (`Exact`) implement the same Protocol later.
 
-THE VALUE OF TIME (the spec's §4) is computed, not assumed: an offer arriving at T is valued on the source's belief
-with the jobs that land no later than T believed (`BeliefSource`), so a delay costs value only when a related result
+THE VALUE OF TIME (the spec's §4) is computed, not assumed: an offer arriving at T is valued on the statement's belief
+with the jobs that land no later than T believed (`Belief.believe`), so a delay costs value only when a related result
 lands first; past the source's required horizon it is worth nothing. Lost steering is not modelled.
 
 Time is one unit throughout, the caller's: moments (`at`, `start`, `arrival`, `horizon`) and run times alike.
@@ -39,21 +49,21 @@ import copy
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Generic, Protocol, TypeVar
+from typing import Protocol
 
 import numpy as np
 
 from epistemetry._shape import Float
-from epistemetry.design.decide import Evidence, PricedTarget, StopRule, Valuation, best_per_cost, recorded, value
-from epistemetry.stats.belief import Belief
+from epistemetry._values import ByValue
+from epistemetry.design.decide import (Evidence, PricedTarget, StopRule, Valuation, Value, best_per_cost, recorded,
+                                       value)
+from epistemetry.stats.belief import Belief, Representation
 from epistemetry.stats.records import Recordable
 
-#: An action's payload, in the belief's own terms (a `LinearGaussian`: a boolean mask of the measurements to take).
-T = TypeVar("T")
-
 #: The `Statement` record's version. A solver reads statements of its own version only, so sources at different
-#: commits and epistemetry versions are solved together exactly when they share it.
-STATEMENT_VERSION = 1
+#: commits and epistemetry versions are solved together exactly when they share it. 2 since step 2: a statement
+#: carries its belief.
+STATEMENT_VERSION = 2
 
 
 # ---- the problem's records -------------------------------------------------------------------------------------------
@@ -285,47 +295,108 @@ class Composition:
         return not self.refusing(launches)
 
 
-# ---- what a source states, and what a solver asks it ---------------------------------------------------------------
+# ---- what a source states ------------------------------------------------------------------------------------------
 
-@dataclass(frozen=True, kw_only=True)
-class Statement(Recordable, namespace="epistemetry"):
-    """A value source's statement for one round (a versioned record, never the belief behind it): its actions, each
-    with its shape menu, and its horizon, the moment past which a result is worth nothing to it (None: no horizon).
-    `version` is `STATEMENT_VERSION` where the source was built."""
+class StatedBelief(Belief[np.ndarray], Protocol):
+    """A statement's belief (the spec's §2): a `Belief` whose actions are boolean masks of its declared measurements,
+    read through linear functionals (`moments`, `draw`) and conditioned (`believe`, as if a measurement were taken at
+    its predictive mean: the redundancy between picks and the value of time are both that; `revise`, the
+    preposterior), which names how it is held and has a record of its own, revived by type. The implementations:
+    `epistemetry.stats.belief.LinearGaussian` (dense) and `FactoredGaussian` (a latent belief and each candidate's
+    loadings)."""
+
+    def representation(self) -> Representation:
+        """How it is held: its kind, whether it is exact, its settings."""
+        ...
+
+    def record(self) -> dict[str, object]:
+        """Its record (`epistemetry.stats.records`), whose type names the implementation."""
+        ...
+
+
+@dataclass(frozen=True, eq=False, kw_only=True)
+class Action(ByValue, Recordable, namespace="epistemetry"):
+    """A candidate action of a statement: `take`, the measurements it adds (a boolean mask over its belief's declared
+    measurements, whose rows are the belief's), and its shape menu. A bundle is an action whose take covers several
+    jobs and whose shapes launch them all."""
+
+    label: str
+    take: np.ndarray
+    shapes: tuple[Shape, ...]
+
+    def __post_init__(self) -> None:
+        labels = [s.label for s in self.shapes]
+        if not labels or len(set(labels)) != len(labels):
+            raise ValueError(f"action {self.label!r} must offer one or more shapes, each labelled once; got {labels}")
+
+
+@dataclass(frozen=True, eq=False, kw_only=True)
+class Underway(ByValue, Recordable, namespace="epistemetry"):
+    """A job of the source's already running (or granted) and not yet measured: `take` in its belief's terms, and the
+    moment its result is expected."""
+
+    label: str
+    take: np.ndarray
+    finish: float
+
+    def __post_init__(self) -> None:
+        _finite("a finish", self.finish)
+
+
+@dataclass(frozen=True, eq=False, kw_only=True)
+class Statement(ByValue, Recordable, namespace="epistemetry"):
+    """A value source's statement for one round (a versioned record): its belief, the rows its decisions read
+    (`functionals`, over the belief's parameters), its candidate actions, its jobs underway, the target its decisions
+    are priced by (the price it puts on risk) and its stop rule, and its horizon, the moment past which a result is
+    worth nothing to it (None: no horizon). `version` is `STATEMENT_VERSION` where the source was built. In process the
+    belief is the source's own object; the record holds the belief's record, so the representation is named by its
+    type (`representation`)."""
 
     source: str
     version: int
     at: float
     horizon: float | None
-    actions: Mapping[str, tuple[Shape, ...]]
+    belief: StatedBelief
+    functionals: Float[np.ndarray, "p n"]
+    target: PricedTarget
+    stop: StopRule
+    actions: tuple[Action, ...]
+    underway: tuple[Underway, ...]
 
     def __post_init__(self) -> None:
         _finite("a statement's moment", self.at)
         if self.horizon is not None:
             _finite("a horizon", self.horizon)
-        for a, shapes in self.actions.items():
-            labels = [s.label for s in shapes]
-            if not labels or len(set(labels)) != len(labels):
-                raise ValueError(f"action {a!r} must offer one or more shapes, each labelled once; got {labels}")
+        labels = [a.label for a in self.actions]
+        if len(set(labels)) != len(labels):
+            raise ValueError(f"each action is labelled once; got {labels}")
+        if self.functionals.ndim != 2:
+            raise ValueError(f"functionals are rows over the belief's parameters, got shape {self.functionals.shape}")
+        for take in (*(a.take for a in self.actions), *(u.take for u in self.underway)):
+            self.belief.adds(take)                              # refuses a take its belief cannot read
+
+    def representation(self) -> Representation:
+        """How the belief is held: the belief's own answer."""
+        return self.belief.representation()
+
+
+class ValueSource(Protocol):
+    """A campaign: what an action's result is worth to it, stated as its belief and menu."""
+
+    def statement(self, *, now: float) -> Statement:
+        """Its belief, actions, jobs underway, priced target, stop rule and horizon this round."""
+        ...
 
 
 @dataclass(frozen=True, kw_only=True)
-class Offer(Recordable, namespace="epistemetry"):
-    """One (action, shape) a solver asks a source to value: its cost (the shape's own plus its models' price) and the
-    moment its result is expected to arrive."""
+class _Offer:
+    """One (action, shape) a step offers: its cost (the shape's own plus its models' price) and the moment its result
+    is expected to arrive."""
 
     action: str
     shape: str
     cost: float
     arrival: float
-
-
-@dataclass(frozen=True, kw_only=True)
-class Pending(Recordable, namespace="epistemetry"):
-    """An action already chosen this round, and the moment its result is expected."""
-
-    action: str
-    finish: float
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -342,23 +413,11 @@ class Valued(Recordable, namespace="epistemetry"):
 
 @dataclass(frozen=True, kw_only=True)
 class Appraisal(Recordable, namespace="epistemetry"):
-    """A source's answer to one round of offers: the offers it values (an action that measures nothing new is left
-    out), and whether its stopping rule is met on them."""
+    """One step's valuation of a source's offers: those valued (an action that measures nothing new is left out), and
+    whether its stopping rule is met on them."""
 
     valued: tuple[Valued, ...]
     stop: bool
-
-
-class ValueSource(Protocol):
-    """A campaign: what an action's result is worth to it."""
-
-    def statement(self, *, now: float) -> Statement:
-        """Its actions this round, with their shape menus, and its horizon."""
-        ...
-
-    def value(self, offers: Sequence[Offer], *, pending: Sequence[Pending]) -> Appraisal:
-        """The offers' values given the actions already chosen this round (`pending`), and whether its stop is met."""
-        ...
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -385,8 +444,8 @@ class Chosen(Recordable, namespace="epistemetry"):
 
 @dataclass(frozen=True, kw_only=True)
 class Plan(Recordable, namespace="epistemetry"):
-    """One source's round: its statement, each appraisal the solver asked for, what was chosen in order, and whether
-    the source's stop ended it."""
+    """One source's round: its statement, each step's appraisal, what was chosen in order, and whether the source's
+    stop ended it."""
 
     statement: Statement
     appraisals: tuple[Appraisal, ...]
@@ -397,8 +456,8 @@ class Plan(Recordable, namespace="epistemetry"):
 class Scheduler(Protocol):
     """How one round is solved (the spec's §6): a Strategy chosen once, in configuration."""
 
-    def choose(self, sources: Sequence[ValueSource], *, now: float) -> tuple[Plan, ...]:
-        """Each source's plan for this round, in the sources' order."""
+    def choose(self, statements: Sequence[Statement], *, now: float, rng: np.random.Generator) -> tuple[Plan, ...]:
+        """Each statement's plan for this round, in the statements' order, valued on `rng`'s draws."""
         ...
 
 
@@ -409,38 +468,50 @@ class Decomposed:
     offers every remaining (action, shape) that fits beside what this source has already launched this round (one
     whose quote does not fit now is offered to wait for its expected start), at its shape's cost plus its models'
     price, and picks the best value per cost (the first among ties) unless the source's stop is met. Sources are not
-    compared, so it needs no exchange rate; arbitrating between them is each model's own rule."""
+    compared, so it needs no exchange rate; arbitrating between them is each model's own rule.
+
+    Values come from the statement's belief, with the value of time (the spec's §4): an offer arriving at T is valued
+    (`epistemetry.design.decide.value` of its action's revision) on the belief with the jobs expected to land no later
+    than T believed at their predictive means (`Belief.believe`): the source's jobs underway and the actions already
+    chosen this round, at their arrivals. So delay costs value only when something the source is waiting on lands
+    first and answers part of the same question (redundancy); an unrelated landing leaves the value as it was. Past
+    the statement's horizon an offer is worth nothing. Every valuation of one step reads one set of random numbers
+    (each from its own copy of `rng`, which then moves on as `kg_star`'s does), and the stop is read at the target's
+    price on the values and the draws of the belief with every pending job believed. `outer`, `inner` and `blocks`
+    are the Monte Carlo sizes of every valuation (`Revision.draws`, `value`). Lost steering is not modelled: the spec
+    measures it by replay first."""
 
     models: Composition
+    outer: int
+    inner: int
+    blocks: int
 
-    def choose(self, sources: Sequence[ValueSource], *, now: float) -> tuple[Plan, ...]:
-        return tuple(self._one(src, now=now) for src in sources)
+    def choose(self, statements: Sequence[Statement], *, now: float, rng: np.random.Generator) -> tuple[Plan, ...]:
+        return tuple(self._one(st, now=now, rng=rng) for st in statements)
 
-    def _one(self, source: ValueSource, *, now: float) -> Plan:
-        st = source.statement(now=now)
+    def _one(self, st: Statement, *, now: float, rng: np.random.Generator) -> Plan:
         if st.version != STATEMENT_VERSION:
             raise ValueError(f"source {st.source!r} states version {st.version}; this solver reads version "
                              f"{STATEMENT_VERSION}")
-        shapes = {(a, s.label): s for a, menu in st.actions.items() for s in menu}
+        menu = {a.label: a for a in st.actions}
+        shapes = {(a.label, s.label): s for a in st.actions for s in a.shapes}
         quoted = {k: self.models.quote(s, now=now) for k, s in shapes.items()}
-        remaining = list(st.actions)
+        remaining = list(menu)
         chosen: list[Chosen] = []
         launched: list[Launch] = []
         appraisals: list[Appraisal] = []
         stopped = False
         while True:
-            offers = [Offer(action=a, shape=s.label, cost=s.cost + quoted[a, s.label].price,
-                            arrival=quoted[a, s.label].arrival)
-                      for a in remaining for s in st.actions[a]
+            offers = [_Offer(action=a, shape=s.label, cost=s.cost + quoted[a, s.label].price,
+                             arrival=quoted[a, s.label].arrival)
+                      for a in remaining for s in menu[a].shapes
                       if not quoted[a, s.label].fits or self.models.fits([*launched, *s.launches])]
             if not offers:
                 break
-            ap = source.value(offers, pending=tuple(Pending(action=c.action, finish=c.arrival) for c in chosen))
+            jobs = (*st.underway, *(Underway(label=c.action, take=menu[c.action].take, finish=c.arrival)
+                                    for c in chosen))
+            ap = self._appraise(st, offers, jobs=jobs, rng=rng)
             appraisals.append(ap)
-            offered = {(o.action, o.shape) for o in offers}
-            strays = [(v.action, v.shape) for v in ap.valued if (v.action, v.shape) not in offered]
-            if strays:
-                raise ValueError(f"source {st.source!r} valued {strays}, which were not offered")
             if ap.stop:
                 stopped = True
                 break
@@ -456,134 +527,57 @@ class Decomposed:
                 launched.extend(shape.launches)
         return Plan(statement=st, appraisals=tuple(appraisals), chosen=tuple(chosen), stopped=stopped)
 
-
-# ---- value sources ------------------------------------------------------------------------------------------------
-
-@dataclass(frozen=True, kw_only=True)
-class Action(Generic[T]):
-    """An action of a `BeliefSource`: `take` in the belief's own terms, and its shape menu. A bundle is an action
-    whose take covers several jobs and whose shapes launch them all."""
-
-    label: str
-    take: T
-    shapes: tuple[Shape, ...]
-
-
-@dataclass(frozen=True, kw_only=True)
-class Underway(Generic[T]):
-    """A job of the source's already running (or granted) and not yet measured: `take` in the belief's terms, and the
-    moment its result is expected."""
-
-    label: str
-    take: T
-    finish: float
-
-
-@dataclass(frozen=True, kw_only=True)
-class BeliefSource(Generic[T]):
-    """A value source over an `epistemetry.stats.belief.Belief`, valuing as `greedy_batch` does, with the value of
-    time (the spec's §4). An offer arriving at T is valued (`epistemetry.design.decide.value` of its action's revision)
-    on the belief with the jobs expected to land no later than T believed at their predictive means
-    (`Belief.believe`): its own jobs underway and the actions already chosen this round, at their arrivals. So delay
-    costs value only when something the source is waiting on lands first and answers part of the same question
-    (redundancy); an unrelated landing leaves the value as it was. Past `horizon` an offer is worth nothing. Every
-    valuation of one step reads one set of random numbers (each from its own copy of `rng`, which then moves on as
-    `kg_star`'s does), and the stop is read at `target`'s price on the values and the draws of the belief with every
-    pending job believed. `horizon` is required: a moment, or None for none. Lost steering (a result that arrives
-    earlier could inform the picks made meanwhile) is not modelled: the spec measures it by replay first."""
-
-    name: str
-    belief: Belief[T]
-    functionals: Float[np.ndarray, "p n"]
-    target: PricedTarget
-    stop: StopRule
-    actions: tuple[Action[T], ...]
-    underway: tuple[Underway[T], ...]
-    horizon: float | None
-    rng: np.random.Generator
-    outer: int
-    inner: int
-    blocks: int
-
-    def __post_init__(self) -> None:
-        labels = [a.label for a in self.actions]
-        if len(set(labels)) != len(labels):
-            raise ValueError(f"each action is labelled once; got {labels}")
-
-    def statement(self, *, now: float) -> Statement:
-        return Statement(source=self.name, version=STATEMENT_VERSION, at=now, horizon=self.horizon,
-                         actions={a.label: a.shapes for a in self.actions})
-
-    def _believed(self, takes: Sequence[T]) -> Belief[T]:
-        b = self.belief
-        for t in takes:
-            b = b.believe(t)
-        return b
-
-    def value(self, offers: Sequence[Offer], *, pending: Sequence[Pending]) -> Appraisal:
-        menu = {a.label: a for a in self.actions}
-        jobs = [(u.take, u.finish) for u in self.underway] + [(menu[p.action].take, p.finish) for p in pending]
-        believed = self._believed([t for t, _ in jobs])
-        offered = [o for o in offers if believed.adds(menu[o.action].take)]
+    def _appraise(self, st: Statement, offers: Sequence[_Offer], *, jobs: Sequence[Underway],
+                  rng: np.random.Generator) -> Appraisal:
+        """The offers' values, each on the statement's belief with the jobs landed by its arrival believed, and
+        whether the stop is met (the class's doc)."""
+        takes = {a.label: a.take for a in st.actions}
+        believed = _believed(st.belief, [j.take for j in jobs])
+        offered = [o for o in offers if believed.adds(takes[o.action])]
         if not offered:
             return Appraisal(valued=(), stop=False)
-        entry = copy.deepcopy(self.rng)
+        entry = copy.deepcopy(rng)
         # An offer is valued on the belief with the jobs that land no later than it does believed (`landed`), so
         # offers that no landing separates share one valuation, and one step costs a valuation per action and
         # distinct `landed` among its shapes' arrivals.
-        conditioned: dict[tuple[int, ...], Belief[T]] = {tuple(range(len(jobs))): believed}
-        values: dict[tuple[str, tuple[int, ...]], tuple[float, float]] = {}
+        conditioned: dict[tuple[int, ...], Belief[np.ndarray]] = {tuple(range(len(jobs))): believed}
+        values: dict[tuple[str, tuple[int, ...]], Value] = {}
         valued = []
         for o in offered:
-            if not _within(o.arrival, self.horizon):
+            if not _within(o.arrival, st.horizon):
                 valued.append(Valued(action=o.action, shape=o.shape, value=0.0, se=0.0, cost=o.cost,
                                      arrival=o.arrival))
                 continue
-            landed = tuple(i for i, (_, finish) in enumerate(jobs) if finish <= o.arrival)
+            landed = tuple(i for i, j in enumerate(jobs) if j.finish <= o.arrival)
             if landed not in conditioned:
-                conditioned[landed] = self._believed([jobs[i][0] for i in landed])
+                conditioned[landed] = _believed(st.belief, [jobs[i].take for i in landed])
             if (o.action, landed) not in values:
-                v = value(self.target, conditioned[landed].revise(menu[o.action].take, self.functionals).draws(
-                    copy.deepcopy(entry), outer=self.outer, inner=self.inner), blocks=self.blocks)
-                values[o.action, landed] = (v.value, v.se)
-            x, se = values[o.action, landed]
-            valued.append(Valued(action=o.action, shape=o.shape, value=x, se=se, cost=o.cost, arrival=o.arrival))
+                values[o.action, landed] = value(st.target, conditioned[landed].revise(
+                    takes[o.action], st.functionals).draws(copy.deepcopy(entry), outer=self.outer, inner=self.inner),
+                    blocks=self.blocks)
+            v = values[o.action, landed]
+            valued.append(Valued(action=o.action, shape=o.shape, value=v.value, se=v.se, cost=o.cost,
+                                 arrival=o.arrival))
         # `rng` moves on by one set of standard draws, as `kg_star`'s does, whatever was valued.
-        p = self.functionals.shape[0]
-        self.rng.standard_normal((self.outer, p))
-        self.rng.standard_normal((self.inner, p))
+        p = st.functionals.shape[0]
+        rng.standard_normal((self.outer, p))
+        rng.standard_normal((self.inner, p))
         evidence = Evidence(valuations=tuple(Valuation(label=f"{x.action}/{x.shape}", value=x.value, se=x.se,
                                                        cost=x.cost) for x in valued),
-                            target=self.target, draws=believed.draw(self.functionals, self.rng, draws=self.inner))
-        return Appraisal(valued=tuple(valued), stop=self.stop.met_reading(recorded(self.stop.reading(evidence))))
+                            target=st.target, draws=believed.draw(st.functionals, rng, draws=self.inner))
+        return Appraisal(valued=tuple(valued), stop=st.stop.met_reading(recorded(st.stop.reading(evidence))))
+
+
+def _believed(belief: Belief[np.ndarray], takes: Sequence[np.ndarray]) -> Belief[np.ndarray]:
+    """`belief` with each of `takes` believed (measured at its predictive mean), in order."""
+    for t in takes:
+        belief = belief.believe(t)
+    return belief
 
 
 def _within(arrival: float, horizon: float | None) -> bool:
     """Whether a result arriving at `arrival` is worth anything to a source whose horizon is `horizon`."""
     return horizon is None or arrival <= horizon
-
-
-@dataclass(frozen=True, kw_only=True)
-class FixedSource(Recordable, namespace="epistemetry"):
-    """A value source whose values are given, one per action whatever its shape and whatever else is chosen (its
-    actions unrelated), for tests and replays: worth nothing past its horizon. Its stop is met when no offer's value
-    per cost reaches `price`."""
-
-    name: str
-    horizon: float | None
-    price: float
-    values: Mapping[str, float]
-    shapes: Mapping[str, tuple[Shape, ...]]
-
-    def statement(self, *, now: float) -> Statement:
-        return Statement(source=self.name, version=STATEMENT_VERSION, at=now, horizon=self.horizon,
-                         actions=self.shapes)
-
-    def value(self, offers: Sequence[Offer], *, pending: Sequence[Pending]) -> Appraisal:
-        valued = tuple(Valued(action=o.action, shape=o.shape,
-                              value=self.values[o.action] if _within(o.arrival, self.horizon) else 0.0, se=0.0,
-                              cost=o.cost, arrival=o.arrival) for o in offers)
-        return Appraisal(valued=valued, stop=bool(valued) and all(v.value / v.cost < self.price for v in valued))
 
 
 # ---- the launch check, and what it records for the canaries -------------------------------------------------------

@@ -1,18 +1,21 @@
-"""One scheduling problem (`epistemetry.design.schedule`; docs/superpowers/specs/2026-11-01-joint-scheduling.md, step 1
-of its order of work): the problem's types, the resource models' composition rule, and the `Decomposed` Strategy."""
+"""One scheduling problem (`epistemetry.design.schedule`; docs/superpowers/specs/2026-11-01-joint-scheduling.md, steps 1
+and 2 of its order of work): the problem's types, the resource models' composition rule, the statement (a source's
+belief and menu, one route), and the `Decomposed` Strategy."""
 from __future__ import annotations
 
+import json
 import math
+from collections.abc import Sequence
 
 import numpy as np
 import pytest
 
 from epistemetry.design.decide import (Action as DecideAction, BestArm, Priced, PricedTarget, StandardErrors,
-                                       ThreeWay, ValueOfInformation, greedy_batch)
-from epistemetry.design.schedule import (STATEMENT_VERSION, Action, BeliefSource, Capacity, Composition, Decomposed,
-                                         FixedModel, FixedSource, Launch, Plan, Quote, Refusal, Shape, Statement,
-                                         Underway, Use, admit, admits, forecasts, refusal_rate, start_errors)
-from epistemetry.stats.belief import LinearGaussian
+                                       StopRule, ThreeWay, ValueOfInformation, greedy_batch)
+from epistemetry.design.schedule import (STATEMENT_VERSION, Action, Capacity, Composition, Decomposed, FixedModel,
+                                         Launch, Plan, Quote, Refusal, Shape, Statement, Underway, Use, admit, admits,
+                                         forecasts, refusal_rate, start_errors)
+from epistemetry.stats.belief import LinearGaussian, Representation
 from epistemetry.stats.records import revive
 
 NOW = 100.0
@@ -131,6 +134,34 @@ def test_the_problem_s_records_revive() -> None:
         assert revive(x.record()) == x
 
 
+# ---- the statement: the source's belief and menu, one route -------------------------------------------------------
+
+VOI = ValueOfInformation(margin=StandardErrors(k=0.0))
+
+
+def _statement(belief: LinearGaussian, actions: Sequence[Action], *, functionals: np.ndarray, name: str = "c",
+               horizon: float | None = None, underway: tuple[Underway, ...] = (),
+               target: PricedTarget = Priced(target=BestArm(), price=1e-12), stop: StopRule = VOI) -> Statement:
+    return Statement(source=name, version=STATEMENT_VERSION, at=NOW, horizon=horizon, belief=belief,
+                     functionals=functionals, target=target, stop=stop, actions=tuple(actions), underway=underway)
+
+
+def _decomposed(models: Composition, *, outer: int = 200, inner: int = 50, blocks: int = 10) -> Decomposed:
+    return Decomposed(models=models, outer=outer, inner=inner, blocks=blocks)
+
+
+def _independent(sds: Sequence[float]) -> LinearGaussian:
+    """Independent units, prior sd `sds[u]`, each with one potential measurement of noise sd 0.5, none taken."""
+    n = len(sds)
+    return LinearGaussian(prior_mean=np.zeros(n), prior_cov=np.diag(np.square(sds)), rows=np.eye(n),
+                          values=np.full(n, np.nan), noise_cov=0.25 * np.eye(n), present=np.zeros(n, dtype=bool),
+                          predecessor=np.full(n, -1))
+
+
+def _measures(n: int, unit: int) -> np.ndarray:
+    return np.arange(n) == unit
+
+
 # ---- Decomposed: no behaviour change where there is nothing new to weigh --------------------------------------------
 
 def _units(seed: int, n: int = 5) -> LinearGaussian:
@@ -161,6 +192,11 @@ def _cards(n: float) -> Composition:
 COSTS = (1.0, 1.5, 2.0, 1.2, 3.0)
 
 
+def _anchor_statement(seed: int, target: PricedTarget) -> Statement:
+    return _statement(_units(seed), [Action(label=f"u{u}", take=np.arange(10) == 5 + u, shapes=_one_card(COSTS[u]))
+                                     for u in range(5)], functionals=np.eye(5), target=target)
+
+
 @pytest.mark.parametrize(("seed", "capacity", "target"), [
     (0, 3, Priced(target=BestArm(), price=1e-12)),
     (1, 5, Priced(target=ThreeWay(margin=0.2), price=1e-12)),
@@ -169,19 +205,16 @@ COSTS = (1.0, 1.5, 2.0, 1.2, 3.0)
 ])
 def test_decomposed_picks_what_greedy_batch_picks(seed: int, capacity: int, target: PricedTarget) -> None:
     """One shape per action, zero prices, no delay and no horizon: the same picks, in the same order, at the same
-    values, on the same random numbers (the no-behaviour-change anchor)."""
+    values, on the same random numbers (the no-behaviour-change anchor), valued from the statement's belief."""
     b = _units(seed)
-    stop = ValueOfInformation(margin=StandardErrors(k=0.0))
     takes = [np.arange(10) == 5 + u for u in range(5)]
     old = greedy_batch(b, np.eye(5), target, [DecideAction(label=f"u{u}", take=takes[u], cost=COSTS[u])
-                                               for u in range(5)], stop, capacity=capacity,
+                                               for u in range(5)], VOI, capacity=capacity,
                        rng=np.random.default_rng(seed + 10), outer=400, inner=60, blocks=10)
-    source = BeliefSource(name="c", belief=b, functionals=np.eye(5), target=target, stop=stop,
-                          actions=tuple(Action(label=f"u{u}", take=takes[u], shapes=_one_card(COSTS[u]))
-                                        for u in range(5)),
-                          underway=(), horizon=None, rng=np.random.default_rng(seed + 10), outer=400, inner=60,
-                          blocks=10)
-    (plan,) = Decomposed(models=_cards(capacity)).choose([source], now=NOW)
+    st = _anchor_statement(seed, target)
+    assert st.belief == b
+    (plan,) = _decomposed(_cards(capacity), outer=400, inner=60, blocks=10).choose(
+        [st], now=NOW, rng=np.random.default_rng(seed + 10))
     assert [c.action for c in plan.chosen] == [p.action.label for p in old]
     assert [c.value for c in plan.chosen] == [p.valuation.value for p in old]
     assert all(c.fits_now() for c in plan.chosen)
@@ -189,34 +222,44 @@ def test_decomposed_picks_what_greedy_batch_picks(seed: int, capacity: int, targ
         assert 0 < len(old) < capacity
 
 
-def test_a_statement_is_the_source_s_menu_versioned() -> None:
-    source = FixedSource(name="c", horizon=None, price=0.1, values={"a": 1.0},
-                         shapes={"a": _one_card(1.0)})
-    st = source.statement(now=NOW)
-    assert st == Statement(source="c", version=STATEMENT_VERSION, at=NOW, horizon=None, actions={"a": _one_card(1.0)})
-    assert revive(st.record()) == st
+def test_the_solver_reads_the_statement_s_belief_in_process_with_no_copy() -> None:
+    b = _units(0)
+    st = _statement(b, [Action(label="u0", take=np.arange(10) == 5, shapes=_one_card(1.0))], functionals=np.eye(5))
+    assert st.belief is b
+
+
+def test_a_statement_records_its_belief_and_menu_and_revives_to_the_same_picks() -> None:
+    """Through strict JSON and back: the same statement, and the same picks at the same values."""
+    st = _anchor_statement(0, Priced(target=BestArm(), price=1e-12))
+    back = revive(json.loads(json.dumps(st.record(), allow_nan=False)))
+    assert isinstance(back, Statement) and back == st and back.belief is not st.belief
+    assert back.representation() == st.representation() == Representation(kind="dense", exact=True, settings={})
+    solver = _decomposed(_cards(3))
+    (here,) = solver.choose([st], now=NOW, rng=np.random.default_rng(5))
+    (there,) = solver.choose([back], now=NOW, rng=np.random.default_rng(5))
+    assert [(c.action, c.value) for c in there.chosen] == [(c.action, c.value) for c in here.chosen]
+    assert len(here.chosen) == 3
+    assert revive(json.loads(json.dumps(here.record(), allow_nan=False))) == here
+
+
+def test_a_statement_is_checked_against_its_belief_where_it_is_made() -> None:
+    b = _independent([1.0, 1.0])
+    with pytest.raises(ValueError, match="mask"):
+        _statement(b, [Action(label="a", take=np.ones(3, dtype=bool), shapes=_one_card(1.0))], functionals=np.eye(2))
+    with pytest.raises(ValueError, match="labelled once"):
+        _statement(b, [Action(label="a", take=_measures(2, 0), shapes=_one_card(1.0)),
+                       Action(label="a", take=_measures(2, 1), shapes=_one_card(1.0))], functionals=np.eye(2))
+    with pytest.raises(ValueError, match="shape"):
+        Action(label="a", take=_measures(2, 0), shapes=())
 
 
 def test_a_solver_refuses_a_statement_of_another_version() -> None:
-    class Old:
-        def statement(self, *, now: float) -> Statement:
-            return Statement(source="old", version=STATEMENT_VERSION + 1, at=now, horizon=None, actions={})
-
-        def value(self, offers: object, *, pending: object) -> object:
-            raise AssertionError("never valued")
-
+    st = _statement(_independent([1.0, 1.0]), [Action(label="a", take=_measures(2, 0), shapes=_one_card(1.0))],
+                    functionals=np.eye(2))
+    old = Statement(source="old", version=STATEMENT_VERSION + 1, at=NOW, horizon=None, belief=st.belief,
+                    functionals=st.functionals, target=st.target, stop=st.stop, actions=st.actions, underway=())
     with pytest.raises(ValueError, match="version"):
-        Decomposed(models=_cards(1)).choose([Old()], now=NOW)  # type: ignore[list-item]
-
-
-def test_a_fixed_source_picks_by_value_per_cost_until_its_price_and_the_capacity() -> None:
-    source = FixedSource(name="c", horizon=None, price=0.5, values={"a": 1.0, "b": 3.0, "c": 0.2, "d": 2.0},
-                         shapes={k: _one_card(1.0) for k in "abcd"})
-    (plan,) = Decomposed(models=_cards(2)).choose([source], now=NOW)
-    assert [c.action for c in plan.chosen] == ["b", "d"]
-    (plan,) = Decomposed(models=_cards(9)).choose([source], now=NOW)
-    assert [c.action for c in plan.chosen] == ["b", "d", "a"]                    # c is worth 0.2 per cost, below 0.5
-    assert plan.stopped and revive(plan.record()) == plan
+        _decomposed(_cards(1)).choose([old], now=NOW, rng=np.random.default_rng(0))
 
 
 # ---- the value of time ---------------------------------------------------------------------------------------------
@@ -247,14 +290,15 @@ def _cpus() -> Composition:
         at=NOW, free={"n1": {"cpus": 8.0}}), prices={"cpus": CPU_PRICE}, later={"n1": NOW})})
 
 
-def _builder_round(*, underway: tuple[Underway[np.ndarray], ...], horizon: float | None,
-                   price: float = 1e-12) -> Plan:
-    source = BeliefSource(name="c", belief=_three(), functionals=np.eye(3)[:2],
-                          target=Priced(target=ThreeWay(margin=0.3), price=price),
-                          stop=ValueOfInformation(margin=StandardErrors(k=0.0)),
-                          actions=(Action(label="A", take=_take(0), shapes=BUILDER),), underway=underway,
-                          horizon=horizon, rng=np.random.default_rng(1), outer=2000, inner=200, blocks=20)
-    (plan,) = Decomposed(models=_cpus()).choose([source], now=NOW)
+def _builder(*, underway: tuple[Underway, ...], horizon: float | None, price: float = 1e-12,
+             shapes: tuple[Shape, ...] = BUILDER) -> Statement:
+    return _statement(_three(), [Action(label="A", take=_take(0), shapes=shapes)], functionals=np.eye(3)[:2],
+                      target=Priced(target=ThreeWay(margin=0.3), price=price), underway=underway, horizon=horizon)
+
+
+def _builder_round(*, underway: tuple[Underway, ...], horizon: float | None, price: float = 1e-12) -> Plan:
+    (plan,) = _decomposed(_cpus(), outer=2000, inner=200, blocks=20).choose(
+        [_builder(underway=underway, horizon=horizon, price=price)], now=NOW, rng=np.random.default_rng(1))
     return plan
 
 
@@ -301,31 +345,27 @@ def test_a_horizon_zeroes_the_value_of_what_arrives_past_it() -> None:
     assert _values(late) == {"1cpu": 0.0, "8cpu": 0.0} and late.stopped and late.chosen == ()
 
 
-def test_a_fixed_source_s_horizon_zeroes_value_past_it() -> None:
-    source = FixedSource(name="c", horizon=NOW + 12.0, price=0.1, values={"A": 1.0}, shapes={"A": BUILDER})
-    (plan,) = Decomposed(models=_cpus()).choose([source], now=NOW)
-    assert _values(plan) == {"1cpu": 0.0, "8cpu": 1.0}
-    assert [c.shape.label for c in plan.chosen] == ["8cpu"]
-
-
 def test_a_shape_that_cannot_start_now_is_an_option_scored_at_its_expected_start() -> None:
     """The node is full now and frees at +30: the 8-CPU shape waits for it (arriving at +36), the 1-CPU shape fits now
     (arriving at +18). Both are scored at their own arrival; one chosen to wait is not launched (`fits_now`)."""
     full = Composition(models={"cpu": FixedModel(owned=frozenset({"cpus"}), capacity=Capacity(
         at=NOW, free={"n1": {"cpus": 4.0}}), prices={"cpus": CPU_PRICE}, later={"n1": NOW + 30.0})})
-    source = FixedSource(name="c", horizon=NOW + 20.0, price=0.1, values={"A": 1.0}, shapes={"A": BUILDER})
-    (plan,) = Decomposed(models=full).choose([source], now=NOW)
+    (plan,) = _decomposed(full).choose([_builder(underway=(), horizon=NOW + 20.0)], now=NOW,
+                                       rng=np.random.default_rng(1))
     assert {o.shape: o.arrival for o in plan.appraisals[0].valued} == {"1cpu": NOW + 18.0, "8cpu": NOW + 36.0}
+    assert _values(plan)["8cpu"] == 0.0 and _values(plan)["1cpu"] > 0.0
     assert [(c.shape.label, c.fits_now()) for c in plan.chosen] == [("1cpu", True)]
-    waits = FixedSource(name="c", horizon=None, price=0.1, values={"A": 1.0}, shapes={"A": BUILDER[1:]})
-    (plan,) = Decomposed(models=full).choose([waits], now=NOW)
+    (plan,) = _decomposed(full).choose([_builder(underway=(), horizon=None, shapes=BUILDER[1:])], now=NOW,
+                                       rng=np.random.default_rng(1))
     assert [(c.shape.label, c.fits_now(), c.start) for c in plan.chosen] == [("8cpu", False, NOW + 30.0)]
 
 
 # ---- the launch check, and what it records ---------------------------------------------------------------------------
 
-def _card_source(name: str, *, values: dict[str, float]) -> FixedSource:
-    return FixedSource(name=name, horizon=None, price=0.1, values=values, shapes={a: _one_card(1.0) for a in values})
+def _card_statement(name: str, sds: Sequence[float], labels: Sequence[str]) -> Statement:
+    """Independent units, one action per unit measuring it, each on one card; the first unit most uncertain."""
+    return _statement(_independent(sds), [Action(label=x, take=_measures(len(sds), u), shapes=_one_card(1.0))
+                                          for u, x in enumerate(labels)], functionals=np.eye(len(sds)), name=name)
 
 
 def test_a_launch_is_refused_after_a_fitting_quote_only_when_capacity_changed_between() -> None:
@@ -333,7 +373,8 @@ def test_a_launch_is_refused_after_a_fitting_quote_only_when_capacity_changed_be
     quoted every chosen job launches; after the node lost a card, the second is refused, and the refusal names the
     model, the round it was quoted in and the moment it was refused."""
     models = _cards(2)
-    (plan,) = Decomposed(models=models).choose([_card_source("c", values={"a": 2.0, "b": 1.0})], now=NOW)
+    (plan,) = _decomposed(models).choose([_card_statement("c", [2.0, 1.0], ["a", "b"])], now=NOW,
+                                         rng=np.random.default_rng(0))
     assert [c.action for c in plan.chosen] == ["a", "b"]
     same = admit([plan], models=models, at=NOW + 1.0)
     assert [c.action for c in same.launched] == ["a", "b"] and same.refused == ()
@@ -350,8 +391,9 @@ def test_two_deciders_on_one_snapshot_can_choose_the_last_card_and_the_launch_ch
     right about what it saw, and admission launches one and records the other's refusal: an observation, not an
     error."""
     models = _cards(1)
-    plans = Decomposed(models=models).choose([_card_source("c1", values={"a": 1.0}),
-                                              _card_source("c2", values={"b": 1.0})], now=NOW)
+    plans = _decomposed(models).choose([_card_statement("c1", [1.0, 1.0], ["a"]),
+                                        _card_statement("c2", [1.0, 1.0], ["b"])], now=NOW,
+                                       rng=np.random.default_rng(0))
     assert [[c.action for c in p.chosen] for p in plans] == [["a"], ["b"]]
     adm = admit(plans, models=models, at=NOW)
     assert [c.source for c in adm.launched] == ["c1"] and [r.source for r in adm.refused] == ["c2"]
@@ -360,8 +402,8 @@ def test_two_deciders_on_one_snapshot_can_choose_the_last_card_and_the_launch_ch
 def test_a_job_chosen_to_wait_is_neither_launched_nor_refused() -> None:
     full = Composition(models={"cpu": FixedModel(owned=frozenset({"cpus"}), capacity=Capacity(
         at=NOW, free={"n1": {"cpus": 4.0}}), prices={"cpus": 0.0}, later={"n1": NOW + 30.0})})
-    (plan,) = Decomposed(models=full).choose([FixedSource(name="c", horizon=None, price=0.1, values={"A": 1.0},
-                                                          shapes={"A": BUILDER[1:]})], now=NOW)
+    (plan,) = _decomposed(full).choose([_builder(underway=(), horizon=None, shapes=BUILDER[1:])], now=NOW,
+                                       rng=np.random.default_rng(1))
     adm = admit([plan], models=full, at=NOW)
     assert len(plan.chosen) == 1 and adm.launched == () and adm.refused == ()
     assert refusal_rate([adm]) is None                                    # nothing was launched: nothing to read
@@ -370,8 +412,9 @@ def test_a_job_chosen_to_wait_is_neither_launched_nor_refused() -> None:
 def test_each_quoted_start_is_recorded_beside_the_actual_start() -> None:
     """One record per launch and model, so a model whose forecasts are wrong is read apart from the others."""
     models = Composition(models={"gpu": _gpu(cards=0, cpus=8, later=NOW + 50.0), "disk": _disk(gb=10)})
-    (plan,) = Decomposed(models=models).choose([FixedSource(name="c", horizon=None, price=0.1, values={"a": 1.0},
-                                                            shapes={"a": (_shape("s", gb=1.0),)})], now=NOW)
+    (plan,) = _decomposed(models).choose([_statement(_independent([1.0, 1.0]), [Action(
+        label="a", take=_measures(2, 0), shapes=(_shape("s", gb=1.0),))], functionals=np.eye(2))], now=NOW,
+                                         rng=np.random.default_rng(0))
     (c,) = plan.chosen
     assert not c.fits_now() and c.start == NOW + 50.0
     records = forecasts(c, quoted_at=plan.statement.at, actual=NOW + 65.0)
