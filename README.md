@@ -398,19 +398,22 @@ functionals of the units (`docs/superpowers/specs/2026-10-11-decision-layer-desi
   more units to see and for which arms, never which units: the order is the replay's, so a belief that assumes
   exchangeable units stays honest.
 - **`schedule`.** One scheduling problem: what to run, in what shape, against every resource it uses
-  (`docs/superpowers/specs/2026-11-01-joint-scheduling.md`, step 1). A value source (`ValueSource`: a campaign) states
-  a versioned `Statement`, its actions each with a menu of `Shape`s that give the same result (a bundle's shape launches
-  several jobs), and its required horizon; a resource model (`ResourceModel`: a market, a quota, a budget) owns
+  (`docs/superpowers/specs/2026-11-01-joint-scheduling.md`, steps 1 and 2). A value source (`ValueSource`: a campaign)
+  states a versioned `Statement`: its belief (`StatedBelief`, any `Belief` that names its `Representation` and records
+  itself: dense `LinearGaussian` or `FactoredGaussian`), the rows its decisions read, its priced target and stop rule,
+  its candidate actions each with a menu of `Shape`s that give the same result (a bundle's shape launches several jobs),
+  its jobs underway and its required horizon; a resource model (`ResourceModel`: a market, a quota, a budget) owns
   disjoint resource names and answers `snapshot`, `quote` and `fits` with its own admission rule as a dry run. Both are
   structural Protocols, so a project implements one without importing this package. `Composition` adds the models'
   prices, needs every model to fit and starts a shape at the latest of their starts, and refuses two models owning one
   resource. The solver is a Strategy (`Scheduler`); `Decomposed` is today's arrangement made explicit, each source
   solving its own subset problem greedily by value per cost, which with one shape per action and no price or delay is
-  exactly `greedy_batch`. `BeliefSource` values an offer arriving at T on its belief with the jobs landing by T
-  believed, so delay costs value only when a related result lands first (redundancy). `admit` is the launch check,
-  recording a launch refused after a fitting quote (`Refusal`, `refusal_rate`), and `forecasts` each quoted start beside
-  the actual one (`StartForecast`, `start_errors`): the two canaries. `FixedModel` and `FixedSource` are given models
-  and values for tests and replays.
+  exactly `greedy_batch`. It values from the statement alone, one route: in process the source's own belief, across a
+  process boundary the statement's record, which revives the belief by its type. An offer arriving at T is valued on
+  the belief with the jobs landing by T believed, so delay costs value only when a related result lands first
+  (redundancy). `admit` is the launch check, recording a launch refused after a fitting quote (`Refusal`,
+  `refusal_rate`), and `forecasts` each quoted start beside the actual one (`StartForecast`, `start_errors`): the two
+  canaries. `FixedModel` is a given model for tests and replays.
 - **`adaptive`.** Inference beside the decisions. `Decision` is the ledger record a campaign writes per decision.
   `active_inference_mean` is the augmented inverse-propensity estimate of a mean when only an audited share of units
   ran to the end (Zrnic and Candès, 2024), with two standard errors: the campaign's own mean and the population's.
@@ -527,9 +530,9 @@ the flags need nothing beyond numpy. `viz.take(source, slice)` gives the table w
 | `checks` | is the model telling the truth? | `calibration`, `log_score`, `stable_across_starts`, `pit`, `pit_shares`, `held_out_folds` |
 | `nuts` | a no-U-turn sampler in numpy, with Stan's windowed adaptation | `run_chain` |
 | `diagnostics` | did the chains mix? rank-normalized split R-hat, bulk and tail ESS, and a gate | `r_hat`, `effective_sample_size`, `diagnose`, `Gate` |
-| `belief` | the protocol every belief the decision layer reads meets, and its Gaussian core | `Belief`, `Revision`, `LinearGaussian`, `GaussianRevision` |
+| `belief` | the protocol every belief the decision layer reads meets, and its Gaussian core, dense and factored | `Belief`, `Revision`, `LinearGaussian`, `FactoredGaussian`, `Representation`, `GaussianRevision` |
 | `urn` | a finite population's arm means under the Bayesian bootstrap: no parametric form, exact once every unit is seen | `FinitePopulation`, `UrnRevision` |
-| `records` | a configuration object (a target, a stopping or escalation rule, a drop rule, a spread prior) as data: its fields, each as its annotation says, and its type, `<namespace>.<ClassName>` (each class declares its namespace: `class Rule(Recordable, namespace="reblock")`), rebuilt by `revive` | `Recordable`, `revive` |
+| `records` | a configuration object (a target, a stopping or escalation rule, a drop rule, a spread prior), or a statement's belief, as data: its fields, each as its annotation says (an array as its dtype, shape and elements), and its type, `<namespace>.<ClassName>` (each class declares its namespace: `class Rule(Recordable, namespace="reblock")`), rebuilt by `revive` | `Recordable`, `revive` |
 
 `checks` is shared by every consumer: consumer runs `calibration` on its audit picks, a consumer on held-out claims, and
 consumer's scheduler checks its forecasts with `pit` over `held_out_folds`, which never split a group's units (their
