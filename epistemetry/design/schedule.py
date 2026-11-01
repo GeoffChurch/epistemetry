@@ -18,7 +18,20 @@ That rule is only right for independent models, so two models naming one resourc
 resources belong to one model. A model's quote and fit are its own admission rule run as a dry run, never
 re-implemented here (`FixedModel`'s are one function, `admits`); the launch check is that rule once more, at launch
 (`admit`), where concurrent deciders are serialised, so a launch refused after a fitting quote is an observation of
-that model (`Refusal`), and its rate a canary, never a solver error.
+that model (`Refusal`), and its rate a canary, never a solver error. Each model's quoted start is recorded beside the
+start that happened (`StartForecast`), the forecast canary.
+
+THE SOLVER IS A STRATEGY (`Scheduler`), chosen once in configuration. `Decomposed` is today's arrangement made
+explicit: each source solves its own subset problem over action x shape against the models' quotes, greedily as
+`epistemetry.design.decide.greedy_batch` does, and with one shape per action, no price and no delay it picks exactly
+what `greedy_batch` picks. A joint solver over every source's statement (the spec's `JointGreedy`) and an exact one
+for recorded rounds (`Exact`) implement the same Protocol later.
+
+THE VALUE OF TIME (the spec's §4) is computed, not assumed: an offer arriving at T is valued on the source's belief
+with the jobs that land no later than T believed (`BeliefSource`), so a delay costs value only when a related result
+lands first; past the source's required horizon it is worth nothing. Lost steering is not modelled.
+
+Time is one unit throughout, the caller's: moments (`at`, `start`, `arrival`, `horizon`) and run times alike.
 """
 from __future__ import annotations
 
