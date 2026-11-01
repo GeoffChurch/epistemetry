@@ -16,7 +16,7 @@ refactor.
 | [`panel`](#panel-many-instruments-one-verdict) | which items are anomalous, how much competent attention was on each, and did the competent instruments disagree? | `residual`, `spectral`, `coherence`, `anchor`, `opinion`, `aggregate`, `verdict`, `redundancy`, `moments` | numpy | `a consumer`, `a consumer` |
 | [`models`](#models-latent-gaussian-models-over-declared-factors) | what is a result made of, which of its causes can the data separate, and how do its parts covary? | `declarations`, `kernels`, `lgm` | numpy (scipy from its inference Strategies on) | `a consumer`, `a consumer` (both to come) |
 | [`ratings`](#ratings-items-judged-in-pairs) | which item wins, net of each judge's biases, how sure is that, and which comparison should be made next? | `pairwise`, `posterior`, `selection`, `candidate`, `spread_priors` | scipy | `a consumer` |
-| [`design`](#design-what-to-measure-next-and-when-to-stop) | which action is worth its cost, how to fill parallel capacity, in what shape to run it against which resources, when to stop, and what can be claimed afterwards? | `decide`, `calibrate`, `adaptive`, `screen`, `replay`, `schedule` | numpy | `a consumer` |
+| [`design`](#design-what-to-measure-next-and-when-to-stop) | which action is worth its cost, how to fill parallel capacity, which way to run it against which resources, when to stop, and what can be claimed afterwards? | `decide`, `calibrate`, `adaptive`, `screen`, `replay`, `schedule` | numpy | `a consumer` |
 | [`viz`](#viz-a-beliefs-slice-drawn) | what does the model believe at each cell of a figure, how sure is it, and where does it lean on borrowing rather than measurement? | `slice`, `style`, `html`, `mpl`, `spec`, `cli` | numpy (matplotlib and pyyaml under the `viz` extra) | `a consumer` (to come) |
 | [`stats`](#stats-shared-underneath) | how far should a sparse estimate shrink, is the model telling the truth, and did the sampler mix? | `priors`, `shares`, `checks`, `nuts`, `diagnostics`, `belief`, `urn`, `records` | numpy | all of the above, and `a consumer` |
 
@@ -397,23 +397,26 @@ functionals of the units (`docs/superpowers/specs/2026-10-11-decision-layer-desi
   variants, is a one-arm screen whose outcome columns are the variants, observed together. A policy says how many
   more units to see and for which arms, never which units: the order is the replay's, so a belief that assumes
   exchangeable units stays honest.
-- **`schedule`.** One scheduling problem: what to run, in what shape, against every resource it uses
+- **`schedule`.** One scheduling problem: what to run, and how, against every resource it uses
   (`docs/superpowers/specs/2026-11-01-joint-scheduling.md`, steps 1 and 2). A value source (`ValueSource`: a campaign)
   states a versioned `Statement`: its belief (`StatedBelief`, any `Belief` that names its `Representation` and records
   itself: dense `LinearGaussian` or `FactoredGaussian`), the rows its decisions read, its priced target and stop rule,
-  its candidate actions each with a menu of `Shape`s that give the same result (a bundle's shape launches several jobs),
-  its jobs underway and its required horizon; a resource model (`ResourceModel`: a market, a quota, a budget) owns
-  disjoint resource names and answers `snapshot`, `quote` and `fits` with its own admission rule as a dry run. Both are
-  structural Protocols, so a project implements one without importing this package. `Composition` adds the models'
-  prices, needs every model to fit and starts a shape at the latest of their starts, and refuses two models owning one
-  resource. The solver is a Strategy (`Scheduler`); `Decomposed` is today's arrangement made explicit, each source
-  solving its own subset problem greedily by value per cost, which with one shape per action and no price or delay is
-  exactly `greedy_batch`. It values from the statement alone, one route: in process the source's own belief, across a
-  process boundary the statement's record, which revives the belief by its type. An offer arriving at T is valued on
-  the belief with the jobs landing by T believed, so delay costs value only when a related result lands first
-  (redundancy). `admit` is the launch check, recording a launch refused after a fitting quote (`Refusal`,
-  `refusal_rate`), and `forecasts` each quoted start beside the actual one (`StartForecast`, `start_errors`): the two
-  canaries. `FixedModel` is a given model for tests and replays.
+  its candidate actions (each the measurements it takes, the jobs it launches and its cost; a bundle launches several),
+  its jobs underway and its required horizon. Two ways to run one job are two actions, and their equivalence is the
+  belief's: two candidates sharing every latent the run's outcome has (a shared error is a latent, never each one's
+  independent noise) and differing by a deviation of variance tau^2, so a second alternative is worth little and is
+  taken only when nothing else is worth more; tau = 0 is one measurement both actions name. A resource model
+  (`ResourceModel`: a market, a quota, a budget) owns disjoint resource names and answers `snapshot`, `quote` and
+  `fits` with its own admission rule as a dry run. Both are structural Protocols, so a project implements one without
+  importing this package. `Composition` adds the models' prices, needs every model to fit and starts an action at the
+  latest of their starts, and refuses two models owning one resource. The solver is a Strategy (`Scheduler`);
+  `Decomposed` is today's arrangement made explicit, each source solving its own subset problem greedily by value per
+  cost, which with no price or delay is exactly `greedy_batch`. It values from the statement alone, one route: in
+  process the source's own belief, across a process boundary the statement's record, which revives the belief by its
+  type. An offer arriving at T is valued on the belief with the jobs landing by T believed, so delay costs value only
+  when a related result lands first (redundancy). `admit` is the launch check, recording a launch refused after a
+  fitting quote (`Refusal`, `refusal_rate`), and `forecasts` each quoted start beside the actual one (`StartForecast`,
+  `start_errors`): the two canaries. `FixedModel` is a given model for tests and replays.
 - **`adaptive`.** Inference beside the decisions. `Decision` is the ledger record a campaign writes per decision.
   `active_inference_mean` is the augmented inverse-propensity estimate of a mean when only an audited share of units
   ran to the end (Zrnic and Candès, 2024), with two standard errors: the campaign's own mean and the population's.
