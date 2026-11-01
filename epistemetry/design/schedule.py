@@ -571,3 +571,88 @@ class FixedSource(Recordable, namespace="epistemetry"):
                               value=self.values[o.action] if _within(o.arrival, self.horizon) else 0.0, se=0.0,
                               cost=o.cost, arrival=o.arrival) for o in offers)
         return Appraisal(valued=valued, stop=bool(valued) and all(v.value / v.cost < self.price for v in valued))
+
+
+# ---- the launch check, and what it records for the canaries -------------------------------------------------------
+
+@dataclass(frozen=True, kw_only=True)
+class Refusal(Recordable, namespace="epistemetry"):
+    """A launch refused after its quote fitted: the cluster moved between the round's read (`quoted_at`) and the
+    launch (`refused_at`), and `models` are those whose admission refused it. One more observation of those models;
+    their rate of these is a canary (stale or wrong quotes), never a solver error."""
+
+    source: str
+    action: str
+    shape: str
+    quoted_at: float
+    refused_at: float
+    models: tuple[str, ...]
+
+
+@dataclass(frozen=True, kw_only=True)
+class Admission(Recordable, namespace="epistemetry"):
+    """A round's launch check: the chosen jobs launched, in order, and those refused."""
+
+    at: float
+    launched: tuple[Chosen, ...]
+    refused: tuple[Refusal, ...]
+
+
+def admit(plans: Sequence[Plan], *, models: Composition, at: float) -> Admission:
+    """Each plan's chosen jobs that start now, in the plans' order and then each plan's, admitted by the models' own
+    rule (`Composition.fits`) beside those admitted before it: the launch check, which serialises deciders that read
+    one snapshot. A job chosen to wait is not launched. `models` are the models as they are at `at`."""
+    launched: list[Chosen] = []
+    held: list[Launch] = []
+    refused: list[Refusal] = []
+    for plan in plans:
+        for c in plan.chosen:
+            if not c.fits_now():
+                continue
+            refusing = models.refusing([*held, *c.shape.launches])
+            if refusing:
+                refused.append(Refusal(source=c.source, action=c.action, shape=c.shape.label,
+                                       quoted_at=plan.statement.at, refused_at=at, models=refusing))
+            else:
+                launched.append(c)
+                held.extend(c.shape.launches)
+    return Admission(at=at, launched=tuple(launched), refused=tuple(refused))
+
+
+def refusal_rate(admissions: Sequence[Admission]) -> float | None:
+    """The share of launches attempted after a fitting quote that were refused (the spec's §2 canary); None when none
+    was attempted."""
+    refused = sum(len(a.refused) for a in admissions)
+    attempted = refused + sum(len(a.launched) for a in admissions)
+    return refused / attempted if attempted else None
+
+
+@dataclass(frozen=True, kw_only=True)
+class StartForecast(Recordable, namespace="epistemetry"):
+    """A model's quoted start for one launch, beside the start that happened (the spec's decision 4): the forecast
+    error is measured from the first round."""
+
+    source: str
+    action: str
+    shape: str
+    where: str
+    model: str
+    quoted_at: float
+    quoted: float
+    actual: float
+
+
+def forecasts(chosen: Chosen, *, quoted_at: float, actual: float) -> tuple[StartForecast, ...]:
+    """One record per launch and model of a chosen job that started at `actual`, quoted in the round at `quoted_at`."""
+    return tuple(StartForecast(source=chosen.source, action=chosen.action, shape=chosen.shape.label,
+                               where=launch.where, model=name, quoted_at=quoted_at, quoted=q.start, actual=actual)
+                 for launch, qs in zip(chosen.shape.launches, chosen.quotes, strict=True)
+                 for name, q in qs.items())
+
+
+def start_errors(records: Sequence[StartForecast]) -> dict[str, tuple[float, ...]]:
+    """Each model's start forecast errors (actual minus quoted), in the records' order: the forecast canary."""
+    out: dict[str, list[float]] = {}
+    for r in records:
+        out.setdefault(r.model, []).append(r.actual - r.quoted)
+    return {m: tuple(e) for m, e in out.items()}

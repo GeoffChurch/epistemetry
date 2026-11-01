@@ -10,8 +10,8 @@ import pytest
 from epistemetry.design.decide import (Action as DecideAction, BestArm, Priced, PricedTarget, StandardErrors,
                                        ThreeWay, ValueOfInformation, greedy_batch)
 from epistemetry.design.schedule import (STATEMENT_VERSION, Action, BeliefSource, Capacity, Composition, Decomposed,
-                                         FixedModel, FixedSource, Launch, Plan, Quote, Shape, Statement, Underway, Use,
-                                         admits)
+                                         FixedModel, FixedSource, Launch, Plan, Quote, Refusal, Shape, Statement,
+                                         Underway, Use, admit, admits, forecasts, refusal_rate, start_errors)
 from epistemetry.stats.belief import LinearGaussian
 from epistemetry.stats.records import revive
 
@@ -320,3 +320,62 @@ def test_a_shape_that_cannot_start_now_is_an_option_scored_at_its_expected_start
     waits = FixedSource(name="c", horizon=None, price=0.1, values={"A": 1.0}, shapes={"A": BUILDER[1:]})
     (plan,) = Decomposed(models=full).choose([waits], now=NOW)
     assert [(c.shape.label, c.fits_now(), c.start) for c in plan.chosen] == [("8cpu", False, NOW + 30.0)]
+
+
+# ---- the launch check, and what it records ---------------------------------------------------------------------------
+
+def _card_source(name: str, *, values: dict[str, float]) -> FixedSource:
+    return FixedSource(name=name, horizon=None, price=0.1, values=values, shapes={a: _one_card(1.0) for a in values})
+
+
+def test_a_launch_is_refused_after_a_fitting_quote_only_when_capacity_changed_between() -> None:
+    """The quote is the read and admission at launch the commit, one rule evaluated twice: against the models as
+    quoted every chosen job launches; after the node lost a card, the second is refused, and the refusal names the
+    model, the round it was quoted in and the moment it was refused."""
+    models = _cards(2)
+    (plan,) = Decomposed(models=models).choose([_card_source("c", values={"a": 2.0, "b": 1.0})], now=NOW)
+    assert [c.action for c in plan.chosen] == ["a", "b"]
+    same = admit([plan], models=models, at=NOW + 1.0)
+    assert [c.action for c in same.launched] == ["a", "b"] and same.refused == ()
+    moved = admit([plan], models=_cards(1), at=NOW + 1.0)
+    assert [c.action for c in moved.launched] == ["a"]
+    assert moved.refused == (Refusal(source="c", action="b", shape="only", quoted_at=NOW, refused_at=NOW + 1.0,
+                                     models=("gpu",)),)
+    assert refusal_rate([same, moved]) == pytest.approx(1 / 4)
+    assert revive(moved.record()) == moved
+
+
+def test_two_deciders_on_one_snapshot_can_choose_the_last_card_and_the_launch_check_serialises_them() -> None:
+    """Under `Decomposed` each source solves against the same quotes, so both may choose the one free card; each was
+    right about what it saw, and admission launches one and records the other's refusal: an observation, not an
+    error."""
+    models = _cards(1)
+    plans = Decomposed(models=models).choose([_card_source("c1", values={"a": 1.0}),
+                                              _card_source("c2", values={"b": 1.0})], now=NOW)
+    assert [[c.action for c in p.chosen] for p in plans] == [["a"], ["b"]]
+    adm = admit(plans, models=models, at=NOW)
+    assert [c.source for c in adm.launched] == ["c1"] and [r.source for r in adm.refused] == ["c2"]
+
+
+def test_a_job_chosen_to_wait_is_neither_launched_nor_refused() -> None:
+    full = Composition(models={"cpu": FixedModel(owned=frozenset({"cpus"}), capacity=Capacity(
+        at=NOW, free={"n1": {"cpus": 4.0}}), prices={"cpus": 0.0}, later={"n1": NOW + 30.0})})
+    (plan,) = Decomposed(models=full).choose([FixedSource(name="c", horizon=None, price=0.1, values={"A": 1.0},
+                                                          shapes={"A": BUILDER[1:]})], now=NOW)
+    adm = admit([plan], models=full, at=NOW)
+    assert len(plan.chosen) == 1 and adm.launched == () and adm.refused == ()
+    assert refusal_rate([adm]) is None                                    # nothing was launched: nothing to read
+
+
+def test_each_quoted_start_is_recorded_beside_the_actual_start() -> None:
+    """One record per launch and model, so a model whose forecasts are wrong is read apart from the others."""
+    models = Composition(models={"gpu": _gpu(cards=0, cpus=8, later=NOW + 50.0), "disk": _disk(gb=10)})
+    (plan,) = Decomposed(models=models).choose([FixedSource(name="c", horizon=None, price=0.1, values={"a": 1.0},
+                                                            shapes={"a": (_shape("s", gb=1.0),)})], now=NOW)
+    (c,) = plan.chosen
+    assert not c.fits_now() and c.start == NOW + 50.0
+    records = forecasts(c, quoted_at=plan.statement.at, actual=NOW + 65.0)
+    assert {(r.model, r.where, r.quoted, r.actual) for r in records} == {("gpu", "n1", NOW + 50.0, NOW + 65.0),
+                                                                        ("disk", "store", NOW, NOW + 65.0)}
+    assert start_errors(records) == {"disk": (65.0,), "gpu": (15.0,)}
+    assert all(revive(r.record()) == r for r in records)

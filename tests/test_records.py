@@ -22,8 +22,9 @@ from epistemetry.design.replay import AsksApart, Design, Exact, Order
 from epistemetry.design.screen import (STOP, Bootstrap, Decision, Judgement, MeanSoFar, NoVeto, ProportionalTo, Running,
                                        SameTarget, Screen, Step, Stopped, ValueOfMoreUnits, VetoBelow)
 from epistemetry.design.escalate import (AnyOf, CalibrationDrift, DecisionChange, RiskRise, SettledFlip, Surprise)
-from epistemetry.design.schedule import (STATEMENT_VERSION, Appraisal, Capacity, Chosen, FixedModel, FixedSource,
-                                         Launch, Offer, Pending, Plan, Quote, Shape, Statement, Use, Valued)
+from epistemetry.design.schedule import (STATEMENT_VERSION, Admission, Appraisal, Capacity, Chosen, FixedModel,
+                                         FixedSource, Launch, Offer, Pending, Plan, Quote, Refusal, Shape,
+                                         StartForecast, Statement, Use, Valued)
 from epistemetry.ratings import spread_priors
 from epistemetry.ratings.spread_priors import PenalizedComplexity, Pooled
 from epistemetry.stats.records import Recordable, revive
@@ -78,6 +79,11 @@ EXAMPLES: tuple[Recordable, ...] = (
     Appraisal(valued=(VALUED,), stop=False), CHOSEN,
     Plan(statement=STATEMENT, appraisals=(Appraisal(valued=(VALUED,), stop=False),), chosen=(CHOSEN,), stopped=False),
     FixedSource(name="c", horizon=200.0, price=1e-4, values={"a": 0.01}, shapes={"a": (SHAPE,)}),
+    Admission(at=101.0, launched=(CHOSEN,), refused=(Refusal(source="c", action="b", shape="8cpu", quoted_at=100.0,
+                                                             refused_at=101.0, models=("gpu",)),)),
+    Refusal(source="c", action="b", shape="8cpu", quoted_at=100.0, refused_at=101.0, models=("gpu",)),
+    StartForecast(source="c", action="a", shape="8cpu", where="n1", model="gpu", quoted_at=100.0, quoted=100.0,
+                  actual=104.0),
 )
 
 
