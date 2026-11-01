@@ -7,7 +7,7 @@ numerics for working with that honestly: pooling instruments that disagree, rati
 with their own biases, deciding what to measure next and when to stop, and stating what was found afterwards. It
 operates on arrays its callers supply and knows nothing about where they came from.
 
-It has five parts. `stats` sits under the other four, and `models` under `ratings`; no other part imports another
+It has six parts. `stats` sits under the other five, and `models` under `ratings`; no other part imports another
 (`tests/test_layout.py` enforces it), so any part can leave for its own distribution as a move rather than a
 refactor.
 
@@ -17,6 +17,7 @@ refactor.
 | [`models`](#models-latent-gaussian-models-over-declared-factors) | what is a result made of, which of its causes can the data separate, and how do its parts covary? | `declarations`, `kernels`, `lgm` | numpy (scipy from its inference Strategies on) | `a consumer`, `a consumer` (both to come) |
 | [`ratings`](#ratings-items-judged-in-pairs) | which item wins, net of each judge's biases, how sure is that, and which comparison should be made next? | `pairwise`, `posterior`, `selection`, `candidate`, `spread_priors` | scipy | `a consumer` |
 | [`design`](#design-what-to-measure-next-and-when-to-stop) | which action is worth its cost, how to fill parallel capacity, when to stop, and what can be claimed afterwards? | `decide`, `calibrate`, `adaptive`, `screen`, `replay` | numpy | `a consumer` |
+| [`viz`](#viz-a-beliefs-slice-drawn) | what does the model believe at each cell of a figure, how sure is it, and where does it lean on borrowing rather than measurement? | `slice`, `style`, `html`, `mpl`, `spec`, `cli` | numpy (matplotlib and pyyaml under the `viz` extra) | `a consumer` (to come) |
 | [`stats`](#stats-shared-underneath) | how far should a sparse estimate shrink, is the model telling the truth, and did the sampler mix? | `priors`, `shares`, `checks`, `nuts`, `diagnostics`, `belief`, `urn`, `records` | numpy | all of the above, and `a consumer` |
 
 ## Install and use
@@ -27,7 +28,7 @@ Consumers pin a commit: `epistemetry @ git+https://github.com/GeoffChurch/episte
 slows the suite from about 4.5 minutes to 10.
 
 `panel` re-exports its public names, so `from epistemetry.panel import Consensus` works whichever module defines
-`Consensus`. The other parts are imported by module: `from epistemetry.ratings.pairwise import fit`,
+`Consensus`; `viz` re-exports `plot` and the slice's spec (`from epistemetry import viz; viz.plot(...)`). The other parts are imported by module: `from epistemetry.ratings.pairwise import fit`,
 `from epistemetry.design.decide import kg_star`, `from epistemetry.stats.priors import shrink`. Their names are
 generic (`fit`, `sample`, `value`), and the module says which one is meant.
 
@@ -423,6 +424,86 @@ through `value` and every target).
 
 ---
 
+## viz: a belief's slice, drawn
+
+A figure is a small spec, not a page written by hand. `viz` cuts a belief over units into a table (each cell's
+posterior centre with an interval, along an x attribute, one line per series level, one panel per facet combination,
+the observations as points) and draws that table as a self-contained HTML page or a vector figure for a paper, writing
+the table's CSV beside it so a write-up can cite the numbers
+(`docs/superpowers/specs/2026-11-01-belief-slices-and-plots.md`).
+
+A consumer implements `SliceSource`, or builds the plain `Source`: its **units**, each a mapping from attribute name
+to level (`{"V": "5000", "venue": "dewiki", "size": "4", "arm": "cap90"}`); its **belief**, read unit by unit
+(`Moments(belief=, rows=, noise=)` for a Gaussian, each unit's row its functional over the belief's parameters and
+`noise` one more draw's variance; `Draws(..., draws=, seed=)` for any other `Belief`, its draws' quantiles), or None
+for data only; and its **observations** (`Observation(unit=, value=, attributes={"seed": "42"})`). The source decides
+which units exist: a unit no observation names is read from the belief like any other and drawn dotted, without
+points, since that is the model's extrapolation. A cell two units share (an attribute neither faceted nor filtered
+that varies) is refused, naming the attribute.
+
+**The interval is required, never defaulted**, because the two belief intervals answer different questions:
+
+| interval | what it is | where the band is |
+|---|---|---|
+| `Credible(level=0.95)` | the posterior of the unit's latent, $m \pm z\,s$ | where the cell's value is; it narrows as seeds accumulate |
+| `Predictive(level=0.95)` | the same plus one more draw's noise, $m \pm z\sqrt{s^2 + \sigma^2}$ | where a new seed would land; never narrower than the seed noise |
+| `Observed(level=0.95)` | a t interval over the unit's own observations (none with one, said so in the table) | the honest version of a range over seeds, for a source of data only |
+
+A cell with one seed still has a credible interval (what the model borrows for it), and the distance between the
+points and the band shows where the model leans on borrowing. A non-Gaussian belief's interval is its draws'
+quantiles. **The display transform is required too** (`IDENTITY` names none): a `Display(name=, transform=)` carries
+the centre, the ends and the points from the model's scale to the reader's (an arcsine square root's inverse to a
+percent). It must be monotone over the values it carries, or it is refused; the line is then the posterior *median*
+on the display scale, which the table's header says, with the transform's name.
+
+Colours follow the series level, never its rank, from one fixed eight-colour palette (light and dark, validated for
+colour-blind separation of adjacent pairs): a level keeps its colour across panels and filters, a ninth series is
+refused (facet or filter), and references (`references=("chance",)`) are drawn grey and dashed outside the palette.
+
+**The verb.** One schema, one parser, three spellings; the output's suffix picks the renderer (`.html` the page,
+`.pdf` or `.svg` the paper's figure through matplotlib) and the table goes to `<stem>.csv` beside it:
+
+```bash
+# A saved spec (checked in beside the figure it regenerates), and the same with one field overridden by its flag.
+epistemetry plot figs/curves.yaml
+epistemetry plot figs/curves.yaml --where V=10000 --out figs/curves_v10k.pdf
+# No file: every field is a flag (--facet, --where and --reference repeat; --order is comma-separated).
+epistemetry plot --source consumer.figures:history --x size:log2 --series arm --facet venue --where V=5000 \
+    --interval credible:0.95 --display consumer.figures:percent --out curves.html
+```
+
+```yaml
+# figs/curves.yaml
+source: consumer.figures:history     # module:attr, a SliceSource, resolved once (the current directory is importable)
+x: size:log2                       # or <attribute>:linear
+series: arm
+facets: [venue]
+where: {V: 5000}                   # attribute: a level or a list of levels kept
+interval: credible:0.95            # credible | predictive | observed : level
+display: consumer.figures:percent    # identity, or module:attr naming a Display
+order: [cap90, pm100]              # optional: the series drawn, in palette order (sorted levels when omitted)
+references: [chance]               # optional
+out: figs/curves.html
+title: Learning curves             # optional, as is y_label
+```
+
+```python
+from epistemetry import viz
+from epistemetry.viz import Credible, Log2
+
+table = viz.plot(source, x=Log2(attribute="size"), series="arm", facets=["venue"], where={"V": ["5000"]},
+                 interval=Credible(level=0.95), display=percent, out="curves.html")
+```
+
+What a spelling may leave out is only what changes no number: the series' order (it fixes only which colour a level
+gets), the references, the title and y label, and the facets and filters (leaving one out that mattered makes two units
+share a cell, which is refused). A flag replaces its field of a saved spec, `--where` attribute by attribute. The YAML
+spelling and `.pdf`/`.svg` output need the `viz` extra (`pip install 'epistemetry[viz]'`); the slice, the HTML page and
+the flags need nothing beyond numpy. `viz.take(source, slice)` gives the table without drawing it, and
+`viz.write_csv` writes it.
+
+---
+
 ## stats: shared underneath
 
 | module | what | key entry points |
@@ -467,7 +548,8 @@ aggregator serve MT quality control and LLM-judge pooling without modification.
 
 **Dependencies are numpy, scipy and threadpoolctl.** `ratings` needs scipy (sparse Cholesky, L-BFGS-B) and
 threadpoolctl (one BLAS thread around a fit), and `models` does for its inference Strategies; importing
-`stats`, `panel` or `design` loads numpy alone, which `tests/test_layout.py` checks. CI installs the package with only its declared dependencies, so a module importing
+`stats`, `panel`, `design` or `viz` loads numpy alone, which `tests/test_layout.py` checks. `viz`'s figure for a paper
+(matplotlib) and its verb's YAML spec (pyyaml) are the optional `viz` extra, and nothing else imports them. CI installs the package with only its declared dependencies, so a module importing
 anything undeclared fails there. That is a fact about today, not a design commitment: a torch backend for the
 panel's batched reductions is a live option.
 
