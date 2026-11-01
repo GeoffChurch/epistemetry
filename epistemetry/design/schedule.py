@@ -22,12 +22,25 @@ that model (`Refusal`), and its rate a canary, never a solver error.
 """
 from __future__ import annotations
 
+import copy
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Generic, Protocol, TypeVar
 
+import numpy as np
+
+from epistemetry._shape import Float
+from epistemetry.design.decide import Evidence, PricedTarget, StopRule, Valuation, best_per_cost, recorded, value
+from epistemetry.stats.belief import Belief
 from epistemetry.stats.records import Recordable
+
+#: An action's payload, in the belief's own terms (a `LinearGaussian`: a boolean mask of the measurements to take).
+T = TypeVar("T")
+
+#: The `Statement` record's version. A solver reads statements of its own version only, so sources at different
+#: commits and epistemetry versions are solved together exactly when they share it.
+STATEMENT_VERSION = 1
 
 
 # ---- the problem's records -------------------------------------------------------------------------------------------
@@ -257,3 +270,280 @@ class Composition:
     def fits(self, launches: Sequence[Launch]) -> bool:
         """Whether every model fits these launches together."""
         return not self.refusing(launches)
+
+
+# ---- what a source states, and what a solver asks it ---------------------------------------------------------------
+
+@dataclass(frozen=True, kw_only=True)
+class Statement(Recordable, namespace="epistemetry"):
+    """A value source's statement for one round (a versioned record, never the belief behind it): its actions, each
+    with its shape menu, and its horizon, the moment past which a result is worth nothing to it (None: no horizon).
+    `version` is `STATEMENT_VERSION` where the source was built."""
+
+    source: str
+    version: int
+    at: float
+    horizon: float | None
+    actions: Mapping[str, tuple[Shape, ...]]
+
+    def __post_init__(self) -> None:
+        _finite("a statement's moment", self.at)
+        if self.horizon is not None:
+            _finite("a horizon", self.horizon)
+        for a, shapes in self.actions.items():
+            labels = [s.label for s in shapes]
+            if not labels or len(set(labels)) != len(labels):
+                raise ValueError(f"action {a!r} must offer one or more shapes, each labelled once; got {labels}")
+
+
+@dataclass(frozen=True, kw_only=True)
+class Offer(Recordable, namespace="epistemetry"):
+    """One (action, shape) a solver asks a source to value: its cost (the shape's own plus its models' price) and the
+    moment its result is expected to arrive."""
+
+    action: str
+    shape: str
+    cost: float
+    arrival: float
+
+
+@dataclass(frozen=True, kw_only=True)
+class Pending(Recordable, namespace="epistemetry"):
+    """An action already chosen this round, and the moment its result is expected."""
+
+    action: str
+    finish: float
+
+
+@dataclass(frozen=True, kw_only=True)
+class Valued(Recordable, namespace="epistemetry"):
+    """An offer's value to its source, in the source's own units, and the value's Monte Carlo standard error."""
+
+    action: str
+    shape: str
+    value: float
+    se: float
+    cost: float
+    arrival: float
+
+
+@dataclass(frozen=True, kw_only=True)
+class Appraisal(Recordable, namespace="epistemetry"):
+    """A source's answer to one round of offers: the offers it values (an action that measures nothing new is left
+    out), and whether its stopping rule is met on them."""
+
+    valued: tuple[Valued, ...]
+    stop: bool
+
+
+class ValueSource(Protocol):
+    """A campaign: what an action's result is worth to it."""
+
+    def statement(self, *, now: float) -> Statement:
+        """Its actions this round, with their shape menus, and its horizon."""
+        ...
+
+    def value(self, offers: Sequence[Offer], *, pending: Sequence[Pending]) -> Appraisal:
+        """The offers' values given the actions already chosen this round (`pending`), and whether its stop is met."""
+        ...
+
+
+@dataclass(frozen=True, kw_only=True)
+class Chosen(Recordable, namespace="epistemetry"):
+    """An (action, shape) a solver chose for a source: the shape, each launch's quotes by model, the composed price,
+    start and arrival, and its value and cost (the shape's own plus the price) when chosen. It starts now when every
+    quote fits (`fits_now`); otherwise it is chosen to wait for its expected start, which commits to nothing, since the
+    next round solves again."""
+
+    source: str
+    action: str
+    shape: Shape
+    quotes: tuple[Mapping[str, Quote], ...]
+    price: float
+    start: float
+    arrival: float
+    value: float
+    se: float
+    cost: float
+
+    def fits_now(self) -> bool:
+        return all(q.fits for qs in self.quotes for q in qs.values())
+
+
+@dataclass(frozen=True, kw_only=True)
+class Plan(Recordable, namespace="epistemetry"):
+    """One source's round: its statement, each appraisal the solver asked for, what was chosen in order, and whether
+    the source's stop ended it."""
+
+    statement: Statement
+    appraisals: tuple[Appraisal, ...]
+    chosen: tuple[Chosen, ...]
+    stopped: bool
+
+
+class Scheduler(Protocol):
+    """How one round is solved (the spec's §6): a Strategy chosen once, in configuration."""
+
+    def choose(self, sources: Sequence[ValueSource], *, now: float) -> tuple[Plan, ...]:
+        """Each source's plan for this round, in the sources' order."""
+        ...
+
+
+@dataclass(frozen=True, kw_only=True)
+class Decomposed:
+    """Today's arrangement, made explicit (the spec's §6.1): each source, alone and against the same quotes, solves
+    its own subset problem over action x shape, greedily as `epistemetry.design.decide.greedy_batch` does. Each step
+    offers every remaining (action, shape) that fits beside what this source has already launched this round (one
+    whose quote does not fit now is offered to wait for its expected start), at its shape's cost plus its models'
+    price, and picks the best value per cost (the first among ties) unless the source's stop is met. Sources are not
+    compared, so it needs no exchange rate; arbitrating between them is each model's own rule."""
+
+    models: Composition
+
+    def choose(self, sources: Sequence[ValueSource], *, now: float) -> tuple[Plan, ...]:
+        return tuple(self._one(src, now=now) for src in sources)
+
+    def _one(self, source: ValueSource, *, now: float) -> Plan:
+        st = source.statement(now=now)
+        if st.version != STATEMENT_VERSION:
+            raise ValueError(f"source {st.source!r} states version {st.version}; this solver reads version "
+                             f"{STATEMENT_VERSION}")
+        shapes = {(a, s.label): s for a, menu in st.actions.items() for s in menu}
+        quoted = {k: self.models.quote(s, now=now) for k, s in shapes.items()}
+        remaining = list(st.actions)
+        chosen: list[Chosen] = []
+        launched: list[Launch] = []
+        appraisals: list[Appraisal] = []
+        stopped = False
+        while True:
+            offers = [Offer(action=a, shape=s.label, cost=s.cost + quoted[a, s.label].price,
+                            arrival=quoted[a, s.label].arrival)
+                      for a in remaining for s in st.actions[a]
+                      if not quoted[a, s.label].fits or self.models.fits([*launched, *s.launches])]
+            if not offers:
+                break
+            ap = source.value(offers, pending=tuple(Pending(action=c.action, finish=c.arrival) for c in chosen))
+            appraisals.append(ap)
+            offered = {(o.action, o.shape) for o in offers}
+            strays = [(v.action, v.shape) for v in ap.valued if (v.action, v.shape) not in offered]
+            if strays:
+                raise ValueError(f"source {st.source!r} valued {strays}, which were not offered")
+            if ap.stop:
+                stopped = True
+                break
+            if not ap.valued:
+                break
+            v = ap.valued[best_per_cost([Valuation(label=f"{x.action}/{x.shape}", value=x.value, se=x.se,
+                                                   cost=x.cost) for x in ap.valued])]
+            q, shape = quoted[v.action, v.shape], shapes[v.action, v.shape]
+            chosen.append(Chosen(source=st.source, action=v.action, shape=shape, quotes=q.quotes, price=q.price,
+                                 start=q.start, arrival=q.arrival, value=v.value, se=v.se, cost=v.cost))
+            remaining.remove(v.action)
+            if q.fits:
+                launched.extend(shape.launches)
+        return Plan(statement=st, appraisals=tuple(appraisals), chosen=tuple(chosen), stopped=stopped)
+
+
+# ---- value sources ------------------------------------------------------------------------------------------------
+
+@dataclass(frozen=True, kw_only=True)
+class Action(Generic[T]):
+    """An action of a `BeliefSource`: `take` in the belief's own terms, and its shape menu. A bundle is an action
+    whose take covers several jobs and whose shapes launch them all."""
+
+    label: str
+    take: T
+    shapes: tuple[Shape, ...]
+
+
+@dataclass(frozen=True, kw_only=True)
+class Underway(Generic[T]):
+    """A job of the source's already running (or granted) and not yet measured: `take` in the belief's terms, and the
+    moment its result is expected."""
+
+    label: str
+    take: T
+    finish: float
+
+
+@dataclass(frozen=True, kw_only=True)
+class BeliefSource(Generic[T]):
+    """A value source over an `epistemetry.stats.belief.Belief`, valuing as `greedy_batch` does: each offer's value is
+    `epistemetry.design.decide.value` of its action's revision on the belief with the pending actions believed
+    (`Belief.believe`), every offer of one step valued on one set of random numbers (each from its own copy of `rng`),
+    and the stop read at `target`'s price on the values and the believed belief's draws. `horizon` is required: a
+    moment, or None for none."""
+
+    name: str
+    belief: Belief[T]
+    functionals: Float[np.ndarray, "p n"]
+    target: PricedTarget
+    stop: StopRule
+    actions: tuple[Action[T], ...]
+    underway: tuple[Underway[T], ...]
+    horizon: float | None
+    rng: np.random.Generator
+    outer: int
+    inner: int
+    blocks: int
+
+    def __post_init__(self) -> None:
+        labels = [a.label for a in self.actions]
+        if len(set(labels)) != len(labels):
+            raise ValueError(f"each action is labelled once; got {labels}")
+
+    def statement(self, *, now: float) -> Statement:
+        return Statement(source=self.name, version=STATEMENT_VERSION, at=now, horizon=self.horizon,
+                         actions={a.label: a.shapes for a in self.actions})
+
+    def _believed(self, takes: Sequence[T]) -> Belief[T]:
+        b = self.belief
+        for t in takes:
+            b = b.believe(t)
+        return b
+
+    def value(self, offers: Sequence[Offer], *, pending: Sequence[Pending]) -> Appraisal:
+        menu = {a.label: a for a in self.actions}
+        takes = [u.take for u in self.underway] + [menu[p.action].take for p in pending]
+        believed = self._believed(takes)
+        offered = [o for o in offers if believed.adds(menu[o.action].take)]
+        if not offered:
+            return Appraisal(valued=(), stop=False)
+        entry = copy.deepcopy(self.rng)
+        values: dict[str, tuple[float, float]] = {}
+        for o in offered:
+            if o.action not in values:
+                v = value(self.target, believed.revise(menu[o.action].take, self.functionals).draws(
+                    copy.deepcopy(entry), outer=self.outer, inner=self.inner), blocks=self.blocks)
+                values[o.action] = (v.value, v.se)
+        # `rng` moves on by one set of standard draws, as `kg_star`'s does, whatever was valued.
+        p = self.functionals.shape[0]
+        self.rng.standard_normal((self.outer, p))
+        self.rng.standard_normal((self.inner, p))
+        valued = tuple(Valued(action=o.action, shape=o.shape, value=values[o.action][0], se=values[o.action][1],
+                              cost=o.cost, arrival=o.arrival) for o in offered)
+        evidence = Evidence(valuations=tuple(Valuation(label=f"{x.action}/{x.shape}", value=x.value, se=x.se,
+                                                       cost=x.cost) for x in valued),
+                            target=self.target, draws=believed.draw(self.functionals, self.rng, draws=self.inner))
+        return Appraisal(valued=valued, stop=self.stop.met_reading(recorded(self.stop.reading(evidence))))
+
+
+@dataclass(frozen=True, kw_only=True)
+class FixedSource(Recordable, namespace="epistemetry"):
+    """A value source whose values are given, one per action whatever its shape and whatever else is chosen (its
+    actions unrelated), for tests and replays. Its stop is met when no offer's value per cost reaches `price`."""
+
+    name: str
+    horizon: float | None
+    price: float
+    values: Mapping[str, float]
+    shapes: Mapping[str, tuple[Shape, ...]]
+
+    def statement(self, *, now: float) -> Statement:
+        return Statement(source=self.name, version=STATEMENT_VERSION, at=now, horizon=self.horizon,
+                         actions=self.shapes)
+
+    def value(self, offers: Sequence[Offer], *, pending: Sequence[Pending]) -> Appraisal:
+        valued = tuple(Valued(action=o.action, shape=o.shape, value=self.values[o.action], se=0.0, cost=o.cost,
+                              arrival=o.arrival) for o in offers)
+        return Appraisal(valued=valued, stop=bool(valued) and all(v.value / v.cost < self.price for v in valued))

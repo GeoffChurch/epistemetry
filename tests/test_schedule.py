@@ -2,9 +2,16 @@
 of its order of work): the problem's types, the resource models' composition rule, and the `Decomposed` Strategy."""
 from __future__ import annotations
 
+import math
+
+import numpy as np
 import pytest
 
-from epistemetry.design.schedule import (Capacity, Composition, FixedModel, Launch, Quote, Shape, Use, admits)
+from epistemetry.design.decide import (Action as DecideAction, BestArm, Priced, PricedTarget, StandardErrors,
+                                       ThreeWay, ValueOfInformation, greedy_batch)
+from epistemetry.design.schedule import (STATEMENT_VERSION, Action, BeliefSource, Capacity, Composition, Decomposed,
+                                         FixedModel, FixedSource, Launch, Quote, Shape, Statement, Use, admits)
+from epistemetry.stats.belief import LinearGaussian
 from epistemetry.stats.records import revive
 
 NOW = 100.0
@@ -121,3 +128,91 @@ def test_the_problem_s_records_revive() -> None:
     for x in (_shape("s", gb=2.0), Quote(fits=True, price=0.0, start=NOW), _gpu(cards=1, cpus=8),
               Capacity(at=NOW, free={"n1": {"cards": 1.0}})):
         assert revive(x.record()) == x
+
+
+# ---- Decomposed: no behaviour change where there is nothing new to weigh --------------------------------------------
+
+def _units(seed: int, n: int = 5) -> LinearGaussian:
+    """n units with a correlated prior, each measured once and with a later forecast (nested in the first) to take."""
+    rng = np.random.default_rng(seed)
+    L = rng.normal(size=(n, n)) / math.sqrt(n)
+    prior = L @ L.T + 0.3 * np.eye(n)
+    A = np.zeros((2 * n, 2 * n))
+    for u in range(n):
+        A[u, u] = A[u, n + u] = A[n + u, n + u] = 0.6
+    values = np.concatenate([rng.normal(scale=0.3, size=n), np.full(n, np.nan)])
+    return LinearGaussian(prior_mean=np.zeros(n), prior_cov=prior, rows=np.vstack([np.eye(n), np.eye(n)]),
+                          values=values, noise_cov=A @ A.T, present=np.arange(2 * n) < n,
+                          predecessor=np.concatenate([np.full(n, -1), np.arange(n)]))
+
+
+def _one_card(cost: float) -> tuple[Shape, ...]:
+    """The single shape of today's actions: a card, no run time (so nothing is waited for), at the action's cost."""
+    return (Shape(label="only", cost=cost, launches=(Launch(where="n1", use=Use(amounts={"cards": 1.0},
+                                                                                   runtime=0.0)),)),)
+
+
+def _cards(n: float) -> Composition:
+    return Composition(models={"gpu": FixedModel(owned=frozenset({"cards"}), capacity=Capacity(
+        at=NOW, free={"n1": {"cards": n}}), prices={"cards": 0.0}, later={"n1": NOW})})
+
+
+COSTS = (1.0, 1.5, 2.0, 1.2, 3.0)
+
+
+@pytest.mark.parametrize(("seed", "capacity", "target"), [
+    (0, 3, Priced(target=BestArm(), price=1e-12)),
+    (1, 5, Priced(target=ThreeWay(margin=0.2), price=1e-12)),
+    (2, 2, Priced(target=BestArm(), price=1e-12)),
+    (3, 5, Priced(target=BestArm(), price=0.02)),                  # the stop is met before the capacity is full
+])
+def test_decomposed_picks_what_greedy_batch_picks(seed: int, capacity: int, target: PricedTarget) -> None:
+    """One shape per action, zero prices, no delay and no horizon: the same picks, in the same order, at the same
+    values, on the same random numbers (the no-behaviour-change anchor)."""
+    b = _units(seed)
+    stop = ValueOfInformation(margin=StandardErrors(k=0.0))
+    takes = [np.arange(10) == 5 + u for u in range(5)]
+    old = greedy_batch(b, np.eye(5), target, [DecideAction(label=f"u{u}", take=takes[u], cost=COSTS[u])
+                                               for u in range(5)], stop, capacity=capacity,
+                       rng=np.random.default_rng(seed + 10), outer=400, inner=60, blocks=10)
+    source = BeliefSource(name="c", belief=b, functionals=np.eye(5), target=target, stop=stop,
+                          actions=tuple(Action(label=f"u{u}", take=takes[u], shapes=_one_card(COSTS[u]))
+                                        for u in range(5)),
+                          underway=(), horizon=None, rng=np.random.default_rng(seed + 10), outer=400, inner=60,
+                          blocks=10)
+    (plan,) = Decomposed(models=_cards(capacity)).choose([source], now=NOW)
+    assert [c.action for c in plan.chosen] == [p.action.label for p in old]
+    assert [c.value for c in plan.chosen] == [p.valuation.value for p in old]
+    assert all(c.fits_now() for c in plan.chosen)
+    if seed == 3:
+        assert 0 < len(old) < capacity
+
+
+def test_a_statement_is_the_source_s_menu_versioned() -> None:
+    source = FixedSource(name="c", horizon=None, price=0.1, values={"a": 1.0},
+                         shapes={"a": _one_card(1.0)})
+    st = source.statement(now=NOW)
+    assert st == Statement(source="c", version=STATEMENT_VERSION, at=NOW, horizon=None, actions={"a": _one_card(1.0)})
+    assert revive(st.record()) == st
+
+
+def test_a_solver_refuses_a_statement_of_another_version() -> None:
+    class Old:
+        def statement(self, *, now: float) -> Statement:
+            return Statement(source="old", version=STATEMENT_VERSION + 1, at=now, horizon=None, actions={})
+
+        def value(self, offers: object, *, pending: object) -> object:
+            raise AssertionError("never valued")
+
+    with pytest.raises(ValueError, match="version"):
+        Decomposed(models=_cards(1)).choose([Old()], now=NOW)  # type: ignore[list-item]
+
+
+def test_a_fixed_source_picks_by_value_per_cost_until_its_price_and_the_capacity() -> None:
+    source = FixedSource(name="c", horizon=None, price=0.5, values={"a": 1.0, "b": 3.0, "c": 0.2, "d": 2.0},
+                         shapes={k: _one_card(1.0) for k in "abcd"})
+    (plan,) = Decomposed(models=_cards(2)).choose([source], now=NOW)
+    assert [c.action for c in plan.chosen] == ["b", "d"]
+    (plan,) = Decomposed(models=_cards(9)).choose([source], now=NOW)
+    assert [c.action for c in plan.chosen] == ["b", "d", "a"]                    # c is worth 0.2 per cost, below 0.5
+    assert plan.stopped and revive(plan.record()) == plan

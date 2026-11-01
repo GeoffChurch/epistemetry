@@ -22,7 +22,8 @@ from epistemetry.design.replay import AsksApart, Design, Exact, Order
 from epistemetry.design.screen import (STOP, Bootstrap, Decision, Judgement, MeanSoFar, NoVeto, ProportionalTo, Running,
                                        SameTarget, Screen, Step, Stopped, ValueOfMoreUnits, VetoBelow)
 from epistemetry.design.escalate import (AnyOf, CalibrationDrift, DecisionChange, RiskRise, SettledFlip, Surprise)
-from epistemetry.design.schedule import Capacity, FixedModel, Launch, Quote, Shape, Use
+from epistemetry.design.schedule import (STATEMENT_VERSION, Appraisal, Capacity, Chosen, FixedModel, FixedSource,
+                                         Launch, Offer, Pending, Plan, Quote, Shape, Statement, Use, Valued)
 from epistemetry.ratings import spread_priors
 from epistemetry.ratings.spread_priors import PenalizedComplexity, Pooled
 from epistemetry.stats.records import Recordable, revive
@@ -41,6 +42,10 @@ POLICY = ValueOfMoreUnits(belief=Bootstrap(), functionals=((1.0, 0.0), (0.0, 1.0
 USE = Use(amounts={"cards": 1.0, "cpus": 8.0}, runtime=6.0)
 SHAPE = Shape(label="8cpu", cost=48.0, launches=(Launch(where="n1", use=USE),))
 CAPACITY = Capacity(at=100.0, free={"n1": {"cards": 2.0, "cpus": 16.0}})
+STATEMENT = Statement(source="c", version=STATEMENT_VERSION, at=100.0, horizon=None, actions={"a": (SHAPE,)})
+VALUED = Valued(action="a", shape="8cpu", value=0.01, se=0.001, cost=48.5, arrival=106.0)
+CHOSEN = Chosen(source="c", action="a", shape=SHAPE, quotes=({"gpu": Quote(fits=True, price=0.5, start=100.0)},),
+                price=0.5, start=100.0, arrival=106.0, value=0.01, se=0.001, cost=48.5)
 
 #: One instance of every recordable configuration class, nested ones included.
 EXAMPLES: tuple[Recordable, ...] = (
@@ -69,6 +74,10 @@ EXAMPLES: tuple[Recordable, ...] = (
     USE, Launch(where="n1", use=USE), SHAPE, Quote(fits=True, price=0.5, start=100.0), CAPACITY,
     FixedModel(owned=frozenset({"cards", "cpus"}), capacity=CAPACITY, prices={"cards": 0.5, "cpus": 0.0},
                later={"n1": 150.0}),
+    STATEMENT, Offer(action="a", shape="8cpu", cost=48.5, arrival=106.0), Pending(action="b", finish=110.0), VALUED,
+    Appraisal(valued=(VALUED,), stop=False), CHOSEN,
+    Plan(statement=STATEMENT, appraisals=(Appraisal(valued=(VALUED,), stop=False),), chosen=(CHOSEN,), stopped=False),
+    FixedSource(name="c", horizon=200.0, price=1e-4, values={"a": 0.01}, shapes={"a": (SHAPE,)}),
 )
 
 
@@ -195,8 +204,8 @@ DATA = {decide.Value, decide.Action, decide.Valuation, decide.Pick, decide.Evide
 EXECUTION = {decide.Serial, decide.Threads}
 # What holds live objects (a belief, a generator, a resource model): resolved where a program meets its configuration
 # and passed down, never recorded; a round's record is what they state and choose.
-LIVE = {schedule.Composition}
-DATA |= {schedule.Quoted}
+LIVE = {schedule.Composition, schedule.Decomposed, schedule.BeliefSource}
+DATA |= {schedule.Quoted, schedule.Action, schedule.Underway}
 
 
 def _dataclasses(module: ModuleType) -> set[type]:
