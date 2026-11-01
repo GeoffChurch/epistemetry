@@ -1,4 +1,4 @@
-"""epistemetry -- measurement under disagreement and uncertainty, in five parts.
+"""epistemetry -- measurement under disagreement and uncertainty, in six parts.
 
 - ``epistemetry.stats``: shrinkage priors (penalized-complexity, beta pooling), the joint prior on variance shares,
   model checks (calibration, log score, stability across starts, PIT, grouped held-out folds), a no-U-turn sampler
@@ -13,10 +13,14 @@
 - ``epistemetry.design``: sequential decisions -- a Gaussian belief over units read through declared measurements,
   the value of an action per unit cost, batches for parallel capacity, replayable stopping rules, recalibration
   from held-out errors, and honest inference beside adaptive decisions.
+- ``epistemetry.viz``: a belief's slice -- each unit's posterior centre and interval along an axis, by series and
+  panel, with the observations as points -- as a table, an HTML page or a vector figure, and the ``epistemetry plot``
+  verb that draws one from a spec.
 
-``stats`` sits under the other four, and ``models`` under ``ratings``; no other part imports another
+``stats`` sits under the other five, and ``models`` under ``ratings``; no other part imports another
 (``tests/test_layout.py``). ``ratings`` needs scipy, and ``models`` will for its inference Strategies; importing
-``stats``, ``panel`` or ``design`` loads numpy alone. ``panel`` re-exports its public names
+``stats``, ``panel``, ``design`` or ``viz`` loads numpy alone (``viz``'s matplotlib renderer is under the optional ``viz``
+extra). ``panel`` re-exports its public names
 (``from epistemetry.panel import Consensus``); the other parts are imported by module
 (``from epistemetry.ratings.pairwise import fit``, ``from epistemetry.design.decide import kg_star``).
 """

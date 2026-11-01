@@ -1,4 +1,4 @@
-"""The package is five parts, and only these import edges are allowed between them.
+"""The package is six parts, and only these import edges are allowed between them.
 
 - `stats`: priors, the variance-share prior, model checks, a NUTS sampler and its diagnostics, and the records
   every part keeps its configuration objects as (`stats.records`).
@@ -6,8 +6,9 @@
 - `models`: latent Gaussian models over declared factors: declarations, kernels, the compiled design.
 - `ratings`: the pairwise rating model, its posterior and comparison selection.
 - `design`: a belief over units, what to measure next and when to stop, inference afterwards.
+- `viz`: a belief's slice (a table of lines with intervals, and the observations) and its figures.
 
-`stats` sits under the other four, and `models` under `ratings` (which is rebuilt on its Strategies); no other part
+`stats` sits under the other five, and `models` under `ratings` (which is rebuilt on its Strategies); no other part
 imports another. A boundary that is only
 documented erodes one convenient import at a time, and each erosion makes a later split of the
 package into separate distributions a refactor instead of a move.
@@ -22,7 +23,7 @@ from pathlib import Path
 import epistemetry
 
 ROOT = Path(epistemetry.__file__).parent
-PARTS = ("stats", "panel", "models", "ratings", "design")
+PARTS = ("stats", "panel", "models", "ratings", "design", "viz")
 # A part may import from itself, from these parts, and from the package root's private helpers.
 ALLOWED = {
     "stats": set(),
@@ -30,6 +31,7 @@ ALLOWED = {
     "models": {"stats"},
     "ratings": {"stats", "models"},
     "design": {"stats"},
+    "viz": {"stats"},
 }
 # The package root's private helpers: array shapes for annotations, and value equality for records holding arrays.
 ROOT_HELPERS = {"_shape", "_values"}
@@ -79,7 +81,8 @@ def _scipy_after(statement: str) -> list[str]:
 
 def test_the_numpy_only_parts_import_without_scipy() -> None:
     """`ratings` needs scipy (sparse Cholesky, L-BFGS-B); importing anything else must not load it.
-    a consumer imports `stats` on every command, where scipy would cost a second."""
-    modules = [f"epistemetry.{part}.{p.stem}" for part in ("stats", "panel", "design")
-               for p in sorted((ROOT / part).glob("*.py")) if p.stem != "__init__"]
+    a consumer imports `stats` on every command, where scipy would cost a second. `viz.mpl` needs the optional
+    `viz` extra (matplotlib), and is the one module of `viz` left out."""
+    modules = [f"epistemetry.{part}.{p.stem}" for part in ("stats", "panel", "design", "viz")
+               for p in sorted((ROOT / part).glob("*.py")) if p.stem not in ("__init__", "mpl")]
     assert _scipy_after("import " + ", ".join(modules)) == []
