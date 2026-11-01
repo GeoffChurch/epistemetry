@@ -12,6 +12,10 @@ dependencies = ["numpy", "scipy", "threadpoolctl"]
 # around the pairwise fit (see `epistemetry.ratings.pairwise.one_blas_thread`); the groups below are development
 # tooling and are never needed to consume the package.
 
+[project.scripts]
+# The package's verbs; today one, `epistemetry plot` (epistemetry.viz.cli).
+epistemetry = "epistemetry.viz.cli:main"
+
 [project.optional-dependencies]
 # Runtime shape checking for the jaxtyping annotations. OPTIONAL on purpose: consumers never need
 # it, and `tests/conftest.py` enables the import hook when this is present.
@@ -93,6 +97,7 @@ files = [
     "tests/test_viz_slice.py",
     "tests/test_viz_html.py",
     "tests/test_viz_mpl.py",
+    "tests/test_viz_verb.py",
 ]
 
 [[tool.mypy.overrides]]

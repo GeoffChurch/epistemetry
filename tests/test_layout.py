@@ -86,3 +86,12 @@ def test_the_numpy_only_parts_import_without_scipy() -> None:
     modules = [f"epistemetry.{part}.{p.stem}" for part in ("stats", "panel", "design", "viz")
                for p in sorted((ROOT / part).glob("*.py")) if p.stem not in ("__init__", "mpl")]
     assert _scipy_after("import " + ", ".join(modules)) == []
+
+
+def test_viz_imports_without_its_extra() -> None:
+    """matplotlib and pyyaml are the `viz` extra's: importing the part, its verb included, loads neither, so the slice,
+    the HTML page and the verb's flags work without them."""
+    out = subprocess.run([sys.executable, "-c", "import epistemetry.viz, epistemetry.viz.cli, epistemetry.viz.spec; "
+                          "import sys; print(' '.join(m for m in sys.modules if m.split('.')[0] in "
+                          "('matplotlib', 'yaml')))"], capture_output=True, text=True, check=True)
+    assert out.stdout.split() == []
