@@ -18,7 +18,12 @@ from __future__ import annotations
 import numpy as np
 
 try:
-    from jaxtyping import Float, Int, Real
+    from jaxtyping import AbstractArray, Float, Int, Real
+
+    def is_array(hint: object) -> bool:
+        """Whether an annotation declares a numpy array: `np.ndarray`, or a shape annotation over it."""
+        return hint is np.ndarray or (isinstance(hint, type) and issubclass(hint, AbstractArray)
+                                      and hint.array_type is np.ndarray)
 except ImportError:                      # pragma: no cover - the path without the extra
     class _UncheckedShape:
         """Subscriptable no-op so `Float[np.ndarray, "F N C"]` stays a legal annotation."""
@@ -30,4 +35,8 @@ except ImportError:                      # pragma: no cover - the path without t
     Int = _UncheckedShape               # type: ignore[assignment]
     Real = _UncheckedShape              # type: ignore[assignment]
 
-__all__ = ["Float", "Int", "Real"]
+    def is_array(hint: object) -> bool:
+        """Whether an annotation declares a numpy array: without the extra, every shape annotation is `np.ndarray`."""
+        return hint is np.ndarray
+
+__all__ = ["Float", "Int", "Real", "is_array"]

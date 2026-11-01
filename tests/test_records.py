@@ -27,6 +27,8 @@ from epistemetry.design.schedule import (STATEMENT_VERSION, Admission, Appraisal
                                          StartForecast, Statement, Use, Valued)
 from epistemetry.ratings import spread_priors
 from epistemetry.ratings.spread_priors import PenalizedComplexity, Pooled
+from epistemetry._shape import Float
+from epistemetry._values import ByValue
 from epistemetry.stats.records import Recordable, revive
 from tests._package import package_classes
 
@@ -135,11 +137,56 @@ def test_a_record_naming_no_class_or_the_wrong_fields_raises() -> None:
 
 def test_a_field_a_record_cannot_hold_raises_naming_it() -> None:
     @dataclasses.dataclass(frozen=True)
-    class HoldsAnArray(Recordable, namespace="tests"):
-        values: np.ndarray
+    class HoldsAGenerator(Recordable, namespace="tests"):
+        rng: np.random.Generator
 
-    with pytest.raises(TypeError, match=r"HoldsAnArray\.values"):
-        HoldsAnArray(values=np.zeros(3)).record()
+    with pytest.raises(TypeError, match=r"HoldsAGenerator\.rng"):
+        HoldsAGenerator(rng=np.random.default_rng(0)).record()
+
+
+# ---- arrays: a belief's record (docs/superpowers/specs/2026-11-01-joint-scheduling.md, §2) -------------------------
+
+@dataclasses.dataclass(frozen=True, eq=False, kw_only=True)
+class HoldsArrays(ByValue, Recordable, namespace="tests"):
+    cov: Float[np.ndarray, "n n"]
+    values: Float[np.ndarray, "n"]
+    present: np.ndarray
+    predecessor: np.ndarray
+
+
+def test_an_array_records_as_its_dtype_shape_and_data_and_revives_exactly() -> None:
+    """A NaN (an absent measurement's value) is None in the record; the dtype and the shape come back as they were."""
+    x = HoldsArrays(cov=np.array([[1.0, 0.1], [0.1, 2.0 / 3.0]]), values=np.array([0.5, math.nan]),
+                    present=np.array([True, False]), predecessor=np.array([-1, 0]))
+    rec = x.record()
+    assert rec["values"] == {"dtype": "float64", "shape": [2], "data": [0.5, None]}
+    assert rec["present"] == {"dtype": "bool", "shape": [2], "data": [True, False]}
+    back = revive(json.loads(json.dumps(rec, allow_nan=False)))
+    assert back == x
+    assert isinstance(back, HoldsArrays) and back.predecessor.dtype == x.predecessor.dtype
+    assert back.cov.shape == (2, 2) and back.present.dtype == np.bool_
+    empty = HoldsArrays(cov=np.zeros((0, 0)), values=np.zeros(0), present=np.zeros(0, dtype=bool),
+                        predecessor=np.zeros(0, dtype=np.int64))
+    assert revive(json.loads(json.dumps(empty.record()))) == empty
+
+
+def test_an_array_a_record_cannot_hold_is_refused_naming_its_field() -> None:
+    ok = dict(cov=np.eye(1), values=np.zeros(1), present=np.zeros(1, dtype=bool), predecessor=np.zeros(1, dtype=int))
+    with pytest.raises(ValueError, match=r"HoldsArrays\.values.*infinite"):
+        HoldsArrays(**{**ok, "values": np.array([math.inf])}).record()
+    with pytest.raises(TypeError, match=r"HoldsArrays\.values.*complex"):
+        HoldsArrays(**{**ok, "values": np.array([1j])}).record()
+    with pytest.raises(TypeError, match=r"HoldsArrays\.values.*list"):
+        HoldsArrays(**{**ok, "values": [0.0]}).record()                      # type: ignore[arg-type]
+    good = HoldsArrays(**ok).record()
+    with pytest.raises(ValueError, match=r"HoldsArrays\.cov.*shape"):
+        revive({**good, "cov": {"dtype": "float64", "shape": [2, 2], "data": [1.0]}})
+    with pytest.raises(TypeError, match=r"HoldsArrays\.cov.*complex128"):
+        revive({**good, "cov": {"dtype": "complex128", "shape": [1], "data": [1.0]}})
+    with pytest.raises(ValueError, match=r"HoldsArrays\.present.*None"):
+        revive({**good, "present": {"dtype": "bool", "shape": [1], "data": [None]}})
+    with pytest.raises(ValueError, match=r"HoldsArrays\.cov.*dtype, shape and data"):
+        revive({**good, "cov": [1.0]})
 
 
 def test_two_recordable_classes_cannot_share_a_name_in_one_namespace() -> None:

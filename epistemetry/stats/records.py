@@ -10,17 +10,22 @@ cannot disagree about a field: a field annotated with a recordable class, or wit
 implements (a `StopRule`, a `DrawTarget`), is that object's record; `tuple[X, ...]` and `frozenset[X]` are lists of what
 X becomes (a frozenset's sorted); a `Mapping[K, V]` keyed by `int` or `str` is a JSON object of what V becomes, its keys
 `str(k)`, sorted, and an int key read back only from its canonical spelling, so a run's per-arm readings round-trip; a
-number, a string, a bool or None, or a union of them, is itself (a numpy scalar its Python number). Any other annotation
-is refused, naming the class, the field and the annotation: an array or a generator is data rather than configuration; a
-NamedTuple would record as a bare list and lose its field names, so configuration that is a NamedTuple is made a
-recordable dataclass; and a bare `tuple`, or a `tuple[X, Y]` whose positions mean something, says nothing a list can be
-rebuilt as. A value its annotation does not describe is refused too. So a record that saves is one that revives:
+number, a string, a bool or None, or a union of them, is itself (a numpy scalar its Python number); a numpy array
+(`np.ndarray`, or a shape annotation over it, `Float[np.ndarray, "m n"]`) of booleans, integers or floats is its dtype's
+name, its shape and its elements in C order, a NaN as `None` (an absent measurement's value), so a belief records
+(docs/superpowers/specs/2026-11-01-joint-scheduling.md, §2: a statement's belief has a record per implementation,
+revived by type). Any other annotation is refused, naming the class, the field and the annotation: a generator is state
+rather than data; a NamedTuple would record as a bare list and lose its field names, so configuration that is a
+NamedTuple is made a recordable dataclass; and a bare `tuple`, or a `tuple[X, Y]` whose positions mean something, says
+nothing a list can be rebuilt as. A value its annotation does not describe is refused too. So a record that saves is one that revives:
 GeoffChurch/reblock's replay harness held its Monte Carlo sizes in a NamedTuple, which recorded as a list and failed
 only when the record was read back. A record is complete by construction: a field added to a class is in its record,
 with no second list of fields to keep in step. The hand-written records this replaced each named their fields again,
 under keys of their own, and `ProbabilisticRegret` recorded its target as a repr nothing could read back. A record is
 strict JSON as it stands: a non-finite number is refused at record, naming the field, since JSON has no NaN or infinity
-(a reading records one as `None`, `epistemetry.design.decide.recorded`).
+(a reading records one as `None`, `epistemetry.design.decide.recorded`), except an array's NaN, which is `None`; an
+array's infinity is refused. A class holding an array compares by value (`epistemetry._values.ByValue`), so
+`revive(x.record()) == x` holds for it too.
 
 The annotations are read at a class's first record or revive, and kept, rather than when the class is defined:
 `Recordable.__init_subclass__` runs before `@dataclass` has made the fields, and under `from __future__ import
@@ -56,6 +61,8 @@ from types import UnionType
 from typing import Any, ClassVar, Protocol, Union
 
 import numpy as np
+
+from epistemetry._shape import is_array
 
 #: Every recordable class by its type, "<namespace>.<ClassName>": filled as each class is defined
 #: (`Recordable.__init_subclass__`), read only by `revive`, which converts a record's type into its class once, at the
@@ -211,12 +218,54 @@ class _Mapping:
         return int(k)
 
 
+#: The dtype kinds an array in a record may have: booleans, signed and unsigned integers, floats.
+_ARRAY_KINDS = "biuf"
+
+
+@dataclass(frozen=True, kw_only=True)
+class _Array:
+    """A numpy array of booleans, integers or floats: `{"dtype": <name>, "shape": [...], "data": [...]}`, the data in C
+    order, a NaN as None."""
+
+    where: str
+
+    def recorded(self, v: object) -> object:
+        if not isinstance(v, np.ndarray):
+            raise TypeError(f"{self.where} holds a {type(v).__name__}, where its annotation declares an array")
+        if v.dtype.kind not in _ARRAY_KINDS:
+            raise TypeError(f"{self.where} is an array of {v.dtype}; a record holds arrays of booleans, integers and "
+                            f"floats")
+        if v.dtype.kind == "f" and bool(np.isinf(v).any()):
+            raise ValueError(f"{self.where} holds an infinite element, which JSON cannot hold")
+        data = v.ravel().tolist()
+        if v.dtype.kind == "f":
+            data = [None if x != x else x for x in data]
+        return {"dtype": v.dtype.name, "shape": list(v.shape), "data": data}
+
+    def revived(self, v: object) -> object:
+        if not isinstance(v, Mapping) or set(v) != {"dtype", "shape", "data"}:
+            raise ValueError(f"{self.where} is an array, whose record is its dtype, shape and data; got {v!r:.200}")
+        dtype = np.dtype(str(v["dtype"]))
+        if dtype.kind not in _ARRAY_KINDS:
+            raise TypeError(f"{self.where} is an array of {dtype} in the record; a record holds arrays of booleans, "
+                            f"integers and floats")
+        shape, data = v["shape"], v["data"]
+        if not (isinstance(shape, list) and all(type(n) is int and n >= 0 for n in shape) and isinstance(data, list)
+                and len(data) == math.prod(shape)):
+            raise ValueError(f"{self.where}'s shape {shape!r:.200} does not hold its {len(data)} elements")
+        if dtype.kind != "f" and any(x is None for x in data):
+            raise ValueError(f"{self.where} holds None, which only a float array's NaN is")
+        return np.array([math.nan if x is None else x for x in data], dtype=dtype).reshape(shape)
+
+
 def _shape(hint: Any, *, where: str) -> _Shape:
     """What a field annotated `hint` holds in a record (the module's doc), or a TypeError naming the field."""
     refused = f"{where} is annotated {_spelled(hint)}, which a record cannot hold"
     origin, args = typing.get_origin(hint), typing.get_args(hint)
     if hint in _SCALARS or ((origin is Union or origin is UnionType) and all(a in _SCALARS for a in args)):
         return _Plain(where=where)
+    if is_array(hint):
+        return _Array(where=where)
     if origin is tuple:
         if len(args) != 2 or args[1] is not Ellipsis:
             raise TypeError(f"{refused}: its positions mean something, so it is a recordable dataclass, or it is "
@@ -237,7 +286,7 @@ def _shape(hint: Any, *, where: str) -> _Shape:
         if issubclass(hint, Recordable) or _is_protocol(hint):
             return _Nested(where=where, annotation=hint)
     raise TypeError(f"{refused}: a record holds recordable objects, tuple[X, ...], frozenset[X], numbers, strings, "
-                    f"bools and None")
+                    f"bools, None and arrays")
 
 
 def _is_protocol(c: type) -> bool:
