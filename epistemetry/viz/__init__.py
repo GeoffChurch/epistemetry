@@ -2,4 +2,7 @@
 
 - `slice`: a source's units, belief and observations, cut by a spec into a table of lines with intervals and the
   observations as points, and that table as CSV. numpy alone.
+- `style`: what the renderers share: the palette (light and dark), the grid of panels, the axes, the `Renderer`
+  Strategy.
+- `html`: the table as one self-contained page (inline SVG, nothing fetched).
 """

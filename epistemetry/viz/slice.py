@@ -486,6 +486,16 @@ class SliceTable:
     lines: tuple[Line, ...]
     points: tuple[Point, ...]
 
+    def __post_init__(self) -> None:
+        _check_palette(self.order)
+        if set(self.order) & set(self.references):
+            raise ValueError(f"a level is a series or a reference, not both: "
+                             f"{sorted(set(self.order) & set(self.references))}")
+        drawn = {*self.order, *self.references}
+        stray = sorted(({ln.series for ln in self.lines} | {p.series for p in self.points}) - drawn)
+        if stray:
+            raise ValueError(f"rows of series the table does not draw: {stray}")
+
 
 def _natural(levels: Sequence[str]) -> list[str]:
     """Levels in their natural order: by number when every one is a number, else as strings."""
