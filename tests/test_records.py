@@ -29,7 +29,7 @@ from epistemetry.ratings import spread_priors
 from epistemetry.ratings.spread_priors import PenalizedComplexity, Pooled
 from epistemetry._shape import Float
 from epistemetry._values import ByValue
-from epistemetry.stats.belief import LinearGaussian, Representation
+from epistemetry.stats.belief import FactoredGaussian, LinearGaussian, Representation
 from epistemetry.stats.records import Recordable, revive
 from tests._package import package_classes
 
@@ -51,6 +51,9 @@ DENSE = LinearGaussian(prior_mean=np.zeros(2), prior_cov=np.array([[1.0, 0.5], [
                        rows=np.vstack([np.eye(2), np.eye(2)]), values=np.array([0.3, math.nan, math.nan, math.nan]),
                        noise_cov=np.diag([1.0, 1.0, 0.1, 0.1]), present=np.array([True, False, False, False]),
                        predecessor=np.array([-1, -1, 0, 1]))
+FACTORED = FactoredGaussian(mean=np.array([0.3, -0.1]), cov=np.array([[1.0, 0.2], [0.2, 0.5]]),
+                            loadings=np.array([[1.0, 0.0], [0.5, 0.5], [0.0, 1.0]]), noise=np.array([0.1, 0.2, 0.3]),
+                            present=np.array([True, False, False]))
 ACTION = Action(label="a", take=np.array([False, False, True, False]), shapes=(SHAPE,))
 UNDERWAY = Underway(label="b", take=np.array([False, True, False, False]), finish=110.0)
 STATEMENT = Statement(source="c", version=STATEMENT_VERSION, at=100.0, horizon=None, belief=DENSE,
@@ -87,7 +90,7 @@ EXAMPLES: tuple[Recordable, ...] = (
     USE, Launch(where="n1", use=USE), SHAPE, Quote(fits=True, price=0.5, start=100.0), CAPACITY,
     FixedModel(owned=frozenset({"cards", "cpus"}), capacity=CAPACITY, prices={"cards": 0.5, "cpus": 0.0},
                later={"n1": 150.0}),
-    DENSE, Representation(kind="dense", exact=True, settings={}), ACTION, UNDERWAY, STATEMENT, VALUED,
+    DENSE, FACTORED, Representation(kind="dense", exact=True, settings={}), ACTION, UNDERWAY, STATEMENT, VALUED,
     Appraisal(valued=(VALUED,), stop=False), CHOSEN,
     Plan(statement=STATEMENT, appraisals=(Appraisal(valued=(VALUED,), stop=False),), chosen=(CHOSEN,), stopped=False),
     Admission(at=101.0, launched=(CHOSEN,), refused=(Refusal(source="c", action="b", shape="8cpu", quoted_at=100.0,

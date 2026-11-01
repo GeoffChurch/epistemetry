@@ -4,10 +4,13 @@ joint noise covariance, and actions that take more of them. Checked against dens
 against simulation of the measurement process."""
 from __future__ import annotations
 
+import json
+
 import numpy as np
 import pytest
 
-from epistemetry.stats.belief import LinearGaussian
+from epistemetry.stats.belief import FactoredGaussian, LinearGaussian, Representation
+from epistemetry.stats.records import revive
 
 N_UNITS = 4
 # Potential measurements: 0-3 each unit's forecast now; 4, 5 refined forecasts of units 0 and 1 (nested: the
@@ -230,3 +233,84 @@ def test_the_psd_root_does_not_depend_on_the_eigenvectors_signs() -> None:
     with mock.patch("numpy.linalg.eigh", return_value=(w, -v)):
         flipped = psd_root(cov)
     np.testing.assert_array_equal(flipped, root)
+
+
+# ---- the factored representation: a latent belief and each candidate's loadings --------------------------------------
+
+def _latent_model(seed: int, *, p: int = 6, m: int = 12, taken: int = 4) -> LinearGaussian:
+    """p latents with a correlated prior, m candidate measurements loading on them with independent errors, the first
+    `taken` measured."""
+    rng = np.random.default_rng(seed)
+    L = rng.normal(size=(p, p)) / np.sqrt(p)
+    present = np.arange(m) < taken
+    return LinearGaussian(prior_mean=rng.normal(size=p), prior_cov=L @ L.T + 0.2 * np.eye(p),
+                          rows=rng.normal(size=(m, p)), values=np.where(present, rng.normal(size=m), np.nan),
+                          noise_cov=np.diag(rng.uniform(0.1, 1.0, size=m)), present=present,
+                          predecessor=np.full(m, -1))
+
+
+def _factored(dense: LinearGaussian) -> FactoredGaussian:
+    """The same model held factored: the latent posterior given what is taken, and each candidate's loadings."""
+    now = dense.posterior()
+    return FactoredGaussian(mean=now.mean, cov=now.cov, loadings=dense.rows, noise=np.diag(dense.noise_cov).copy(),
+                            present=dense.present)
+
+
+def _mask(m: int, *taken: int) -> np.ndarray:
+    return np.isin(np.arange(m), taken)
+
+
+def test_a_factored_belief_reads_and_conditions_as_the_dense_one_on_the_same_model() -> None:
+    dense = _latent_model(0)
+    fac = _factored(dense)
+    F = np.random.default_rng(1).normal(size=(3, 6))
+    for got, want in zip(fac.moments(F), dense.moments(F), strict=True):
+        np.testing.assert_allclose(got, want, atol=1e-10)
+    for take in (_mask(12, 5), _mask(12, 2, 7, 9), _mask(12, 0)):
+        assert fac.adds(take) == dense.adds(take)
+        r, d = fac.revise(take, F), dense.revise(take, F)
+        for name in ("centre", "cov_now", "cov_after", "shift_cov"):
+            np.testing.assert_allclose(getattr(r, name), getattr(d, name), atol=1e-10, err_msg=name)
+    fb, db = fac.believe(_mask(12, 5)).believe(_mask(12, 6, 8)), dense.believe(_mask(12, 5)).believe(_mask(12, 6, 8))
+    for got, want in zip(fb.moments(F), db.moments(F), strict=True):
+        np.testing.assert_allclose(got, want, atol=1e-10)
+    np.testing.assert_allclose(fb.revise(_mask(12, 10), F).shift_cov, db.revise(_mask(12, 10), F).shift_cov,
+                               atol=1e-10)
+    assert not fb.adds(_mask(12, 0, 5, 6, 8))
+
+
+def test_factored_conditioning_is_a_rank_update_of_the_latent_covariance_alone() -> None:
+    """Believing k measurements moves the latent covariance by a rank-k update, keeps the mean, and shares the
+    loadings: nothing m x m is formed."""
+    fac = _factored(_latent_model(2))
+    after = fac.believe(_mask(12, 5, 9))
+    assert np.linalg.matrix_rank(fac.cov - after.cov, tol=1e-9) == 2
+    np.testing.assert_array_equal(after.mean, fac.mean)
+    assert after.loadings is fac.loadings and after.noise is fac.noise
+    assert after.present.sum() == fac.present.sum() + 2
+    assert fac.believe(_mask(12, 0)) is fac                                   # taken already: nothing new
+
+
+def test_a_factored_belief_records_and_revives_as_itself() -> None:
+    fac = _factored(_latent_model(3))
+    back = revive(json.loads(json.dumps(fac.record(), allow_nan=False)))
+    assert isinstance(back, FactoredGaussian) and back == fac
+    assert fac.representation() == Representation(kind="factored", exact=True, settings={})
+    dense = _latent_model(3)
+    assert revive(json.loads(json.dumps(dense.record(), allow_nan=False))) == dense
+    assert dense.representation() == Representation(kind="dense", exact=True, settings={})
+
+
+def test_a_factored_belief_is_checked_where_it_is_made() -> None:
+    fac = _factored(_latent_model(4))
+    ok = {"mean": fac.mean, "cov": fac.cov, "loadings": fac.loadings, "noise": fac.noise, "present": fac.present}
+    with pytest.raises(ValueError, match="shapes"):
+        FactoredGaussian(**{**ok, "loadings": fac.loadings[:, :3]})
+    with pytest.raises(ValueError, match="noise"):
+        FactoredGaussian(**{**ok, "noise": -fac.noise})
+    with pytest.raises(ValueError, match="positive semidefinite"):
+        FactoredGaussian(**{**ok, "cov": -fac.cov})
+    with pytest.raises(ValueError, match="boolean"):
+        FactoredGaussian(**{**ok, "present": fac.present.astype(int)})
+    with pytest.raises(ValueError, match="mask"):
+        fac.adds(np.ones(3, dtype=bool))

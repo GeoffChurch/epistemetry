@@ -286,3 +286,92 @@ class LinearGaussian(ByValue, Recordable, namespace="epistemetry"):
             values[new] += C @ np.linalg.solve(S, self.values[p] - H @ self.prior_mean)
         return LinearGaussian(prior_mean=self.prior_mean, prior_cov=self.prior_cov, rows=self.rows, values=values,
                               noise_cov=self.noise_cov, present=after, predecessor=self.predecessor)
+
+
+@dataclass(frozen=True, eq=False, kw_only=True)
+class FactoredGaussian(ByValue, Recordable, namespace="epistemetry"):
+    """A Gaussian belief held factored: p latents, believed N(`mean`, `cov`), and m candidate measurements, each
+    `loadings[j] @ latents + e_j` with its own independent error e_j ~ N(0, `noise[j]`). A `Belief` whose actions are
+    boolean masks of the candidates to take, and whose functionals are rows over the latents.
+
+    Exact for a linear-Gaussian model whose measurement errors are independent, the same belief a `LinearGaussian` over
+    the latents with `rows = loadings` and a diagonal noise covariance holds, in m x p + p^2 numbers rather than that
+    one's m x m noise covariance (or the m x m predictive covariance of the candidates). Conditioning stays in the
+    latent space: taking k candidates is a rank-k update of `cov` (`believe`, `revise`), and nothing m x m is formed.
+    The latent belief is the posterior given the candidates already taken (`present`), whose values it has absorbed, so
+    taking one again adds nothing. Errors shared between candidates (a later forecast nested in an earlier one) are
+    latents of their own here; a model whose errors are correlated otherwise is the dense `LinearGaussian`'s."""
+
+    mean: Float[np.ndarray, "p"]
+    cov: Float[np.ndarray, "p p"]
+    loadings: Float[np.ndarray, "m p"]
+    noise: Float[np.ndarray, "m"]
+    #: Which candidates have been taken, (m,) bool.
+    present: np.ndarray
+
+    def __post_init__(self) -> None:
+        p, m = len(self.mean), len(self.noise)
+        if self.cov.shape != (p, p) or self.loadings.shape != (m, p) or self.present.shape != (m,):
+            raise ValueError(f"shapes disagree: mean {self.mean.shape}, cov {self.cov.shape}, loadings "
+                             f"{self.loadings.shape}, noise {self.noise.shape}, present {self.present.shape}")
+        if self.present.dtype != np.bool_:
+            raise ValueError(f"present must be a boolean mask, got {self.present.dtype}")
+        if not (np.all(np.isfinite(self.noise)) and np.all(self.noise >= 0.0)):
+            raise ValueError("each candidate's noise variance must be finite and non-negative")
+        if not (np.all(np.isfinite(self.mean)) and np.all(np.isfinite(self.loadings))):
+            raise ValueError("the latent mean and the loadings must be finite")
+        _psd("cov", self.cov)
+
+    def representation(self) -> Representation:
+        return Representation(kind="factored", exact=True, settings={})
+
+    def _new(self, take: np.ndarray) -> np.ndarray:
+        """The candidates `take` adds."""
+        if take.shape != self.present.shape or take.dtype != np.bool_:
+            raise ValueError("an action must be a boolean mask over the same candidates")
+        return np.asarray(take & ~self.present)
+
+    def _gain(self, new: np.ndarray) -> tuple[Float[np.ndarray, "p k"], Float[np.ndarray, "k k"]]:
+        """cov H^T and S = H cov H^T + R for the candidates `new` (H their loadings, R their noise)."""
+        H = self.loadings[new]
+        CH = self.cov @ H.T
+        return CH, H @ CH + np.diag(self.noise[new])
+
+    def moments(self, functionals: Float[np.ndarray, "q p"]) -> tuple[Float[np.ndarray, "q"],
+                                                                    Float[np.ndarray, "q q"]]:
+        cov = functionals @ self.cov @ functionals.T
+        return functionals @ self.mean, (cov + cov.T) / 2
+
+    def draw(self, functionals: Float[np.ndarray, "q p"], rng: np.random.Generator, *,
+             draws: int) -> Float[np.ndarray, "d q"]:
+        centre, cov = self.moments(functionals)
+        return gaussian_draw(centre, cov, rng, draws=draws)
+
+    def adds(self, action: np.ndarray) -> bool:
+        return bool(self._new(action).any())
+
+    def revise(self, action: np.ndarray, functionals: Float[np.ndarray, "q p"]) -> GaussianRevision:
+        """The mean of F moves by N(0, (F cov H^T) S^-1 (H cov F^T)): the rank-k shift, computed in the latent space."""
+        new = self._new(action)
+        F = functionals
+        cov_now = F @ self.cov @ F.T
+        cov_now = (cov_now + cov_now.T) / 2
+        if not new.any():
+            return GaussianRevision(centre=F @ self.mean, cov_now=cov_now, cov_after=cov_now,
+                                    shift_cov=np.zeros_like(cov_now))
+        CH, S = self._gain(new)
+        G = F @ CH
+        shift = G @ np.linalg.solve(S, G.T)
+        shift = (shift + shift.T) / 2
+        return GaussianRevision(centre=F @ self.mean, cov_now=cov_now, cov_after=cov_now - shift, shift_cov=shift)
+
+    def believe(self, action: np.ndarray) -> FactoredGaussian:
+        """The latent mean is unchanged (the candidates are taken at their predictive means) and the latent covariance
+        moves by the rank-k update cov H^T S^-1 H cov; the loadings and the noise are shared, not copied."""
+        new = self._new(action)
+        if not new.any():
+            return self
+        CH, S = self._gain(new)
+        cov = self.cov - CH @ np.linalg.solve(S, CH.T)
+        return FactoredGaussian(mean=self.mean, cov=(cov + cov.T) / 2, loadings=self.loadings, noise=self.noise,
+                                present=self.present | new)

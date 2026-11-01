@@ -13,10 +13,11 @@ import pytest
 from epistemetry.design.decide import (Action as DecideAction, BestArm, Priced, PricedTarget, StandardErrors,
                                        StopRule, ThreeWay, ValueOfInformation, greedy_batch)
 from epistemetry.design.schedule import (STATEMENT_VERSION, Action, Capacity, Composition, Decomposed, FixedModel,
-                                         Launch, Plan, Quote, Refusal, Shape, Statement, Underway, Use, admit, admits,
-                                         forecasts, refusal_rate, start_errors)
-from epistemetry.stats.belief import LinearGaussian, Representation
+                                         Launch, Plan, Quote, Refusal, Shape, StatedBelief, Statement, Underway, Use, admit,
+                                         admits, forecasts, refusal_rate, start_errors)
+from epistemetry.stats.belief import FactoredGaussian, LinearGaussian, Representation
 from epistemetry.stats.records import revive
+from tests.test_belief import _factored, _latent_model
 
 NOW = 100.0
 
@@ -139,7 +140,7 @@ def test_the_problem_s_records_revive() -> None:
 VOI = ValueOfInformation(margin=StandardErrors(k=0.0))
 
 
-def _statement(belief: LinearGaussian, actions: Sequence[Action], *, functionals: np.ndarray, name: str = "c",
+def _statement(belief: StatedBelief, actions: Sequence[Action], *, functionals: np.ndarray, name: str = "c",
                horizon: float | None = None, underway: tuple[Underway, ...] = (),
                target: PricedTarget = Priced(target=BestArm(), price=1e-12), stop: StopRule = VOI) -> Statement:
     return Statement(source=name, version=STATEMENT_VERSION, at=NOW, horizon=horizon, belief=belief,
@@ -260,6 +261,55 @@ def test_a_solver_refuses_a_statement_of_another_version() -> None:
                     functionals=st.functionals, target=st.target, stop=st.stop, actions=st.actions, underway=())
     with pytest.raises(ValueError, match="version"):
         _decomposed(_cards(1)).choose([old], now=NOW, rng=np.random.default_rng(0))
+
+
+# ---- one model, several representations: the solver cannot tell them apart ------------------------------------------
+
+def _joint_predictive(fac: FactoredGaussian, functionals: np.ndarray) -> tuple[LinearGaussian, np.ndarray]:
+    """The same model held as the dense joint predictive the spec first named, and the decisions' rows over it: its
+    units are the m candidates' measurements and the q decisions' functionals, one (m + q) x (m + q) covariance, and a
+    candidate taken is its unit read exactly. Built from a belief with nothing taken."""
+    assert not fac.present.any()
+    m, q = len(fac.loadings), len(functionals)
+    W = np.vstack([fac.loadings, functionals])
+    cov = W @ fac.cov @ W.T
+    cov[:m, :m] += np.diag(fac.noise)
+    return LinearGaussian(prior_mean=W @ fac.mean, prior_cov=(cov + cov.T) / 2, rows=np.eye(m, m + q),
+                          values=np.full(m, np.nan), noise_cov=np.zeros((m, m)), present=np.zeros(m, dtype=bool),
+                          predecessor=np.full(m, -1)), np.eye(q, m + q, k=m)
+
+
+def test_dense_and_factored_representations_of_one_model_value_and_pick_alike() -> None:
+    """A linear-Gaussian model held three ways (dense over its latents, factored, and the dense joint predictive of
+    its candidates and decisions): the same values to float tolerance, and the same picks, with a job underway that
+    lands before the slower shapes arrive, so the redundancy conditioning is exercised too."""
+    dense = _latent_model(7, p=6, m=12, taken=4)
+    fac = _factored(dense)
+    F = np.random.default_rng(8).normal(size=(3, 6))
+    fresh = FactoredGaussian(mean=fac.mean, cov=fac.cov, loadings=fac.loadings, noise=fac.noise,
+                             present=np.zeros(12, dtype=bool))
+    joint, G = _joint_predictive(fresh, F)
+    slow = Shape(label="slow", cost=1.0, launches=(Launch(where="n1", use=Use(amounts={"cards": 1.0},
+                                                                               runtime=10.0)),))
+
+    def stated(belief: StatedBelief, functionals: np.ndarray) -> Statement:
+        actions = [Action(label=f"c{j}", take=_measures(12, j), shapes=(*_one_card(1.0 + 0.1 * j), slow))
+                   for j in range(5, 12)]
+        return _statement(belief, actions, functionals=functionals,
+                          underway=(Underway(label="u", take=_measures(12, 4), finish=NOW + 5.0),))
+
+    solver = _decomposed(_cards(4))
+    plans = [solver.choose([stated(b, f)], now=NOW, rng=np.random.default_rng(9))[0]
+             for b, f in ((dense, F), (fac, F), (joint, G))]
+    assert [st.statement.representation().kind for st in plans] == ["dense", "factored", "dense"]
+    picks = [[(c.action, c.shape.label) for c in plan.chosen] for plan in plans]
+    assert picks[0] == picks[1] == picks[2] and len(picks[0]) == 4
+    # Float tolerance through a square root: a shift of rank k has p - k eigenvalues that are zero exactly and about
+    # eps in floating point, each read through its square root (`psd_root`), so the draws agree to about sqrt(eps).
+    values = [[v.value for ap in plan.appraisals for v in ap.valued] for plan in plans]
+    np.testing.assert_allclose(values[1], values[0], rtol=1e-6, atol=1e-8)
+    np.testing.assert_allclose(values[2], values[0], rtol=1e-6, atol=1e-8)
+    assert len({v for v in values[0]}) > 7                       # the shapes' delays are valued apart
 
 
 # ---- the value of time ---------------------------------------------------------------------------------------------
