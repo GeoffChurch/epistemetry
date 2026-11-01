@@ -14,7 +14,7 @@ from typing import NamedTuple
 import numpy as np
 import pytest
 
-from epistemetry.design import decide, escalate, replay, screen
+from epistemetry.design import decide, escalate, replay, schedule, screen
 from epistemetry.design.decide import (AdoptKeepAsk, AdoptKeepAskByStake, AtLevel, BestArm, GittinsIndex, LevelSet,
                                        Observed, Priced, ProbabilisticRegret, StandardErrors, ThreeWay,
                                        ValueOfInformation)
@@ -22,6 +22,7 @@ from epistemetry.design.replay import AsksApart, Design, Exact, Order
 from epistemetry.design.screen import (STOP, Bootstrap, Decision, Judgement, MeanSoFar, NoVeto, ProportionalTo, Running,
                                        SameTarget, Screen, Step, Stopped, ValueOfMoreUnits, VetoBelow)
 from epistemetry.design.escalate import (AnyOf, CalibrationDrift, DecisionChange, RiskRise, SettledFlip, Surprise)
+from epistemetry.design.schedule import Capacity, FixedModel, Launch, Quote, Shape, Use
 from epistemetry.ratings import spread_priors
 from epistemetry.ratings.spread_priors import PenalizedComplexity, Pooled
 from epistemetry.stats.records import Recordable, revive
@@ -36,6 +37,10 @@ JUDGED = Judgement(step=Step(units=4, arms=frozenset({1})), rules={0: VALUE_STOP
 POLICY = ValueOfMoreUnits(belief=Bootstrap(), functionals=((1.0, 0.0), (0.0, 1.0)), target=SameTarget(target=STAKE),
                           horizons=(1, 4, 16), step=1, cost=ProportionalTo(covariate="base_seconds"), stop=VALUE_STOP,
                           floor=5, outer=200, inner=50, blocks=10, draws=1000)
+
+USE = Use(amounts={"cards": 1.0, "cpus": 8.0}, runtime=6.0)
+SHAPE = Shape(label="8cpu", cost=48.0, launches=(Launch(where="n1", use=USE),))
+CAPACITY = Capacity(at=100.0, free={"n1": {"cards": 2.0, "cpus": 16.0}})
 
 #: One instance of every recordable configuration class, nested ones included.
 EXAMPLES: tuple[Recordable, ...] = (
@@ -61,6 +66,9 @@ EXAMPLES: tuple[Recordable, ...] = (
             want={0: (4, 1, 0, 3, 2)}),
     Stopped(decisions=(Decision(at=5, arm_units=(5, 5), live=frozenset({0, 1}), judgement=JUDGED),),
             arm_units=(5, 9), vetoed={0: -1}, calls=((-1,), (1,))),
+    USE, Launch(where="n1", use=USE), SHAPE, Quote(fits=True, price=0.5, start=100.0), CAPACITY,
+    FixedModel(owned=frozenset({"cards", "cpus"}), capacity=CAPACITY, prices={"cards": 0.5, "cpus": 0.0},
+               later={"n1": 150.0}),
 )
 
 
@@ -185,6 +193,10 @@ DATA = {decide.Value, decide.Action, decide.Valuation, decide.Pick, decide.Evide
         screen._Valued, screen._Take}
 # Where a computation runs, which changes no result: neither configuration (nothing to record) nor data.
 EXECUTION = {decide.Serial, decide.Threads}
+# What holds live objects (a belief, a generator, a resource model): resolved where a program meets its configuration
+# and passed down, never recorded; a round's record is what they state and choose.
+LIVE = {schedule.Composition}
+DATA |= {schedule.Quoted}
 
 
 def _dataclasses(module: ModuleType) -> set[type]:
@@ -192,14 +204,15 @@ def _dataclasses(module: ModuleType) -> set[type]:
             if c.__module__ == module.__name__ and dataclasses.is_dataclass(c)}
 
 
-@pytest.mark.parametrize("module", [decide, escalate, replay, screen, spread_priors], ids=lambda m: m.__name__)
+@pytest.mark.parametrize("module", [decide, escalate, replay, schedule, screen, spread_priors],
+                         ids=lambda m: m.__name__)
 def test_every_configuration_class_is_recordable_with_an_example(module: ModuleType) -> None:
     """Each dataclass is classed here, so a new one is a decision: configuration (recordable, with an example above),
-    data, or where a computation runs."""
-    config = _dataclasses(module) - DATA - EXECUTION
+    data, where a computation runs, or what holds live objects."""
+    config = _dataclasses(module) - DATA - EXECUTION - LIVE
     assert config
     assert all(issubclass(c, Recordable) for c in config)
-    assert not any(issubclass(c, Recordable) for c in _dataclasses(module) & (DATA | EXECUTION))
+    assert not any(issubclass(c, Recordable) for c in _dataclasses(module) & (DATA | EXECUTION | LIVE))
     assert config <= {type(x) for x in EXAMPLES}
     assert not any("record" in vars(c) for c in config), "a record is the fields: no class writes its own"
 
