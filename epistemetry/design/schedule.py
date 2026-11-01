@@ -468,11 +468,16 @@ class Underway(Generic[T]):
 
 @dataclass(frozen=True, kw_only=True)
 class BeliefSource(Generic[T]):
-    """A value source over an `epistemetry.stats.belief.Belief`, valuing as `greedy_batch` does: each offer's value is
-    `epistemetry.design.decide.value` of its action's revision on the belief with the pending actions believed
-    (`Belief.believe`), every offer of one step valued on one set of random numbers (each from its own copy of `rng`),
-    and the stop read at `target`'s price on the values and the believed belief's draws. `horizon` is required: a
-    moment, or None for none."""
+    """A value source over an `epistemetry.stats.belief.Belief`, valuing as `greedy_batch` does, with the value of
+    time (the spec's §4). An offer arriving at T is valued (`epistemetry.design.decide.value` of its action's revision)
+    on the belief with the jobs expected to land no later than T believed at their predictive means
+    (`Belief.believe`): its own jobs underway and the actions already chosen this round, at their arrivals. So delay
+    costs value only when something the source is waiting on lands first and answers part of the same question
+    (redundancy); an unrelated landing leaves the value as it was. Past `horizon` an offer is worth nothing. Every
+    valuation of one step reads one set of random numbers (each from its own copy of `rng`, which then moves on as
+    `kg_star`'s does), and the stop is read at `target`'s price on the values and the draws of the belief with every
+    pending job believed. `horizon` is required: a moment, or None for none. Lost steering (a result that arrives
+    earlier could inform the picks made meanwhile) is not modelled: the spec measures it by replay first."""
 
     name: str
     belief: Belief[T]
@@ -504,34 +509,52 @@ class BeliefSource(Generic[T]):
 
     def value(self, offers: Sequence[Offer], *, pending: Sequence[Pending]) -> Appraisal:
         menu = {a.label: a for a in self.actions}
-        takes = [u.take for u in self.underway] + [menu[p.action].take for p in pending]
-        believed = self._believed(takes)
+        jobs = [(u.take, u.finish) for u in self.underway] + [(menu[p.action].take, p.finish) for p in pending]
+        believed = self._believed([t for t, _ in jobs])
         offered = [o for o in offers if believed.adds(menu[o.action].take)]
         if not offered:
             return Appraisal(valued=(), stop=False)
         entry = copy.deepcopy(self.rng)
-        values: dict[str, tuple[float, float]] = {}
+        # An offer is valued on the belief with the jobs that land no later than it does believed (`landed`), so
+        # offers that no landing separates share one valuation, and one step costs a valuation per action and
+        # distinct `landed` among its shapes' arrivals.
+        conditioned: dict[tuple[int, ...], Belief[T]] = {tuple(range(len(jobs))): believed}
+        values: dict[tuple[str, tuple[int, ...]], tuple[float, float]] = {}
+        valued = []
         for o in offered:
-            if o.action not in values:
-                v = value(self.target, believed.revise(menu[o.action].take, self.functionals).draws(
+            if not _within(o.arrival, self.horizon):
+                valued.append(Valued(action=o.action, shape=o.shape, value=0.0, se=0.0, cost=o.cost,
+                                     arrival=o.arrival))
+                continue
+            landed = tuple(i for i, (_, finish) in enumerate(jobs) if finish <= o.arrival)
+            if landed not in conditioned:
+                conditioned[landed] = self._believed([jobs[i][0] for i in landed])
+            if (o.action, landed) not in values:
+                v = value(self.target, conditioned[landed].revise(menu[o.action].take, self.functionals).draws(
                     copy.deepcopy(entry), outer=self.outer, inner=self.inner), blocks=self.blocks)
-                values[o.action] = (v.value, v.se)
+                values[o.action, landed] = (v.value, v.se)
+            x, se = values[o.action, landed]
+            valued.append(Valued(action=o.action, shape=o.shape, value=x, se=se, cost=o.cost, arrival=o.arrival))
         # `rng` moves on by one set of standard draws, as `kg_star`'s does, whatever was valued.
         p = self.functionals.shape[0]
         self.rng.standard_normal((self.outer, p))
         self.rng.standard_normal((self.inner, p))
-        valued = tuple(Valued(action=o.action, shape=o.shape, value=values[o.action][0], se=values[o.action][1],
-                              cost=o.cost, arrival=o.arrival) for o in offered)
         evidence = Evidence(valuations=tuple(Valuation(label=f"{x.action}/{x.shape}", value=x.value, se=x.se,
                                                        cost=x.cost) for x in valued),
                             target=self.target, draws=believed.draw(self.functionals, self.rng, draws=self.inner))
-        return Appraisal(valued=valued, stop=self.stop.met_reading(recorded(self.stop.reading(evidence))))
+        return Appraisal(valued=tuple(valued), stop=self.stop.met_reading(recorded(self.stop.reading(evidence))))
+
+
+def _within(arrival: float, horizon: float | None) -> bool:
+    """Whether a result arriving at `arrival` is worth anything to a source whose horizon is `horizon`."""
+    return horizon is None or arrival <= horizon
 
 
 @dataclass(frozen=True, kw_only=True)
 class FixedSource(Recordable, namespace="epistemetry"):
     """A value source whose values are given, one per action whatever its shape and whatever else is chosen (its
-    actions unrelated), for tests and replays. Its stop is met when no offer's value per cost reaches `price`."""
+    actions unrelated), for tests and replays: worth nothing past its horizon. Its stop is met when no offer's value
+    per cost reaches `price`."""
 
     name: str
     horizon: float | None
@@ -544,6 +567,7 @@ class FixedSource(Recordable, namespace="epistemetry"):
                          actions=self.shapes)
 
     def value(self, offers: Sequence[Offer], *, pending: Sequence[Pending]) -> Appraisal:
-        valued = tuple(Valued(action=o.action, shape=o.shape, value=self.values[o.action], se=0.0, cost=o.cost,
-                              arrival=o.arrival) for o in offers)
+        valued = tuple(Valued(action=o.action, shape=o.shape,
+                              value=self.values[o.action] if _within(o.arrival, self.horizon) else 0.0, se=0.0,
+                              cost=o.cost, arrival=o.arrival) for o in offers)
         return Appraisal(valued=valued, stop=bool(valued) and all(v.value / v.cost < self.price for v in valued))

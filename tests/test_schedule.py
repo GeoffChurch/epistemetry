@@ -10,7 +10,8 @@ import pytest
 from epistemetry.design.decide import (Action as DecideAction, BestArm, Priced, PricedTarget, StandardErrors,
                                        ThreeWay, ValueOfInformation, greedy_batch)
 from epistemetry.design.schedule import (STATEMENT_VERSION, Action, BeliefSource, Capacity, Composition, Decomposed,
-                                         FixedModel, FixedSource, Launch, Quote, Shape, Statement, Use, admits)
+                                         FixedModel, FixedSource, Launch, Plan, Quote, Shape, Statement, Underway, Use,
+                                         admits)
 from epistemetry.stats.belief import LinearGaussian
 from epistemetry.stats.records import revive
 
@@ -216,3 +217,106 @@ def test_a_fixed_source_picks_by_value_per_cost_until_its_price_and_the_capacity
     (plan,) = Decomposed(models=_cards(9)).choose([source], now=NOW)
     assert [c.action for c in plan.chosen] == ["b", "d", "a"]                    # c is worth 0.2 per cost, below 0.5
     assert plan.stopped and revive(plan.record()) == plan
+
+
+# ---- the value of time ---------------------------------------------------------------------------------------------
+# The builder's case: one job, the same result as 1 CPU for 18 or 8 CPUs for 6, priced per CPU per unit of time.
+# Units A and R are correlated, U is independent of both; the source decides on A and R.
+
+CPU_PRICE = 0.01
+
+
+def _three() -> LinearGaussian:
+    prior = np.array([[1.0, 0.9, 0.0], [0.9, 1.0, 0.0], [0.0, 0.0, 1.0]])
+    noise = np.diag([1.0, 1.0, 1.0, 0.04, 0.04, 0.04])
+    return LinearGaussian(prior_mean=np.zeros(3), prior_cov=prior, rows=np.vstack([np.eye(3), np.eye(3)]),
+                          values=np.array([0.1, -0.1, 0.05, np.nan, np.nan, np.nan]), noise_cov=noise,
+                          present=np.arange(6) < 3, predecessor=np.array([-1, -1, -1, 0, 1, 2]))
+
+
+def _take(unit: int) -> np.ndarray:
+    return np.arange(6) == 3 + unit
+
+
+BUILDER = (Shape(label="1cpu", cost=1.0, launches=(Launch(where="n1", use=Use(amounts={"cpus": 1.0}, runtime=18.0)),)),
+           Shape(label="8cpu", cost=1.0, launches=(Launch(where="n1", use=Use(amounts={"cpus": 8.0}, runtime=6.0)),)))
+
+
+def _cpus() -> Composition:
+    return Composition(models={"cpu": FixedModel(owned=frozenset({"cpus"}), capacity=Capacity(
+        at=NOW, free={"n1": {"cpus": 8.0}}), prices={"cpus": CPU_PRICE}, later={"n1": NOW})})
+
+
+def _builder_round(*, underway: tuple[Underway[np.ndarray], ...], horizon: float | None,
+                   price: float = 1e-12) -> Plan:
+    source = BeliefSource(name="c", belief=_three(), functionals=np.eye(3)[:2],
+                          target=Priced(target=ThreeWay(margin=0.3), price=price),
+                          stop=ValueOfInformation(margin=StandardErrors(k=0.0)),
+                          actions=(Action(label="A", take=_take(0), shapes=BUILDER),), underway=underway,
+                          horizon=horizon, rng=np.random.default_rng(1), outer=2000, inner=200, blocks=20)
+    (plan,) = Decomposed(models=_cpus()).choose([source], now=NOW)
+    return plan
+
+
+def _values(plan: Plan) -> dict[str, float]:
+    return {v.shape: v.value for v in plan.appraisals[0].valued}
+
+
+def test_equivalent_shapes_whose_delays_tie_go_to_the_cheaper() -> None:
+    """Nothing the source is waiting on lands between the two arrivals, so both are worth the same, and the cheaper
+    (1 CPU for 18: 1.18 against 1.48) is chosen."""
+    plan = _builder_round(underway=(), horizon=None)
+    assert _values(plan)["1cpu"] == _values(plan)["8cpu"]
+    assert [(c.action, c.shape.label) for c in plan.chosen] == [("A", "1cpu")]
+    assert plan.chosen[0].cost == pytest.approx(1.0 + CPU_PRICE * 18.0)
+
+
+def test_a_related_job_landing_first_makes_the_later_shape_worth_less() -> None:
+    """R's job lands at +10: the 8-CPU shape (arriving at +6) is valued on the belief now, the 1-CPU shape (+18) on the
+    belief with R measured at its predictive mean, which has already answered most of the question (redundancy), so
+    the dearer, earlier shape is chosen."""
+    plan = _builder_round(underway=(Underway(label="R", take=_take(1), finish=NOW + 10.0),), horizon=None)
+    v = _values(plan)
+    assert v["1cpu"] < 0.5 * v["8cpu"]
+    assert [c.shape.label for c in plan.chosen] == ["8cpu"]
+    alone = _values(_builder_round(underway=(), horizon=None))
+    assert v["8cpu"] == pytest.approx(alone["8cpu"], abs=1e-12)            # R lands after it: no effect
+
+
+def test_an_unrelated_job_landing_first_costs_nothing() -> None:
+    """U is independent of what the source decides on, so waiting past it loses nothing: the values tie and the
+    cheaper shape is chosen."""
+    plan = _builder_round(underway=(Underway(label="U", take=_take(2), finish=NOW + 10.0),), horizon=None)
+    v = _values(plan)
+    assert v["1cpu"] == pytest.approx(v["8cpu"], abs=1e-12)
+    assert [c.shape.label for c in plan.chosen] == ["1cpu"]
+
+
+def test_a_horizon_zeroes_the_value_of_what_arrives_past_it() -> None:
+    plan = _builder_round(underway=(), horizon=NOW + 12.0)
+    v = _values(plan)
+    assert v["1cpu"] == 0.0 and v["8cpu"] > 0.0
+    assert [c.shape.label for c in plan.chosen] == ["8cpu"]
+    late = _builder_round(underway=(), horizon=NOW + 5.0, price=1e-3)
+    assert _values(late) == {"1cpu": 0.0, "8cpu": 0.0} and late.stopped and late.chosen == ()
+
+
+def test_a_fixed_source_s_horizon_zeroes_value_past_it() -> None:
+    source = FixedSource(name="c", horizon=NOW + 12.0, price=0.1, values={"A": 1.0}, shapes={"A": BUILDER})
+    (plan,) = Decomposed(models=_cpus()).choose([source], now=NOW)
+    assert _values(plan) == {"1cpu": 0.0, "8cpu": 1.0}
+    assert [c.shape.label for c in plan.chosen] == ["8cpu"]
+
+
+def test_a_shape_that_cannot_start_now_is_an_option_scored_at_its_expected_start() -> None:
+    """The node is full now and frees at +30: the 8-CPU shape waits for it (arriving at +36), the 1-CPU shape fits now
+    (arriving at +18). Both are scored at their own arrival; one chosen to wait is not launched (`fits_now`)."""
+    full = Composition(models={"cpu": FixedModel(owned=frozenset({"cpus"}), capacity=Capacity(
+        at=NOW, free={"n1": {"cpus": 4.0}}), prices={"cpus": CPU_PRICE}, later={"n1": NOW + 30.0})})
+    source = FixedSource(name="c", horizon=NOW + 20.0, price=0.1, values={"A": 1.0}, shapes={"A": BUILDER})
+    (plan,) = Decomposed(models=full).choose([source], now=NOW)
+    assert {o.shape: o.arrival for o in plan.appraisals[0].valued} == {"1cpu": NOW + 18.0, "8cpu": NOW + 36.0}
+    assert [(c.shape.label, c.fits_now()) for c in plan.chosen] == [("1cpu", True)]
+    waits = FixedSource(name="c", horizon=None, price=0.1, values={"A": 1.0}, shapes={"A": BUILDER[1:]})
+    (plan,) = Decomposed(models=full).choose([waits], now=NOW)
+    assert [(c.shape.label, c.fits_now(), c.start) for c in plan.chosen] == [("8cpu", False, NOW + 30.0)]
