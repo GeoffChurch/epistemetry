@@ -16,7 +16,10 @@ dependencies = ["numpy", "scipy", "threadpoolctl"]
 # Runtime shape checking for the jaxtyping annotations. OPTIONAL on purpose: consumers never need
 # it, and `tests/conftest.py` enables the import hook when this is present.
 shapecheck = ["jaxtyping>=0.2", "beartype>=0.17"]
-dev = ["pytest", "mypy", "scipy-stubs"]
+dev = ["pytest", "mypy", "scipy-stubs", "types-PyYAML"]
+# `epistemetry.viz`'s figure for a paper (`viz.mpl`, through matplotlib) and the `epistemetry plot` verb's YAML spec.
+# The slice, the HTML page and the verb's flags need neither.
+viz = ["matplotlib>=3.9", "pyyaml"]
 
 [build-system]
 requires = ["setuptools>=68"]
@@ -89,6 +92,7 @@ files = [
     "tests/data/lme4/make_cases.py",
     "tests/test_viz_slice.py",
     "tests/test_viz_html.py",
+    "tests/test_viz_mpl.py",
 ]
 
 [[tool.mypy.overrides]]

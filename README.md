@@ -22,7 +22,7 @@ refactor.
 ## Install and use
 
 Consumers pin a commit: `epistemetry @ git+https://github.com/GeoffChurch/epistemetry@<sha>`. For development,
-`pip install -e '.[shapecheck,dev]'` (or `uv sync --all-extras`), then `pytest` and `mypy`, which CI runs too.
+`pip install -e '.[shapecheck,dev,viz]'` (or `uv sync --all-extras`), then `pytest` and `mypy`, which CI runs too.
 `pytest --shapecheck` also enforces the shape annotations at runtime, as CI does; it is off by default because it
 slows the suite from about 4.5 minutes to 10.
 

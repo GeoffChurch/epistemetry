@@ -5,4 +5,6 @@
 - `style`: what the renderers share: the palette (light and dark), the grid of panels, the axes, the `Renderer`
   Strategy.
 - `html`: the table as one self-contained page (inline SVG, nothing fetched).
+- `mpl`: the table as a vector figure (PDF, SVG), through matplotlib, under the optional `viz` extra; nothing else
+  imports it.
 """
