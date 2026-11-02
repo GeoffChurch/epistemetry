@@ -1,0 +1,570 @@
+"""The jointly fitted first-order panel model (`models.panel_fit`, the panel-evaluation spec §6).
+
+Three kinds of check:
+- **exactness**: the per-item Woodbury path's restricted likelihood, latent posterior and leave-one-instrument-out
+  conditionals against the same model declared in `models`' grammar (a signed `Loading` per instrument on an item
+  factor, a flat `PerLevel` offset, a `KnownVariance` or a `GaussianMixture` noise) through `lgm.ExactGaussian`, and
+  against dense Gaussian conditioning written from the definition;
+- **the fit**: the EM's objective never falls where the EM is exact, and its mode is `lgm.fit_reml`'s;
+- **recovery and attribution** on panels drawn from the model: loadings, noise, difficulty and the contamination's
+  propensities; a broken instrument charged to the instrument and an item that defeats every instrument to the item
+  (ARTIFACT, REAL); two camps told from a scatter of the same total variance, and a panel with no persistent structure
+  reporting conflict as not identified (the spec's "Contested is not hard")."""
+from __future__ import annotations
+
+import math
+from collections.abc import Mapping
+
+import numpy as np
+import pytest
+
+from epistemetry.models import panel_fit as pf
+from epistemetry.models.declarations import (
+    Categorical, Declarations, Factor, FixedEffect, Flat, Loading, NotApplicable, Observation, Part, PerLevel,
+)
+from epistemetry.models.kernels import Identity
+from epistemetry.models.lgm import CarryAll, Design, ExactGaussian, fit_reml
+from epistemetry.models.likelihoods import Components, GaussianMixture, KnownVariance, VarianceFunction
+
+CLEAN = pf.Model(residual=0, noise=pf.Clean(), difficulty=pf.Homogeneous())
+FULL = pf.Model(residual=0, noise=pf.TwoWayContamination(start_rate=0.05, start_spread=1.0),
+                difficulty=pf.ItemDifficulty(start_spread=0.5))
+FULL_RESIDUAL = pf.Model(residual=1, noise=FULL.noise, difficulty=FULL.difficulty)
+SUM = pf.LoadingsSumPositive()
+
+
+def _auc(pos: np.ndarray, neg: np.ndarray) -> float:
+    pos, neg = np.asarray(pos)[:, None], np.asarray(neg)[None, :]
+    return float((pos > neg).mean() + 0.5 * (pos == neg).mean())
+
+
+def _simulate(rng: np.random.Generator, *, instruments: int, items: int, residual: np.ndarray | None = None
+              ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """A clean one-factor panel on instruments' own scales: loadings, noise sds, offsets and scales drawn; returns the
+    scores, the quality, the loadings and noise sds (standardised by each instrument's scale) and the scales."""
+    lam = rng.uniform(0.5, 1.5, instruments)
+    sig = rng.uniform(0.3, 0.9, instruments)
+    alpha = rng.normal(0, 2, instruments)
+    scale = rng.uniform(0.5, 10, instruments)
+    q = rng.normal(size=items)
+    y = alpha[:, None] + lam[:, None] * q[None] + sig[:, None] * rng.normal(size=(instruments, items))
+    if residual is not None:
+        y += residual[:, None] * rng.normal(size=items)[None, :]
+    return y * scale[:, None], q, lam, sig, scale
+
+
+def _random_state(panel: pf.Panel, *, residual: int, rng: np.random.Generator, mixed: bool) -> pf._State:
+    """Parameters at an arbitrary point, for checking exact computations away from any fit."""
+    f, n = panel.instruments, panel.items
+    loadings = rng.normal(0.6, 0.4, (f, 1 + residual))
+    con = pf._Contamination(a=rng.normal(0, 0.5, f), b=rng.normal(0, 0.5, n), c=-2.0, sd_a=0.5, sd_b=0.5,
+                            r=np.where(panel.observed, rng.uniform(0.05, 0.6, (f, n)) if mixed else 0.0, 0.0),
+                            correction=0.0)
+    dif = pf._Difficulty(log_d=rng.normal(0, 0.3, n), sd=0.3, correction=0.0)
+    return pf._State(loadings=loadings, noise=rng.uniform(0.2, 0.8, f), difficulty=dif, contamination=con)
+
+
+def _small_panel(seed: int, *, missing: bool, covariates: int = 0) -> pf.Panel:
+    rng = np.random.default_rng(seed)
+    y, *_ = _simulate(rng, instruments=4, items=7)
+    if missing:
+        y[0, 1] = y[2, 4] = y[3, 4] = np.nan
+    return pf.Panel.of(scores=y, covariates=rng.normal(size=(7, covariates)))
+
+
+# -- exactness -----------------------------------------------------------------------------------------------------------
+
+def _dense(panel: pf.Panel, loadings: np.ndarray, w: np.ndarray) -> tuple[float, np.ndarray, np.ndarray]:
+    """From the definition, densely: the restricted log-likelihood of the observed cells (offsets and covariate effects
+    flat), and each item's latent z_i = (x_i' beta + delta_i0, delta_i1, ...) posterior mean and covariance, the flat
+    effects integrated out."""
+    f_count, n = panel.y.shape
+    d = loadings.shape[1]
+    x = panel.covariates
+    p = x.shape[1]
+    cells = [(f, i) for f in range(f_count) for i in range(n) if w[f, i] > 0]
+    m = len(cells)
+    active = sorted({f for f, _ in cells})
+    a = np.zeros((m, len(active) + p))
+    lt = np.zeros((m, n * d))
+    for c, (f, i) in enumerate(cells):
+        a[c, active.index(f)] = 1.0
+        a[c, len(active):] = loadings[f, 0] * x[i]
+        lt[c, i * d:(i + 1) * d] = loadings[f]
+    y = np.array([panel.y[f, i] for f, i in cells])
+    wv = np.array([w[f, i] for f, i in cells])
+    sigma = np.diag(1 / wv) + lt @ lt.T
+    si = np.linalg.inv(sigma)
+    theta = np.linalg.solve(a.T @ si @ a, a.T @ si @ y)
+    r = y - a @ theta
+    t = a.shape[1]
+    reml = -0.5 * ((m - t) * math.log(2 * math.pi) + np.linalg.slogdet(sigma)[1] + np.linalg.slogdet(a.T @ si @ a)[1]
+                   + r @ si @ r)
+    # Joint posterior of (theta, delta) under flat theta and N(0, I) delta: precision J' W J + prior.
+    j = np.hstack([a, lt])
+    prec = j.T @ (wv[:, None] * j)
+    prec[t:, t:] += np.eye(n * d)
+    cov = np.linalg.inv(prec)
+    mean = cov @ (j.T @ (wv * y))
+    zmap = np.zeros((n * d, t + n * d))        # z = C theta + delta
+    for i in range(n):
+        zmap[i * d:(i + 1) * d, t + i * d:t + (i + 1) * d] = np.eye(d)
+        zmap[i * d, len(active):t] = x[i]
+    zm = (zmap @ mean).reshape(n, d)
+    zc = zmap @ cov @ zmap.T
+    return reml, zm, np.stack([zc[i * d:(i + 1) * d, i * d:(i + 1) * d] for i in range(n)])
+
+
+@pytest.mark.parametrize("residual", [0, 1])
+@pytest.mark.parametrize("covariates", [0, 2])
+def test_the_posterior_and_restricted_likelihood_match_dense_conditioning(residual: int, covariates: int) -> None:
+    panel = _small_panel(3, missing=True, covariates=covariates)
+    st = _random_state(panel, residual=residual, rng=np.random.default_rng(4), mixed=True)
+    w = pf._precision(st, panel)
+    post = pf._posterior(panel, loadings=st.loadings, w=w)
+    reml, mean, cov = _dense(panel, st.loadings, w)
+    assert post.restricted == pytest.approx(reml, rel=1e-11)
+    assert np.allclose(post.mean, mean, rtol=1e-9, atol=1e-11)
+    assert np.allclose(post.cov, cov, rtol=1e-9, atol=1e-11)
+
+
+def _declared(panel: pf.Panel, residual: int) -> tuple[Declarations, list[Observation], np.ndarray]:
+    """The model in `models`' grammar over the observed cells: the quality and each residual factor a factor over the
+    items read with each instrument's signed loading, the offsets flat per instrument."""
+    names = [str(f) for f in range(panel.instruments)]
+    factors = tuple(Factor(name=f"latent{k}", parts=(Part(attribute="item", kernel=Identity()),),
+                           spread=Loading(by="instrument", names=tuple((g, f"l{k}[{g}]") for g in names)))
+                    for k in range(1 + residual))
+    d = Declarations(attributes=(Categorical(name="instrument", absent=NotApplicable()),
+                                 Categorical(name="item", absent=NotApplicable())),
+                     implications=(), nestings=(), factors=factors,
+                     fixed=(FixedEffect(name="offset", columns=PerLevel(attribute="instrument"), prior=Flat()),),
+                     covariates=())
+    cells = np.argwhere(panel.observed)
+    units = [Observation(levels={"instrument": str(f), "item": str(i)}, covariates={}) for f, i in cells]
+    return d, units, cells
+
+
+def _theta(loadings: np.ndarray) -> dict[str, float]:
+    return {f"l{k}[{f}]": float(loadings[f, k]) for f in range(loadings.shape[0]) for k in range(loadings.shape[1])}
+
+
+@pytest.mark.parametrize("residual", [0, 1])
+def test_the_restricted_likelihood_and_posterior_are_the_exact_gaussian_strategy_s(residual: int) -> None:
+    """The panel model declared in `models`' grammar, at a fixed precision per cell: the same restricted likelihood, and
+    the same posterior mean of each cell's predictor at the offsets' GLS estimate."""
+    panel = _small_panel(5, missing=True)
+    st = _random_state(panel, residual=residual, rng=np.random.default_rng(6), mixed=False)
+    w = pf._precision(st, panel)
+    post = pf._posterior(panel, loadings=st.loadings, w=w)
+    d, units, cells = _declared(panel, residual)
+    model = ExactGaussian.of(design=Design.of(d, units), observed=np.arange(len(units)),
+                             y=panel.y[cells[:, 0], cells[:, 1]], noise=KnownVariance(values=1 / w[cells[:, 0], cells[:, 1]]),
+                             folding=CarryAll())
+    theta = _theta(st.loadings)
+    assert model.restricted(theta) == pytest.approx(post.restricted, rel=1e-11)
+    beta = model.gls(theta)
+    assert np.allclose(beta, post.theta, rtol=1e-9, atol=1e-11)
+    mean, _ = model.posterior(theta, beta=beta, targets=np.arange(len(units)))
+    mom = pf._moments(post, loadings=st.loadings)
+    assert np.allclose(mean, mom.mean[cells[:, 0], cells[:, 1]], rtol=1e-9, atol=1e-11)
+
+
+def _components(theta: Mapping[str, float], cov: Mapping[str, np.ndarray]) -> Components:
+    m = len(cov["variance"])
+    with np.errstate(divide="ignore"):
+        lw = np.column_stack([np.log1p(-cov["pi"]), np.log(cov["pi"])])
+    return Components(log_weight=lw, location=np.column_stack([np.full(m, np.nan), np.zeros(m)]),
+                      variance=np.column_stack([cov["variance"], np.ones(m)]))
+
+
+def test_the_mixture_s_bound_is_the_gaussian_mixture_s_through_the_exact_strategy() -> None:
+    """Under the two-way contamination at given responsibilities, the restricted likelihood at the effective precisions
+    plus the mixture's remainder is `ExactGaussian.restricted` under the equivalent `GaussianMixture`."""
+    panel = _small_panel(7, missing=True)
+    st = _random_state(panel, residual=1, rng=np.random.default_rng(8), mixed=True)
+    noise = pf.TwoWayContamination(start_rate=0.1, start_spread=1.0)
+    ours = (pf._posterior(panel, loadings=st.loadings, w=pf._precision(st, panel)).restricted
+            + pf._bound(st, panel, noise=noise))
+    d, units, cells = _declared(panel, 1)
+    f, i = cells[:, 0], cells[:, 1]
+    con = st.contamination
+    pi = 1 / (1 + np.exp(-(con.a[f] + con.b[i] + con.c)))
+    r = con.r[f, i]
+    mixture = GaussianMixture(hyperparameters=(), tied=(True, False),
+                              covariates={"pi": pi, "variance": st.noise[f] * np.exp(st.difficulty.log_d[i])},
+                              function=_components, responsibilities=np.column_stack([1 - r, r]))
+    model = ExactGaussian.of(design=Design.of(d, units), observed=np.arange(len(units)), y=panel.y[f, i],
+                             noise=mixture, folding=CarryAll())
+    assert model.restricted(_theta(st.loadings)) == pytest.approx(ours, rel=1e-11)
+
+
+def test_the_leave_one_out_conditional_is_the_posterior_without_the_instrument() -> None:
+    """Exact: instrument g's cells removed, every other cell at its fitted responsibility and every parameter at the
+    fit's, against dense conditioning on the panel without g."""
+    rng = np.random.default_rng(9)
+    y, *_ = _simulate(rng, instruments=6, items=40, residual=np.array([0.5, 0.5, 0.5, -0.5, -0.5, -0.5]))
+    y[0, :5] = np.nan
+    panel = pf.Panel.of(scores=y, covariates=np.zeros((40, 0)))
+    fit = pf.fit(panel, model=FULL_RESIDUAL, orientation=SUM, max_iterations=300, tolerance=1e-7)
+    g = 2
+    loo = fit.loo(g)
+    st = fit.state
+    w = pf._precision(st, panel)
+    w[g] = 0.0
+    _, mean, cov = _dense(panel, st.loadings, w)
+    assert np.allclose(loo.quality, mean[:, 0], rtol=1e-9, atol=1e-11)
+    assert np.allclose(loo.quality_variance, cov[:, 0, 0], rtol=1e-9, atol=1e-11)
+    # And a refit's E-step on the panel without g, at the same parameters, standardised as the panel was.
+    keep = [f for f in range(6) if f != g]
+    w_keep = pf._precision(st, panel)[keep]
+    post = pf._posterior(pf.without(panel, [g]), loadings=st.loadings[keep], w=w_keep)
+    assert np.allclose(loo.quality, post.mean[:, 0], rtol=1e-12, atol=1e-13)
+    assert np.allclose(loo.quality_variance, post.cov[:, 0, 0], rtol=1e-12, atol=1e-13)
+    # Its prediction of g's scores: g's own offset and loadings at the fit's, on g's own scale.
+    s = panel.scale[g]
+    expected = panel.centre[g] + s * (pf._alpha(fit._post, 6)[0][g] + mean @ st.loadings[g])
+    assert np.allclose(loo.mean, expected, rtol=1e-10)
+
+
+# -- the fit -------------------------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("residual", [0, 1])
+def test_where_the_em_is_exact_its_objective_never_falls(residual: int) -> None:
+    rng = np.random.default_rng(10)
+    y, *_ = _simulate(rng, instruments=8, items=300, residual=np.repeat([0.6, -0.6], 4))
+    y[rng.uniform(size=y.shape) < 0.1] = np.nan
+    fit = pf.fit(pf.Panel.of(scores=y, covariates=rng.normal(size=(300, 1))),
+                 model=pf.Model(residual=residual, noise=pf.Clean(), difficulty=pf.Homogeneous()), orientation=SUM,
+                 max_iterations=200, tolerance=1e-9)
+    assert np.all(np.diff(np.array(fit.record.objective)) >= -1e-8 * abs(fit.record.objective[-1]))
+
+
+def test_the_em_s_mode_is_fit_reml_s() -> None:
+    """The one-factor Gaussian model through the general path: loadings as a signed `Loading`, each instrument's noise
+    sd a hyperparameter of a `VarianceFunction`, maximised by `lgm.fit_reml`'s finite-difference L-BFGS-B from a
+    neutral start. The EM reaches the same restricted likelihood, on the instruments' own scales."""
+    rng = np.random.default_rng(11)
+    y, *_ = _simulate(rng, instruments=4, items=60)
+    panel = pf.Panel.of(scores=y, covariates=np.zeros((60, 0)))
+    fit = pf.fit(panel, model=CLEAN, orientation=SUM, max_iterations=5000, tolerance=1e-10)
+    assert fit.record.converged
+    d, units, cells = _declared(panel, 0)
+    code = cells[:, 0].astype(float)
+    noise = VarianceFunction(hyperparameters=tuple(f"s{f}" for f in range(4)), covariates={"instrument": code},
+                             function=lambda th, cov: np.array([th[f"s{int(c)}"] for c in cov["instrument"]]) ** 2)
+    model = ExactGaussian.of(design=Design.of(d, units), observed=np.arange(len(units)),
+                             y=panel.scores[cells[:, 0], cells[:, 1]], noise=noise, folding=CarryAll())
+    names = model.hyperparameters
+    spread = {f"l0[{f}]": float(panel.scale[f]) for f in range(4)} | {f"s{f}": float(panel.scale[f]) for f in range(4)}
+    start = {h: 0.5 * spread[h] for h in names}
+    lower = {h: (1e-3 if h.startswith("s") else -10.0) * spread[h] for h in names}
+    upper = {h: 10.0 * spread[h] for h in names}
+    reml = fit_reml(model, start=start, lower=lower, upper=upper, log_scale=frozenset(h for h in names if h[0] == "s"),
+                    max_iterations=500)
+    assert fit.restricted == pytest.approx(reml.reml, abs=1e-4)
+    assert fit.restricted >= reml.reml - 1e-6
+    ours = {f"l0[{f}]": float(fit.loadings[f, 0]) for f in range(4)} | {f"s{f}": float(fit.noise_sd[f])
+                                                                         for f in range(4)}
+    assert model.restricted(ours) == pytest.approx(fit.restricted, rel=1e-10)
+
+
+def test_the_fit_is_equivariant_to_each_instrument_s_scale_and_offset() -> None:
+    rng = np.random.default_rng(12)
+    y, *_ = _simulate(rng, instruments=6, items=200)
+    a = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((200, 0))), model=FULL, orientation=SUM, max_iterations=400,
+               tolerance=1e-8)
+    shift, stretch = rng.normal(size=(6, 1)), rng.uniform(0.1, 10, (6, 1))
+    b = pf.fit(pf.Panel.of(scores=y * stretch + shift, covariates=np.zeros((200, 0))), model=FULL, orientation=SUM,
+               max_iterations=400, tolerance=1e-8)
+    va, vb = a.verdict(level=0.9), b.verdict(level=0.9)
+    assert np.allclose(va.score, vb.score, atol=1e-8)
+    assert np.allclose(va.reliability, vb.reliability, atol=1e-8)
+    assert np.allclose(b.loadings, a.loadings * stretch, rtol=1e-6)
+    assert np.allclose(b.offsets, a.offsets * stretch[:, 0] + shift[:, 0], rtol=1e-6)
+
+
+def test_the_orientation_is_the_caller_s() -> None:
+    rng = np.random.default_rng(13)
+    y, q, *_ = _simulate(rng, instruments=5, items=300)
+    y[0] = -y[0]                                           # an error count: its scale runs against the quality
+    panel = pf.Panel.of(scores=y, covariates=np.zeros((300, 0)))
+    up = pf.fit(panel, model=CLEAN, orientation=pf.PositiveOn(instrument=1), max_iterations=300, tolerance=1e-8)
+    down = pf.fit(panel, model=CLEAN, orientation=pf.PositiveOn(instrument=0), max_iterations=300, tolerance=1e-8)
+    assert np.corrcoef(up.verdict(level=0.9).score, q)[0, 1] > 0.95
+    assert np.allclose(down.verdict(level=0.9).score, -up.verdict(level=0.9).score)
+    assert up.loadings[0, 0] < 0 < up.loadings[1, 0]
+
+
+# -- recovery and attribution ------------------------------------------------------------------------------------------
+
+def test_loadings_noise_and_the_quality_are_recovered() -> None:
+    rng = np.random.default_rng(14)
+    y, q, lam, sig, scale = _simulate(rng, instruments=12, items=3000)
+    fit = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((3000, 0))), model=FULL, orientation=SUM,
+                 max_iterations=1000, tolerance=1e-7)
+    assert fit.record.converged
+    assert np.allclose(fit.loadings[:, 0] / scale, lam, rtol=0.06)
+    assert np.allclose(fit.noise_sd / scale, sig, rtol=0.06)
+    v = fit.verdict(level=0.95)
+    assert np.corrcoef(v.score, q)[0, 1] > 0.98
+    # The intervals at the mode, at a panel this size: near nominal.
+    assert abs(float(np.mean((v.lower < q) & (q < v.upper))) - 0.95) < 0.015
+    # No contamination and no difficulty in the data: both spreads at the floor, no cell charged.
+    assert fit.state.difficulty.sd < 0.05 and np.nanmax(v.anomaly) < 0.01
+
+
+def test_item_difficulty_is_recovered() -> None:
+    rng = np.random.default_rng(15)
+    f, n = 12, 3000
+    lam, sig = rng.uniform(0.6, 1.2, f), rng.uniform(0.3, 0.6, f)
+    q, log_d = rng.normal(size=n), rng.normal(0, 0.7, n)
+    y = lam[:, None] * q + sig[:, None] * np.exp(log_d / 2) * rng.normal(size=(f, n))
+    fit = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((n, 0))), model=FULL, orientation=SUM, max_iterations=1000,
+                 tolerance=1e-7)
+    assert fit.state.difficulty.sd == pytest.approx(0.7, rel=0.15)
+    assert np.corrcoef(fit.state.difficulty.log_d, log_d)[0, 1] > 0.6
+
+
+def _contaminated(rng: np.random.Generator, *, a: np.ndarray, b: np.ndarray, c: float, items: int
+                  ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """A one-factor panel with each cell replaced, with probability sigmoid(a_f + b_i + c), by a draw from its
+    instrument's marginal; and each cell's oracle probability of contamination, from the true parameters and q (what
+    no fit can beat: a marginal draw that lands near the clean reading cannot be told from it)."""
+    f = len(a)
+    lam, sig = rng.uniform(0.7, 1.2, f), rng.uniform(0.3, 0.5, f)
+    q = rng.normal(size=items)
+    y = lam[:, None] * q + sig[:, None] * rng.normal(size=(f, items))
+    pi = 1 / (1 + np.exp(-(a[:, None] + b[None, :] + c)))
+    broken = rng.uniform(size=y.shape) < pi
+    sd = np.sqrt(lam ** 2 + sig ** 2)[:, None]
+    y = np.where(broken, rng.normal(size=y.shape) * sd, y)
+    bad = pi * np.exp(-0.5 * (y / sd) ** 2) / sd
+    good = (1 - pi) * np.exp(-0.5 * ((y - lam[:, None] * q) / sig[:, None]) ** 2) / sig[:, None]
+    return y, broken, bad / (bad + good)
+
+
+def test_the_contamination_s_propensities_are_recovered() -> None:
+    rng = np.random.default_rng(16)
+    f, n = 15, 2000
+    a, b = rng.normal(0, 1.0, f), rng.normal(0, 1.0, n)
+    y, broken, oracle = _contaminated(rng, a=a, b=b, c=-3.0, items=n)
+    fit = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((n, 0))), model=FULL, orientation=SUM, max_iterations=1000,
+                 tolerance=1e-7)
+    con = fit.state.contamination
+    assert np.corrcoef(con.a, a)[0, 1] > 0.9
+    assert con.sd_a == pytest.approx(1.0, rel=0.35)
+    assert con.c == pytest.approx(-3.0, abs=0.5)
+    assert np.corrcoef(con.b, b)[0, 1] > 0.3
+    anomaly = fit.verdict(level=0.9).anomaly
+    # Short of the oracle by what not knowing q costs, and calibrated: the cells' mean anomaly is the broken share.
+    assert _auc(anomaly[broken], anomaly[~broken]) > _auc(oracle[broken], oracle[~broken]) - 0.05
+    assert float(anomaly.mean()) == pytest.approx(float(broken.mean()), rel=0.15)
+
+
+def test_a_broken_instrument_is_charged_to_the_instrument() -> None:
+    """ARTIFACT: one instrument's score replaced by a draw from its own marginal on 40% of the items. Its propensity
+    rises to its failure rate and no other instrument's, no item is charged, and its reliability on its clean cells
+    stays what it is."""
+    rng = np.random.default_rng(17)
+    f, n = 10, 1000
+    y, _, _ = _contaminated(rng, a=np.zeros(f), b=np.zeros(n), c=-30.0, items=n)
+    broken = rng.uniform(size=n) < 0.4
+    y[3, broken] = rng.normal(size=int(broken.sum())) * y[3].std()
+    fit = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((n, 0))), model=FULL, orientation=SUM, max_iterations=1000,
+                 tolerance=1e-7)
+    v = fit.verdict(level=0.9)
+    assert v.propensity[3] == pytest.approx(0.4, abs=0.08)
+    assert np.delete(v.propensity, 3).max() < 0.01
+    assert np.nanmean(np.delete(v.anomaly, 3, axis=0)) < 0.01
+    assert np.abs(v.item_propensity).max() < 0.1
+    assert _auc(v.anomaly[3, broken], v.anomaly[3, ~broken]) > 0.75
+    assert v.reliability[3] > 0.5
+
+
+def test_an_instrument_broken_everywhere_has_no_reliability() -> None:
+    """Broken on every item, an instrument's scores are its marginal, which the clean component with no loading
+    describes as exactly as the contaminated one: whichever the fit picks, its reliability is nil and the others'
+    stand."""
+    rng = np.random.default_rng(17)
+    f, n = 10, 1000
+    y, _, _ = _contaminated(rng, a=np.zeros(f), b=np.zeros(n), c=-30.0, items=n)
+    y[3] = rng.normal(size=n) * y[3].std()
+    v = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((n, 0))), model=FULL, orientation=SUM, max_iterations=1000,
+               tolerance=1e-7).verdict(level=0.9)
+    assert v.reliability[3] < 0.02 < 0.5 < np.delete(v.reliability, 3).min()
+    assert np.abs(v.item_propensity).max() < 0.1
+
+
+def test_an_item_that_defeats_every_instrument_is_charged_to_the_item() -> None:
+    """REAL: on 30 items every instrument's score is a draw from its marginal. They are charged to the items (their
+    difficulty, or their propensity: a scatter with no axis is difficulty, the spec's "Contested is not hard"), never
+    to an instrument, and the quality's precision there falls."""
+    rng = np.random.default_rng(18)
+    f, n = 10, 1000
+    y, _, _ = _contaminated(rng, a=np.zeros(f), b=np.zeros(n), c=-30.0, items=n)
+    bad = np.arange(30)
+    y[:, bad] = rng.normal(size=(f, len(bad))) * y.std(axis=1, keepdims=True)
+    fit = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((n, 0))), model=FULL, orientation=SUM, max_iterations=1000,
+                 tolerance=1e-7)
+    v = fit.verdict(level=0.9)
+    good = np.setdiff1d(np.arange(n), bad)
+    assert max(_auc(v.difficulty[bad], v.difficulty[good]), _auc(v.item_propensity[bad], v.item_propensity[good])) > 0.95
+    assert v.propensity.max() < 0.01
+    assert np.median(v.confidence[bad]) < 0.6 * np.median(v.confidence[good])
+
+
+def _camps_and_scatter(rng: np.random.Generator, *, camps: bool, items: int = 2000
+                       ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """200 items on which a fixed half of the instruments read high and the other half low (the same halves on every
+    such item: two camps), and 200 on which every instrument scatters with the same total variance and no axis."""
+    f, n = 12, items
+    lam, sig = rng.uniform(0.6, 1.2, f), rng.uniform(0.3, 0.6, f)
+    y = lam[:, None] * rng.normal(size=n) + sig[:, None] * rng.normal(size=(f, n))
+    camp, scatter = np.arange(200), np.arange(200, 400)
+    if camps:
+        side = np.where(np.arange(f) < f // 2, 1.0, -1.0)
+        y[:, camp] += side[:, None] * rng.choice([-1.0, 1.0], len(camp))[None, :]
+    y[:, scatter] += rng.normal(size=(f, len(scatter)))
+    return y, camp, scatter
+
+
+def test_two_camps_are_conflict_and_a_scatter_is_difficulty() -> None:
+    y, camp, scatter = _camps_and_scatter(np.random.default_rng(19), camps=True)
+    n = y.shape[1]
+    fit = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((n, 0))), model=FULL_RESIDUAL, orientation=SUM,
+                 max_iterations=2000, tolerance=1e-6)
+    ident = fit.identification()
+    assert ident is not None and ident.identified
+    v = fit.verdict(level=0.9)
+    assert not isinstance(v.conflict, pf.NotIdentified)
+    rest = np.arange(400, n)
+    assert _auc(v.conflict[camp], v.conflict[scatter]) > 0.99
+    assert _auc(v.conflict[camp], v.conflict[rest]) > 0.99
+    assert _auc(v.difficulty[scatter], v.difficulty[camp]) > 0.99
+    assert _auc(v.difficulty[scatter], v.difficulty[rest]) > 0.99
+    assert abs(ident.correlation) < 0.3
+
+
+def test_a_panel_with_no_persistent_structure_reports_conflict_not_identified() -> None:
+    y, _, scatter = _camps_and_scatter(np.random.default_rng(20), camps=False)
+    n = y.shape[1]
+    fit = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((n, 0))), model=FULL_RESIDUAL, orientation=SUM,
+                 max_iterations=2000, tolerance=1e-6)
+    ident = fit.identification()
+    assert ident is not None and not ident.identified
+    v = fit.verdict(level=0.9)
+    assert isinstance(v.conflict, pf.NotIdentified)
+    assert fit.selected is fit.nested
+    rest = np.arange(400, n)
+    assert _auc(v.difficulty[scatter], v.difficulty[rest]) > 0.99
+
+
+def test_a_one_factor_model_reports_conflict_not_identified() -> None:
+    y, _, _ = _camps_and_scatter(np.random.default_rng(21), camps=True)
+    fit = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((y.shape[1], 0))), model=FULL, orientation=SUM,
+                 max_iterations=500, tolerance=1e-6)
+    assert fit.identification() is None
+    assert isinstance(fit.verdict(level=0.9).conflict, pf.NotIdentified)
+
+
+# -- validation ----------------------------------------------------------------------------------------------------------
+
+def test_the_panel_and_the_fit_are_validated() -> None:
+    with pytest.raises(ValueError, match="at least 3 scored items"):
+        pf.Panel.of(scores=np.array([[1.0, 2.0, np.nan], [1.0, 2.0, 3.0]]), covariates=np.zeros((3, 0)))
+    with pytest.raises(ValueError, match="score every item alike"):
+        pf.Panel.of(scores=np.array([[1.0, 1.0, 1.0], [1.0, 2.0, 3.0]]), covariates=np.zeros((3, 0)))
+    with pytest.raises(ValueError, match="linearly independent"):
+        pf.Panel.of(scores=np.random.default_rng(0).normal(size=(3, 5)), covariates=np.ones((5, 1)))
+    with pytest.raises(ValueError, match="residual rank"):
+        pf.Model(residual=-1, noise=pf.Clean(), difficulty=pf.Homogeneous())
+    with pytest.raises(ValueError, match="probability"):
+        pf.TwoWayContamination(start_rate=0.0, start_spread=1.0)
+    panel = pf.Panel.of(scores=np.random.default_rng(0).normal(size=(3, 20)), covariates=np.zeros((20, 0)))
+    with pytest.raises(ValueError, match="at least 4 instruments"):
+        pf.fit(panel, model=pf.Model(residual=3, noise=pf.Clean(), difficulty=pf.Homogeneous()), orientation=SUM,
+               max_iterations=10, tolerance=1e-6)
+    with pytest.raises(ValueError, match="level"):
+        pf.fit(panel, model=CLEAN, orientation=SUM, max_iterations=10, tolerance=1e-6).verdict(level=1.0)
+
+
+# -- the full posterior ---------------------------------------------------------------------------------------------------
+
+PRIOR = pf.Prior(offset_sd=2.0, loading_sd=1.0, covariate_sd=1.0, log_noise_mean=-1.0, log_noise_sd=0.7,
+                 difficulty_scale=0.5, propensity_scale=1.0, intercept_mean=-3.0, intercept_sd=1.0)
+
+
+@pytest.mark.parametrize("model", [CLEAN, FULL, FULL_RESIDUAL,
+                                   pf.Model(residual=1, noise=pf.Clean(), difficulty=FULL.difficulty)])
+@pytest.mark.parametrize("covariates", [0, 2])
+def test_the_log_posterior_s_gradient_is_exact(model: pf.Model, covariates: int) -> None:
+    panel = _small_panel(22, missing=True, covariates=covariates)
+    layout = pf._layout(panel, model)
+    x = np.random.default_rng(23).normal(0, 0.4, layout.size())
+    _, grad = pf._log_density(layout, PRIOR, panel, x)
+    eps = 1e-6
+    numeric = np.array([(pf._log_density(layout, PRIOR, panel, x + eps * e)[0]
+                         - pf._log_density(layout, PRIOR, panel, x - eps * e)[0]) / (2 * eps)
+                        for e in np.eye(len(x))])
+    assert np.allclose(grad, numeric, rtol=1e-5, atol=1e-6)
+
+
+def test_a_short_posterior_agrees_with_the_mode_and_reports_its_diagnostics() -> None:
+    rng = np.random.default_rng(24)
+    y, q, *_ = _simulate(rng, instruments=5, items=40, residual=np.array([0.5, 0.5, 0.0, -0.5, -0.5]))
+    panel = pf.Panel.of(scores=y, covariates=np.zeros((40, 0)))
+    mode = pf.fit(panel, model=FULL_RESIDUAL, orientation=SUM, max_iterations=500, tolerance=1e-7)
+    post = pf.sample(panel, model=FULL_RESIDUAL, prior=PRIOR, orientation=SUM, seed=5, start=mode,
+                     sampling=pf.Sampling(chains=2, warmup=150, draws=150, target_accept=0.9, max_depth=8))
+    v = post.verdict(level=0.9)
+    assert np.corrcoef(v.score, mode.verdict(level=0.9).score)[0, 1] > 0.98
+    assert np.all(v.lower < v.score) and np.all(v.score < v.upper)
+    assert not isinstance(v.conflict, pf.NotIdentified) and np.all(v.conflict >= 0)
+    d = post.diagnostics()
+    assert d.r_hat_max >= 1.0 and d.ess_min > 0 and d.divergences >= 0
+    mass = post.spread_prior_mass()
+    assert set(mass) == {"difficulty", "instrument propensity", "item propensity", "residual"}
+    assert all(0.0 <= m <= 1.0 for m in mass.values())
+    assert -1.0 <= post.conflict_difficulty_correlation() <= 1.0
+    with pytest.raises(ValueError, match="this panel and model"):
+        pf.sample(panel, model=FULL, prior=PRIOR, orientation=SUM, seed=5, start=mode,
+                  sampling=pf.Sampling(chains=1, warmup=20, draws=4, target_accept=0.9, max_depth=4))
+
+
+def _from_prior(rng: np.random.Generator, *, instruments: int, items: int) -> tuple[np.ndarray, np.ndarray]:
+    """A panel drawn from `PRIOR` under `FULL` (rank 0, the contamination and difficulty included), with its
+    qualities."""
+    f, n = instruments, items
+    alpha, lam = rng.normal(0, PRIOR.offset_sd, f), rng.normal(0, PRIOR.loading_sd, f)
+    sigma = np.exp(rng.normal(PRIOR.log_noise_mean, PRIOR.log_noise_sd, f))
+    s_d, s_a, s_b = np.abs(rng.normal(0, [PRIOR.difficulty_scale, PRIOR.propensity_scale, PRIOR.propensity_scale]))
+    c = rng.normal(PRIOR.intercept_mean, PRIOR.intercept_sd)
+    q = rng.normal(size=n)
+    d = np.exp(s_d * rng.normal(size=n))
+    y = alpha[:, None] + lam[:, None] * q + sigma[:, None] * np.sqrt(d) * rng.normal(size=(f, n))
+    pi = 1 / (1 + np.exp(-(s_a * rng.normal(size=f)[:, None] + s_b * rng.normal(size=n)[None, :] + c)))
+    marginal = alpha[:, None] + rng.normal(size=(f, n)) * np.sqrt(lam ** 2 + sigma ** 2 * d.mean())[:, None]
+    y = np.where(rng.uniform(size=(f, n)) < pi, marginal, y)
+    if lam.sum() < 0:                                     # the orientation the fit reports
+        q = -q
+    return y, q
+
+
+@pytest.mark.slow
+def test_the_posterior_s_intervals_cover_on_panels_drawn_from_the_prior() -> None:
+    """The quality's 90% intervals on 24 small panels drawn from the prior (6 instruments, 30 items): near nominal. Not
+    exactly a simulation-based calibration, since each panel is standardised by its own moments before the prior
+    reads it, which moves the offsets', loadings' and noise's priors a little and the quality's not at all."""
+    rng = np.random.default_rng(25)
+    hits = []
+    for p in range(24):
+        y, q = _from_prior(rng, instruments=6, items=30)
+        panel = pf.Panel.of(scores=y, covariates=np.zeros((30, 0)))
+        mode = pf.fit(panel, model=FULL, orientation=SUM, max_iterations=500, tolerance=1e-7)
+        post = pf.sample(panel, model=FULL, prior=PRIOR, orientation=SUM, seed=p, start=mode,
+                         sampling=pf.Sampling(chains=2, warmup=400, draws=400, target_accept=0.9, max_depth=8))
+        v = post.verdict(level=0.9)
+        hits.append((v.lower < q) & (q < v.upper))
+    coverage = float(np.mean(hits))
+    assert 0.86 < coverage < 0.94

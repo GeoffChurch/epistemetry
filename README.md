@@ -14,7 +14,7 @@ refactor.
 | part | the question | modules | needs | used by |
 |---|---|---|---|---|
 | [`panel`](#panel-many-instruments-one-verdict) | which items are anomalous, how much competent attention was on each, and did the competent instruments disagree? | `residual`, `spectral`, `coherence`, `anchor`, `opinion`, `aggregate`, `verdict`, `redundancy`, `moments` | numpy | `a consumer`, `a consumer` |
-| [`models`](#models-latent-gaussian-models-over-declared-factors) | what is a result made of, which of its causes can the data separate, and how do its parts covary? | `declarations`, `kernels`, `lgm` | numpy (scipy from its inference Strategies on) | `a consumer`, `a consumer` (both to come) |
+| [`models`](#models-latent-gaussian-models-over-declared-factors) | what is a result made of, which of its causes can the data separate, and how do its parts covary? | `declarations`, `kernels`, `lgm`, `likelihoods`, `panel_fit` | numpy (scipy from its inference Strategies on) | `a consumer`, `a consumer` (both to come) |
 | [`ratings`](#ratings-items-judged-in-pairs) | which item wins, net of each judge's biases, how sure is that, and which comparison should be made next? | `pairwise`, `posterior`, `selection`, `candidate`, `spread_priors` | scipy | `a consumer` |
 | [`design`](#design-what-to-measure-next-and-when-to-stop) | which action is worth its cost, how to fill parallel capacity, which way to run it against which resources, when to stop, and what can be claimed afterwards? | `decide`, `calibrate`, `adaptive`, `screen`, `replay`, `schedule` | numpy | `a consumer` |
 | [`viz`](#viz-a-beliefs-slice-drawn) | what does the model believe at each cell of a figure, how sure is it, and where does it lean on borrowing rather than measurement? | `slice`, `style`, `html`, `mpl`, `spec`, `cli` | numpy (matplotlib and pyyaml under the `viz` extra) | `a consumer` (to come) |
@@ -178,6 +178,14 @@ v = consensus_anomaly(scores, noise_floors)   # scores: F arrays of (N,C); noise
 # v.score (N,C)   v.confidence (N,)   v.conflict (N,C)
 ```
 
+**Or fit the panel as a model** (`epistemetry.models.panel_fit`, below in `models`): the same verdict triple, with
+an interval on each item's score, each instrument's reliability fitted jointly with the items' quality rather than read
+off a median, each cell's posterior probability of contamination charged to the instrument or the item, and conflict
+told apart from difficulty where the panel's disagreement has structure. It is the `E-fit` arm of the panel-evaluation
+plan (`docs/superpowers/specs/2026-11-02-panel-evaluation.md` §6); the plug-in `Consensus` stays, since it has no fit to
+fail and the evaluation has not yet said which is better on which axis. It lives in `models`, which `panel` may not
+import, so its verdict is its own type with the same field names.
+
 **Or store the panel's evidence and read it out later.** `Opinion` is a mergeable object, so
 panels pooled from different sources combine lawfully instead of by re-running the reduction:
 
@@ -195,7 +203,7 @@ v  = Consensus().present(op)                  # identical to consensus_anomaly a
 `models` is the layer `docs/superpowers/specs/2026-10-15-latent-gaussian-model-design.md` designs: one latent
 Gaussian model over declared factors, of which consumer's ratings and consumer's run beliefs are instances. Built so
 far (the spec's steps 1 and 2): what a model is declared from, the design it compiles to, and its exact Gaussian
-inference.
+inference; and one instance with inference of its own, the fitted panel model (`panel_fit`).
 
 - `declarations`: attributes, categorical or ordered (`Log2`, a `Table` of coordinates), each with its rule for an
   observation that lacks it (`AbsentLevel`, `NotApplicable`); implications (`Implied`, from one or more sources,
@@ -229,6 +237,30 @@ inference.
   fit bit for bit, in a fraction of the wall time; `fit_reml(progress=)`, a `Progress` (default `QUIET`), is told each
   L-BFGS-B iteration's objective and the time so far as it completes, the same fit bit for bit. Each carried factor is added to the latent cells' covariance only
   at the cell pairs it can relate (`Kernel.pairs`), the same sum bit for bit.
+
+- `declarations.Loading`: a grouped spread whose values may be negative, each group's signed weight on a shared
+  factor: the factor-analytic covariance lambda_g lambda_h k between two groups' readings (an error count reads quality
+  with a negative weight). With every value positive it is the `GroupedSpread`, bit for bit.
+- `panel_fit`: the jointly fitted first-order panel model, `E-fit`. Instrument f's score of item i is
+  alpha_f + lambda_f q_i + sum_k u_fk e_ki + eps_fi: the item's quality q_i (optionally shifted by item covariates), K
+  low-rank residual factors over the instruments (disagreement that persists across items), and a noise that is clean,
+  N(0, sigma_f^2 d_i) with the item's difficulty d_i, or with probability sigmoid(a_f + b_i + c) the instrument's own
+  marginal (a broken reading). It is a latent Gaussian model in this part's grammar (the quality and each residual
+  factor an item factor with a `Loading` by instrument, the offsets flat, the noise a `GaussianMixture`), and the tests
+  check its numbers against `lgm.ExactGaussian`'s; given the responsibilities the items are independent beside the
+  offsets, so its own exact Strategy is a Woodbury solve per item. `fit` finds the mode by variational EM in the
+  restricted likelihood (offsets and covariate effects integrated out; loadings and noise by closed-form M-steps; the
+  difficulties' and propensities' spreads by their Laplace marginals), accelerated by SQUAREM, and reaches `fit_reml`'s
+  optimum where both apply. `PanelFit.verdict` gives each item's score with an interval, its confidence (posterior
+  precision), its conflict (its weight on the residual factors), its difficulty, each instrument's reliability and
+  failure propensity, and each cell's anomaly; `PanelFit.loo(g)` predicts instrument g from the others as an exact
+  conditional of the one fit. **Conflict is not difficulty**: a fixed half of the instruments high and the other half
+  low is conflict, a scatter of the same variance with no axis is difficulty (AUC 0.999 each way on a simulated panel);
+  with no residual factor, or one the panel does not support (its gain in the objective short of the Bayesian
+  information criterion's penalty against the rank-0 fit, which the verdict then reads), conflict is `NotIdentified`.
+  `sample` draws the full posterior by NUTS for small panels, with `diagnostics` and `spread_prior_mass`. At 30
+  instruments by 10,000 items (WMT's size) a rank-1 fit with contamination and difficulty, and its rank-0 comparison,
+  take about 55 s on one machine.
 
 ```python
 from epistemetry.models.declarations import (Categorical, Declarations, Factor, NotApplicable, Observation, Part,
