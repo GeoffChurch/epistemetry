@@ -9,6 +9,7 @@ import pytest
 from epistemetry.models.kernels import (
     Exponential, FinitePoolNesting, Identity, Log2, SquaredExponential, Table,
 )
+from tests import conftest
 
 
 def test_identity_relates_equal_levels_only() -> None:
@@ -107,5 +108,13 @@ def test_pairs_are_the_matrix_entries_bit_for_bit(kernel: Identity | SquaredExpo
 
 
 def test_pairs_reads_one_value_of_each_side_per_pair() -> None:
-    with pytest.raises(ValueError, match="two values per pair"):
+    # Under shape checking (pytest --shapecheck, as CI runs) the annotation's `p` refuses the second side before the
+    # method's own check, which is the refusal without it
+    refusal: type[Exception]
+    if conftest.SHAPE_CHECKING_OFF is None:
+        from jaxtyping import TypeCheckError
+        refusal, why = TypeCheckError, "'b'"
+    else:
+        refusal, why = ValueError, "two values per pair"
+    with pytest.raises(refusal, match=why):
         Identity().pairs(np.zeros(3), np.zeros(2), theta={})
