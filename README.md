@@ -226,7 +226,8 @@ inference.
   (`log_prior`, 0 without a shifted part) within bounds, and reports the two apart (`RemlFit.reml`, `.log_prior`);
   under a mixture noise, `restricted` and `log_likelihood` are the evidence lower bound at its responsibilities.
   `fit_reml(workers=)` evaluates each finite-difference gradient's points in that many spawned processes: the same
-  fit bit for bit, in a fraction of the wall time. Each carried factor is added to the latent cells' covariance only
+  fit bit for bit, in a fraction of the wall time; `fit_reml(progress=)`, a `Progress` (default `QUIET`), is told each
+  L-BFGS-B iteration's objective and the time so far as it completes, the same fit bit for bit. Each carried factor is added to the latent cells' covariance only
   at the cell pairs it can relate (`Kernel.pairs`), the same sum bit for bit.
 
 ```python

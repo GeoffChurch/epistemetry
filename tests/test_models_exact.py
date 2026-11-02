@@ -22,7 +22,7 @@ from epistemetry.models.declarations import (
     Intercept, Normal, Observation, Ordered, Part, PowerScale, ScaledSpread, Spread,
 )
 from epistemetry.models.kernels import Exponential, FinitePoolNesting, Identity, Log2, SquaredExponential
-from epistemetry.models.lgm import CarryAll, Design, ExactGaussian, FoldCheapest, fit_reml
+from epistemetry.models.lgm import QUIET, CarryAll, Design, ExactGaussian, FoldCheapest, Quiet, fit_reml
 from epistemetry.models.likelihoods import KnownVariance, VarianceFunction
 
 
@@ -495,6 +495,44 @@ def test_parallel_finite_differences_change_nothing() -> None:
     assert np.array_equal(one.beta, three.beta)
     assert (one.evaluations, one.converged, one.message) == (three.evaluations, three.converged, three.message)
     assert one.evaluations > 2 * len(start)
+
+
+@dataclasses.dataclass(kw_only=True)
+class _Told:
+    """A progress that keeps what it is told."""
+
+    steps: list[tuple[int, float, float]] = dataclasses.field(default_factory=list)
+
+    def step(self, *, iteration: int, objective: float, elapsed: float) -> None:
+        self.steps.append((iteration, objective, elapsed))
+
+
+@pytest.mark.parametrize("workers", [1, 3])
+def test_a_progress_is_told_every_iteration_and_changes_nothing(workers: int) -> None:
+    """Told each iteration, in order, its objective and the time so far: the same fit bit for bit as the quiet one,
+    serial or with the finite differences in worker processes."""
+    model, _ = _simulated()
+    start = {"arm_sd": 0.1, "venue_sd": 0.1, "interaction_sd": 0.1, "size_length": 1.0}
+    lower = {"arm_sd": 1e-3, "venue_sd": 1e-3, "interaction_sd": 1e-4, "size_length": 0.3}
+    upper = {"arm_sd": 2.0, "venue_sd": 2.0, "interaction_sd": 2.0, "size_length": 10.0}
+    told = _Told()
+    quiet, heard = (fit_reml(model, start=start, lower=lower, upper=upper, log_scale=frozenset({"arm_sd", "venue_sd"}),
+                             max_iterations=200, workers=workers, **kw) for kw in ({}, {"progress": told}))
+    assert dict(quiet.theta) == dict(heard.theta) and quiet.reml == heard.reml and quiet.log_prior == heard.log_prior
+    assert np.array_equal(quiet.beta, heard.beta)
+    assert (quiet.evaluations, quiet.converged, quiet.message) == (heard.evaluations, heard.converged, heard.message)
+    iterations = [i for i, _, _ in told.steps]
+    assert iterations == list(range(1, len(told.steps) + 1)) and len(told.steps) > 2
+    elapsed = [e for _, _, e in told.steps]
+    assert elapsed == sorted(elapsed) and elapsed[0] >= 0.0
+    objectives = [o for _, o, _ in told.steps]
+    assert all(b >= a for a, b in zip(objectives, objectives[1:], strict=False))     # L-BFGS-B never goes down
+    assert objectives[-1] == pytest.approx(heard.reml + heard.log_prior, rel=1e-12)
+
+
+def test_the_default_progress_is_quiet() -> None:
+    assert isinstance(QUIET, Quiet)
+    QUIET.step(iteration=1, objective=0.0, elapsed=0.0)
 
 
 def test_the_reml_fit_needs_every_bound_and_positive_log_scale_bounds() -> None:

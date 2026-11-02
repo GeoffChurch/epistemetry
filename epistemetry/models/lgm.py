@@ -1031,6 +1031,30 @@ class RemlFit:
     message: str
 
 
+@runtime_checkable
+class Progress(Protocol):
+    """What a REML search tells as it climbs (`fit_reml`'s `progress`): a long fit's only sign of life between its start
+    and its result. Told in the fitting process after each L-BFGS-B iteration, with the objective the optimiser already
+    holds, so it costs what it does and nothing more; it cannot change the fit."""
+
+    def step(self, *, iteration: int, objective: float, elapsed: float) -> None:
+        """Iteration `iteration` (from 1) is complete: the objective (restricted log-likelihood plus the offsets' log
+        prior) at its iterate, and the seconds since the search began."""
+        ...
+
+
+@dataclass(frozen=True, kw_only=True)
+class Quiet:
+    """Tells nothing."""
+
+    def step(self, *, iteration: int, objective: float, elapsed: float) -> None:
+        return None
+
+
+#: The default progress. What a search tells cannot change it, so it is not a parameter of a result.
+QUIET = Quiet()
+
+
 class _Negative:
     """What `fit_reml`'s L-BFGS-B minimises at the search's coordinates x: -(restricted log-likelihood + offsets' log
     prior) at the theta x stands for, infinite where Sigma is not positive definite. Pickled, it is a reference to the
@@ -1072,7 +1096,8 @@ def _installed() -> _Negative:
 
 @one_blas_thread
 def fit_reml(model: ExactGaussian, *, start: Mapping[str, float], lower: Mapping[str, float],
-             upper: Mapping[str, float], log_scale: frozenset[str], max_iterations: int, workers: int = 1) -> RemlFit:
+             upper: Mapping[str, float], log_scale: frozenset[str], max_iterations: int, workers: int = 1,
+             progress: Progress = QUIET) -> RemlFit:
     """Maximise the restricted log-likelihood plus the offsets' log prior (`ExactGaussian.log_prior`, 0 for a design
     with no shifted part) over every hyperparameter, by L-BFGS-B within [lower, upper] (finite differences, as
     consumer's fit does), the names in `log_scale` searched on the log of their value. The start is clipped into the
@@ -1087,8 +1112,13 @@ def fit_reml(model: ExactGaussian, *, start: Mapping[str, float], lower: Mapping
     `workers` processes (spawned, each on one BLAS thread) evaluate each finite-difference gradient's points, which
     scipy maps through them in place of `map`: the points and their values are the same, so the gradient, the path
     and the fit are the same bit for bit, and only the wall time changes (by up to the number of hyperparameters).
-    It cannot change a result, so it defaults to 1, this process alone."""
+    It cannot change a result, so it defaults to 1, this process alone.
+
+    `progress` is told each L-BFGS-B iteration as it completes (`Progress.step`), in this process, with the
+    objective the optimiser already holds: nothing is evaluated for it, and the path and the fit are the same bit for
+    bit whatever it does but raise. It cannot change a result either, so it defaults to telling nothing (`QUIET`)."""
     import multiprocessing
+    import time
     from concurrent.futures import ProcessPoolExecutor
     from contextlib import ExitStack
     from functools import partial
@@ -1121,6 +1151,14 @@ def fit_reml(model: ExactGaussian, *, start: Mapping[str, float], lower: Mapping
     lo, hi = to_x(lower), to_x(upper)
     x0 = np.clip(to_x(start), lo, hi)
     options: dict[str, Any] = {"maxiter": max_iterations}
+    began = time.monotonic()
+    iterations = itertools.count(1)
+
+    def told(intermediate_result: Any) -> None:
+        """scipy's callback after each iteration (the name is how scipy passes it the iterate's objective)."""
+        progress.step(iteration=next(iterations), objective=-float(intermediate_result.fun),
+                      elapsed=time.monotonic() - began)
+
     with ExitStack() as stack:
         if workers > 1:
             # An executor, not a `multiprocessing.Pool`: a worker that dies or cannot start raises BrokenProcessPool
@@ -1131,7 +1169,7 @@ def fit_reml(model: ExactGaussian, *, start: Mapping[str, float], lower: Mapping
             options["workers"] = partial(pool.map, chunksize=1)
         # scipy-stubs' options type predates L-BFGS-B's `workers` (scipy 1.16), hence the cast.
         res = minimize(negative, x0, method="L-BFGS-B", bounds=list(zip(lo, hi, strict=True)),
-                       options=cast(Any, options))
+                       options=cast(Any, options), callback=told)
     theta = negative.theta(np.clip(res.x, lo, hi))
     # scipy's count of objective evaluations, the finite differences' included: each one `negative` computes, in
     # this process or a worker.
