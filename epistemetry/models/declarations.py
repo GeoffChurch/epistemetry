@@ -13,7 +13,8 @@ a level) and generalised:
 - **Factors** are declared tuples with no constituents added for them (§2.3); a spread is one named hyperparameter or
   grouped by an attribute of the observation, either weighted per observation by a scale over an ordered attribute
   (§1, §2.5: a seed draw's spread shrinking with size), and a name shared by two declarations is one hyperparameter
-  (tying). An ordered part may be shifted: each group of units reads its coordinate moved by the group's own offset,
+  (tying). A loading is a grouped spread that may be negative: each group's signed weight on a shared factor (the
+  panel-evaluation spec's instruments, each with its loading on the items' quality). An ordered part may be shifted: each group of units reads its coordinate moved by the group's own offset,
   a hyperparameter under a normal prior (consumer's venues along shared size curves).
 - **Fixed effects** are design columns with a required prior (§2.6).
 
@@ -333,6 +334,42 @@ class GroupedSpread:
         return self._lookup[group]
 
 
+@dataclass(frozen=True, kw_only=True)
+class Loading:
+    """A signed weight per group of observations, the group the observation's level of `by`: the factor-analytic
+    covariance lambda_g(i) * lambda_g(j) * k between two observations' readings of one shared factor (the
+    panel-evaluation spec, §6: each instrument's loading on the items' latent quality). A `GroupedSpread` whose values
+    may be negative, since an instrument whose scale runs against the factor (an error count) reads it with a negative
+    weight; with every value positive the two are the same factor. `names` maps each group to its loading's
+    hyperparameter; an observation whose group it does not name is refused, `ABSENT` included. A name is a loading or
+    a spread, never both (`Declarations` refuses it)."""
+
+    by: str
+    names: tuple[tuple[str, str], ...]
+    _lookup: Mapping[str, str] = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        groups = [g for g, _ in self.names]
+        twice = sorted({g for g in groups if groups.count(g) > 1})
+        if twice:
+            raise ValueError(f"a loading by {self.by!r} names group(s) {twice} twice")
+        object.__setattr__(self, "_lookup", MappingProxyType(dict(self.names)))
+
+    @property
+    def hyperparameters(self) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(n for _, n in self.names))
+
+    @property
+    def reads(self) -> tuple[str, ...]:
+        return (self.by,)
+
+    def of(self, levels: Mapping[str, str]) -> str:
+        group = levels[self.by]
+        if group not in self._lookup:
+            raise ValueError(f"the loading by {self.by!r} names no loading for group {group!r}")
+        return self._lookup[group]
+
+
 @runtime_checkable
 class Scale(Protocol):
     """A spread that varies with an ordered attribute of the observation (spec §1, §2.5): each observation's reading
@@ -508,7 +545,7 @@ class Factor:
 
     name: str
     parts: tuple[Part | ShiftedPart, ...]
-    spread: Spread | GroupedSpread | ScaledSpread
+    spread: Spread | GroupedSpread | ScaledSpread | Loading
 
     def __post_init__(self) -> None:
         if not self.parts:
@@ -764,6 +801,12 @@ class Declarations:
                     f.spread.scale.check(attribute[f.spread.scale.attribute].coordinate)
                 except ValueError as unsuited:
                     raise ValueError(f"factor {f.name!r}'s scale on {f.spread.scale.attribute!r}: {unsuited}") from None
+        loadings = {h for f in self.factors if isinstance(f.spread, Loading) for h in f.spread.hyperparameters}
+        spreads = {h for f in self.factors if not isinstance(f.spread, Loading) for h in f.spread.hyperparameters}
+        both = sorted(loadings & spreads)
+        if both:
+            raise ValueError(f"hyperparameter(s) {both} are named both a loading and a spread: a spread is "
+                             "non-negative, a loading signed")
         if len(set(self.covariates)) != len(self.covariates):
             raise ValueError(f"covariates are declared twice: {self.covariates}")
         effects = [e.name for e in self.fixed]

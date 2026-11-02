@@ -43,7 +43,7 @@ import numpy as np
 
 from epistemetry._shape import Float, Int
 from epistemetry.models.declarations import (
-    ABSENT, Declarations, Factor, Flat, Nesting, Normal, Observation, Part, Scale, ScaledSpread, ShiftedPart,
+    ABSENT, Declarations, Factor, Flat, Loading, Nesting, Normal, Observation, Part, Scale, ScaledSpread, ShiftedPart,
 )
 from epistemetry.models._threads import one_blas_thread
 from epistemetry.models.kernels import Identity, Kernel
@@ -150,6 +150,7 @@ class CompiledFactor:
     level_of: Int[np.ndarray, "n"]               #: each unit's level, -1 where the factor does not apply
     spreads: tuple[str, ...]                     #: the spreads its units are scaled by
     spread_of: Int[np.ndarray, "n"]              #: each unit's spread in `spreads`, -1 where it does not apply
+    signed: bool                                 #: its spreads are loadings (`declarations.Loading`), of either sign
     scale: Scale | Unscaled                      #: the spread's weight per unit (spec §1)
     scale_at: Float[np.ndarray, "S"]             #: the distinct coordinates the scale reads
     scale_of: Int[np.ndarray, "n"]               #: each unit's in `scale_at`, -1 where it does not apply
@@ -389,7 +390,7 @@ def _compile_factor(f: Factor, declarations: Declarations, rows: Sequence[Mappin
         ordered=tuple(a.coordinate is not None for a in kept),
         levels=tuple(levels), values=tuple(a.values([lv[k] for lv in levels]) for k, a in enumerate(kept)),
         shifts=shifts, level_of=level_of, spreads=tuple(spreads), spread_of=np.array(spread_of, dtype=np.int64),
-        scale=scale, scale_at=np.array(list(at), dtype=np.float64), scale_of=np.array(scale_of, dtype=np.int64))
+        signed=isinstance(f.spread, Loading), scale=scale, scale_at=np.array(list(at), dtype=np.float64), scale_of=np.array(scale_of, dtype=np.int64))
 
 
 @dataclass(frozen=True, eq=False, kw_only=True)
@@ -460,10 +461,14 @@ class Design:
         if missing or extra:
             raise ValueError(f"theta must name exactly the declared hyperparameters: missing {missing}, "
                              f"not declared {extra}")
-        spreads = {s for c in self.factors for s in c.spreads}
+        spreads = {s for c in self.factors if not c.signed for s in c.spreads}
         bad = sorted(s for s in spreads if not (math.isfinite(theta[s]) and theta[s] >= 0))
         if bad:
             raise ValueError(f"spreads {bad} must be finite and non-negative")
+        loadings = {s for c in self.factors if c.signed for s in c.spreads}
+        bad = sorted(s for s in loadings if not math.isfinite(theta[s]))
+        if bad:
+            raise ValueError(f"loadings {bad} must be finite")
         # A NaN offset would read as a held-apart coordinate, related to nothing: refused, not read.
         bad = sorted(o for o in self.offsets if not math.isfinite(theta[o]))
         if bad:
