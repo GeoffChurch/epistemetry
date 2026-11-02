@@ -13,6 +13,7 @@ the caller supplies its value; nothing here has a default.
 from __future__ import annotations
 
 import math
+from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
@@ -80,9 +81,37 @@ class Kernel(Protocol):
         """The correlation between levels valued `a` and levels valued `b`."""
         ...
 
+    def pairs(self, a: Float[np.ndarray, "p"], b: Float[np.ndarray, "p"], *,
+              theta: Mapping[str, float]) -> Float[np.ndarray, "p"]:
+        """The correlation between the level valued `a[i]` and the level valued `b[i]`, for each i: `matrix`'s entries
+        at those pairs alone, bit for bit (one formula, `_Elementwise`), so a caller reading a few pairs of many
+        levels never forms the whole matrix."""
+        ...
+
+
+class _Elementwise(ABC):
+    """A kernel that is one formula of each pair of values (`between`, broadcasting), so `matrix` (every pair of `a`
+    and `b`) and `pairs` (`a[i]` with `b[i]`) compute each entry by the same operations: the same bits."""
+
+    @abstractmethod
+    def between(self, a: np.ndarray, b: np.ndarray, *, theta: Mapping[str, float]) -> np.ndarray:
+        """The correlation at each pair of `a` and `b` (broadcast against each other)."""
+
+    def matrix(self, a: Float[np.ndarray, "n"], b: Float[np.ndarray, "m"], *,
+               theta: Mapping[str, float]) -> Float[np.ndarray, "n m"]:
+        a, b = np.asarray(a, np.float64), np.asarray(b, np.float64)
+        return self.between(a[:, None], b[None, :], theta=theta)
+
+    def pairs(self, a: Float[np.ndarray, "p"], b: Float[np.ndarray, "p"], *,
+              theta: Mapping[str, float]) -> Float[np.ndarray, "p"]:
+        a, b = np.asarray(a, np.float64), np.asarray(b, np.float64)
+        if a.ndim != 1 or a.shape != b.shape:
+            raise ValueError(f"pairs reads two values per pair: shapes {a.shape} and {b.shape}")
+        return self.between(a, b, theta=theta)
+
 
 @dataclass(frozen=True, kw_only=True)
-class Identity:
+class Identity(_Elementwise):
     """Independent levels: a categorical attribute's kernel, consumer's only case."""
 
     @property
@@ -93,9 +122,8 @@ class Identity:
         if coordinate is not None:
             raise ValueError("the identity kernel is for categorical attributes, and this one is ordered")
 
-    def matrix(self, a: Float[np.ndarray, "n"], b: Float[np.ndarray, "m"], *,
-               theta: Mapping[str, float]) -> Float[np.ndarray, "n m"]:
-        return (np.asarray(a)[:, None] == np.asarray(b)[None, :]).astype(np.float64)
+    def between(self, a: np.ndarray, b: np.ndarray, *, theta: Mapping[str, float]) -> np.ndarray:
+        return (a == b).astype(np.float64)
 
 
 def _length(name: str, theta: Mapping[str, float]) -> float:
@@ -106,8 +134,8 @@ def _length(name: str, theta: Mapping[str, float]) -> float:
 
 
 def _held_apart(k: np.ndarray, a: np.ndarray, b: np.ndarray) -> np.ndarray:
-    """`k` with every held-apart level (NaN) related to itself only."""
-    na, nb = np.isnan(a)[:, None], np.isnan(b)[None, :]
+    """`k` with every held-apart level (NaN) related to itself only (`a` and `b` broadcasting against `k`)."""
+    na, nb = np.isnan(a), np.isnan(b)
     return np.where(na | nb, (na & nb).astype(np.float64), k)
 
 
@@ -117,7 +145,7 @@ def _ordered(coordinate: Coordinate | None, kernel: str) -> None:
 
 
 @dataclass(frozen=True, kw_only=True)
-class SquaredExponential:
+class SquaredExponential(_Elementwise):
     """exp(-d^2 / (2 l^2)) on the coordinate: consumer's size and V kernels."""
 
     length: str
@@ -129,15 +157,13 @@ class SquaredExponential:
     def check(self, coordinate: Coordinate | None) -> None:
         _ordered(coordinate, "squared-exponential")
 
-    def matrix(self, a: Float[np.ndarray, "n"], b: Float[np.ndarray, "m"], *,
-               theta: Mapping[str, float]) -> Float[np.ndarray, "n m"]:
-        a, b = np.asarray(a, np.float64), np.asarray(b, np.float64)
-        d = np.nan_to_num(a[:, None] - b[None, :])
+    def between(self, a: np.ndarray, b: np.ndarray, *, theta: Mapping[str, float]) -> np.ndarray:
+        d = np.nan_to_num(a - b)
         return _held_apart(np.exp(-d ** 2 / (2 * _length(self.length, theta) ** 2)), a, b)
 
 
 @dataclass(frozen=True, kw_only=True)
-class Exponential:
+class Exponential(_Elementwise):
     """exp(-|d| / l) on the coordinate (Ornstein-Uhlenbeck): Markov, so its precision over ordered levels is
     tridiagonal; one of the seed draw's two kernels in log size (spec §2.5)."""
 
@@ -150,15 +176,13 @@ class Exponential:
     def check(self, coordinate: Coordinate | None) -> None:
         _ordered(coordinate, "exponential")
 
-    def matrix(self, a: Float[np.ndarray, "n"], b: Float[np.ndarray, "m"], *,
-               theta: Mapping[str, float]) -> Float[np.ndarray, "n m"]:
-        a, b = np.asarray(a, np.float64), np.asarray(b, np.float64)
-        d = np.nan_to_num(np.abs(a[:, None] - b[None, :]))
+    def between(self, a: np.ndarray, b: np.ndarray, *, theta: Mapping[str, float]) -> np.ndarray:
+        d = np.nan_to_num(np.abs(a - b))
         return _held_apart(np.exp(-d / _length(self.length, theta)), a, b)
 
 
 @dataclass(frozen=True, kw_only=True)
-class FinitePoolNesting:
+class FinitePoolNesting(_Elementwise):
     """Nested prefixes of one shuffled pool of `pool` (in the levels' own units): the run at size z reads the first z
     of the pool, so two sizes of one draw share the smaller's lines, and with the finite-population correction
     corr = sqrt((1/z2 - 1/Z) / (1/z1 - 1/Z)) for z1 < z2 (spec §2.5; 0.51 between 64 and 128 MiB of 200). The form
@@ -178,15 +202,13 @@ class FinitePoolNesting:
         if not isinstance(coordinate, Log2):
             raise ValueError("the finite-pool nesting kernel reads sizes, so its attribute's coordinate must be Log2")
 
-    def matrix(self, a: Float[np.ndarray, "n"], b: Float[np.ndarray, "m"], *,
-               theta: Mapping[str, float]) -> Float[np.ndarray, "n m"]:
-        a, b = np.asarray(a, np.float64), np.asarray(b, np.float64)
+    def between(self, a: np.ndarray, b: np.ndarray, *, theta: Mapping[str, float]) -> np.ndarray:
         za, zb = np.exp2(np.nan_to_num(a)), np.exp2(np.nan_to_num(b))
         for z, v in ((za, a), (zb, b)):
             past = z[~np.isnan(v) & (z >= self.pool)]
             if past.size:
                 raise ValueError(f"size {float(past[0])} is at or past the pool of {self.pool}: no share of the pool "
                                  "is left to vary")
-        lo, hi = np.minimum(za[:, None], zb[None, :]), np.maximum(za[:, None], zb[None, :])
+        lo, hi = np.minimum(za, zb), np.maximum(za, zb)
         k = np.sqrt((1 / hi - 1 / self.pool) / (1 / lo - 1 / self.pool))
         return _held_apart(k, a, b)

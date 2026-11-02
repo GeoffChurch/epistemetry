@@ -147,6 +147,21 @@ def test_the_restricted_likelihood_reads_the_offsets(folding: CarryAll | FoldChe
     assert model.restricted(theta) == pytest.approx(_dense_reml(model, theta), rel=1e-12)
 
 
+@pytest.mark.parametrize("folding", [CarryAll(), FoldCheapest()])
+def test_the_cells_covariance_reads_the_offsets_bit_for_bit(folding: CarryAll | FoldCheapest) -> None:
+    """A shifted part moved by its group's offset, added at the cell pairs alone: each carried factor's whole `cross`
+    summed, bit for bit (`test_models_exact`'s check, over offsets)."""
+    model = _model(Design.of(_declarations(shifted=True, coordinate=Log2()), units(ROWS)), np.arange(len(ROWS)),
+                   folding=folding)
+    theta = {**THETA, "shift_sd": 0.5, "shift[venue=v1]": -0.4, "shift[venue=v2]": 0.6, "shift[venue=v3]": 1.3}
+    dt, _ = model._split(theta)
+    want = np.zeros((len(model.representative),) * 2)
+    for f in model.carried:
+        want += f.cross(dt, model.representative, model.representative)
+    got = model._cell_covariance(dt)
+    assert np.array_equal(got, want) and np.array_equal(np.signbit(got), np.signbit(want))
+
+
 def test_the_log_prior_is_the_offsets_normal_density() -> None:
     design = Design.of(_declarations(shifted=True, coordinate=Log2()), units(ROWS))
     model = _model(design, np.arange(len(ROWS)), folding=FoldCheapest())

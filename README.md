@@ -225,6 +225,9 @@ inference.
   the numbers are the same either way. `fit_reml` maximises the restricted log-likelihood plus the offsets' log prior
   (`log_prior`, 0 without a shifted part) within bounds, and reports the two apart (`RemlFit.reml`, `.log_prior`);
   under a mixture noise, `restricted` and `log_likelihood` are the evidence lower bound at its responsibilities.
+  `fit_reml(workers=)` evaluates each finite-difference gradient's points in that many spawned processes: the same
+  fit bit for bit, in a fraction of the wall time. Each carried factor is added to the latent cells' covariance only
+  at the cell pairs it can relate (`Kernel.pairs`), the same sum bit for bit.
 
 ```python
 from epistemetry.models.declarations import (Categorical, Declarations, Factor, NotApplicable, Observation, Part,

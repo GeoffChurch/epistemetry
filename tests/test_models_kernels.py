@@ -84,3 +84,28 @@ def test_coordinates() -> None:
     assert Table(values=(("row_max", 0.0), ("cap90", 0.9))).of("cap90") == 0.9
     with pytest.raises(ValueError, match="cap95"):
         Table(values=(("row_max", 0.0),)).of("cap95")
+
+
+@pytest.mark.parametrize("kernel, theta, a, b", [
+    (Identity(), {}, np.array([0.0, 1.0, 0.0, 2.0, -0.0, math.nan]), np.array([0.0, 2.0, 1.0, math.nan])),
+    (SquaredExponential(length="l"), {"l": 0.7},
+     np.array([0.0, 1.3, -2.1, 0.3, math.nan, 5.0]), np.array([0.2, 1.3, math.nan, -4.0])),
+    (Exponential(length="l"), {"l": 1.9}, np.array([0.0, 1.3, -2.1, math.nan]), np.array([0.2, 1.3, math.nan, 9.0])),
+    (FinitePoolNesting(pool=200.0), {}, np.log2([2.0, 8.0, 64.0, 128.0, math.nan]), np.log2([4.0, 64.0, math.nan])),
+])
+def test_pairs_are_the_matrix_entries_bit_for_bit(kernel: Identity | SquaredExponential | Exponential |
+                                                  FinitePoolNesting, theta: dict[str, float], a: np.ndarray,
+                                                  b: np.ndarray) -> None:
+    """`pairs` reads `matrix`'s entries at the pairs it is given, by the same operations: equal bits (signs of zeros
+    included), held-apart levels (NaN) and repeated values among them, in any order of pairs."""
+    m = kernel.matrix(a, b, theta=theta)
+    i, j = (x.ravel() for x in np.meshgrid(np.arange(len(a)), np.arange(len(b)), indexing="ij"))
+    order = np.random.default_rng(2).permutation(len(i))
+    got = kernel.pairs(a[i[order]], b[j[order]], theta=theta)
+    want = m[i[order], j[order]]
+    assert np.array_equal(got, want) and np.array_equal(np.signbit(got), np.signbit(want))
+
+
+def test_pairs_reads_one_value_of_each_side_per_pair() -> None:
+    with pytest.raises(ValueError, match="two values per pair"):
+        Identity().pairs(np.zeros(3), np.zeros(2), theta={})

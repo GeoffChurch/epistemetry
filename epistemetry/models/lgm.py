@@ -37,7 +37,7 @@ import math
 from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Any, NamedTuple, Protocol, runtime_checkable
+from typing import Any, NamedTuple, Protocol, cast, runtime_checkable
 
 import numpy as np
 
@@ -180,6 +180,16 @@ class CompiledFactor:
         for kernel, v, shift in zip(self.kernels, self.values, self.shifts, strict=True):
             at = shift.at(v, theta=theta)
             k = k * kernel.matrix(at[a], at[b], theta=theta)
+        return k
+
+    def pair_correlation(self, a: Int[np.ndarray, "p"], b: Int[np.ndarray, "p"],
+                         theta: Mapping[str, float]) -> Float[np.ndarray, "p"]:
+        """The product of its parts' kernels between level `a[i]` and level `b[i]`, for each i: `_correlation`'s
+        entries at those pairs, bit for bit (each kernel's `pairs`, multiplied in the same order)."""
+        k = np.ones(len(a))
+        for kernel, v, shift in zip(self.kernels, self.values, self.shifts, strict=True):
+            at = shift.at(v, theta=theta)
+            k = k * kernel.pairs(at[a], at[b], theta=theta)
         return k
 
     def readings(self, theta: Mapping[str, float]) -> Float[np.ndarray, "n"]:
@@ -463,6 +473,14 @@ class Design:
             raise ValueError(f"the offsets' prior sds {bad} must be positive and finite")
         return theta
 
+    def __getstate__(self) -> dict[str, object]:
+        """Its fields, `offsets` as a plain dict (a mapping proxy does not pickle): how `fit_reml`'s worker processes
+        receive a model."""
+        return {**self.__dict__, "offsets": dict(self.offsets)}
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        self.__dict__.update({**state, "offsets": MappingProxyType(state["offsets"])})
+
     def covariance(self, theta: Mapping[str, float]) -> Float[np.ndarray, "n n"]:
         """The latent field's covariance over the units, the sum over factors of A_F K_F A_F^T."""
         theta = self._theta(theta)
@@ -672,6 +690,56 @@ class FoldCheapest:
             best, fold = scored[0][0], fold | scored[0][3]
 
 
+class _CellPairs(NamedTuple):
+    """The pairs of latent cells a carried factor can relate: both cells read it, at equal values of its identity
+    parts. Every other pair's covariance is exactly zero (a cell the factor does not apply to reads it with weight 0,
+    and an identity kernel is 0 between unequal values while every kernel is finite), so adding the factor at these
+    pairs alone adds what its whole `cross` adds, bit for bit. Each pair's row and column cell, its entry in the cells'
+    covariance (row-major, ascending), and its levels as one of the distinct level pairs (`level_row`, `level_col`)."""
+
+    row: Int[np.ndarray, "P"]
+    col: Int[np.ndarray, "P"]
+    entry: Int[np.ndarray, "P"]
+    level_pair: Int[np.ndarray, "P"]
+    level_row: Int[np.ndarray, "U"]
+    level_col: Int[np.ndarray, "U"]
+
+
+def _cell_pairs(f: CompiledFactor, representative: Int[np.ndarray, "c"]) -> _CellPairs:
+    """`f`'s cell pairs over the cells `representative` stands for (`_CellPairs`). The groups are read value by value
+    (a 1-d `np.unique` per identity part, which counts -0.0 equal to 0.0 as the kernel does); two held-apart (NaN)
+    values may share a group, which only adds pairs whose covariance is 0."""
+    n = len(representative)
+    lv = f.level_of[representative]
+    on = np.flatnonzero(lv >= 0)
+    identity = [k for k, kernel in enumerate(f.kernels) if isinstance(kernel, Identity)]
+    if identity and on.size:
+        codes = [np.asarray(np.unique(f.values[k][lv[on]], return_inverse=True)[1], dtype=np.int64).reshape(-1)
+                 for k in identity]
+        group = _unique_rows(np.column_stack(codes))[1]
+    else:
+        group = np.zeros(len(on), dtype=np.int64)
+    order = np.argsort(group, kind="stable")
+    members, sorted_group = on[order], group[order]
+    count = np.bincount(group) if group.size else np.zeros(0, dtype=np.int64)
+    start = np.cumsum(count) - count
+    repeat = count[sorted_group]
+    within = np.arange(int(repeat.sum())) - np.repeat(np.cumsum(repeat) - repeat, repeat)
+    row = np.repeat(members, repeat)
+    col = members[np.repeat(start[sorted_group], repeat) + within]
+    entry = row * n + col
+    by_entry = np.argsort(entry, kind="stable")
+    row, col, entry = row[by_entry], col[by_entry], entry[by_entry]
+    levels = len(f.levels)
+    code = lv[row] * levels + lv[col]
+    distinct, level_pair = np.unique(code, return_inverse=True)
+    return _CellPairs(row=np.asarray(row, dtype=np.int64), col=np.asarray(col, dtype=np.int64),
+                      entry=np.asarray(entry, dtype=np.int64),
+                      level_pair=np.asarray(level_pair, dtype=np.int64).reshape(-1),
+                      level_row=np.asarray(distinct // levels, dtype=np.int64),
+                      level_col=np.asarray(distinct % levels, dtype=np.int64))
+
+
 class _Factorised(NamedTuple):
     """Sigma = N + U C U^T over the observations, factorised: N's diagonal and its blocks' Cholesky factors, U (sparse:
     one-hot over the cells, then the normal-prior columns), C's root L, the symmetric B = I + L^T U^T N^-1 U L's
@@ -713,6 +781,7 @@ class ExactGaussian:
     folding: tuple[CompiledFactor, ...]
     cell_of: Int[np.ndarray, "m"]                #: each observed unit's latent cell
     representative: Int[np.ndarray, "c"]         #: a unit standing for each cell
+    cell_pairs: tuple[_CellPairs, ...]           #: each carried factor's, in `carried`'s order
     blocks: tuple[Int[np.ndarray, "_"], ...]     #: the folded factors' noise blocks, positions in `observed`
     flat: Int[np.ndarray, "p"]                   #: the flat-prior fixed columns
     normal: Int[np.ndarray, "q"]                 #: the normal-prior ones
@@ -758,8 +827,17 @@ class ExactGaussian:
             for s in f.shifts:
                 read.update(s.priors(levels[levels >= 0]))
         return cls(design=design, observed=observed, y=y, noise=noise, folded=folded, carried=carried,
-                   folding=folding_factors, cell_of=cell_of, representative=representative, blocks=blocks,
+                   folding=folding_factors, cell_of=cell_of, representative=representative,
+                   cell_pairs=tuple(_cell_pairs(f, representative) for f in carried), blocks=blocks,
                    flat=flat, normal=normal, normal_sd=normal_sd, offsets=MappingProxyType(dict(sorted(read.items()))))
+
+    def __getstate__(self) -> dict[str, object]:
+        """Its fields, `offsets` as a plain dict (a mapping proxy does not pickle): how `fit_reml`'s worker processes
+        receive a model."""
+        return {**self.__dict__, "offsets": dict(self.offsets)}
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        self.__dict__.update({**state, "offsets": MappingProxyType(state["offsets"])})
 
     @property
     def hyperparameters(self) -> tuple[str, ...]:
@@ -792,9 +870,7 @@ class ExactGaussian:
             blocks.append((b, chol))
             logdet_n += 2.0 * float(np.log(np.diag(chol)).sum()) - float(np.log(diagonal[b]).sum())
         n_cells = len(self.representative)
-        k_cells = np.zeros((n_cells, n_cells))
-        for f in self.carried:
-            k_cells += f.cross(dt, self.representative, self.representative)
+        k_cells = self._cell_covariance(dt)
         q = len(self.normal)
         c = np.zeros((n_cells + q, n_cells + q))
         c[:n_cells, :n_cells] = k_cells
@@ -814,6 +890,20 @@ class ExactGaussian:
         chol_b = np.linalg.cholesky((b_mat + b_mat.T) / 2)
         return _Factorised(diagonal=diagonal, blocks=tuple(blocks), u=u, root=root, chol_b=chol_b,
                            logdet=logdet_n + 2.0 * float(np.log(np.diag(chol_b)).sum()))
+
+    def _cell_covariance(self, dt: Mapping[str, float]) -> Float[np.ndarray, "c c"]:
+        """The carried factors' covariance between the latent cells: the sum, in `carried`'s order, of each factor's
+        `cross` at the cells' representatives, each added at its cell pairs alone (`_CellPairs`), which is the same
+        sum bit for bit at a fraction of the work (consumer's 33 carried factors over 1848 cells relate 7% of the
+        pairs)."""
+        n_cells = len(self.representative)
+        k_cells = np.zeros((n_cells, n_cells))
+        entries = k_cells.reshape(-1)
+        for f, p in zip(self.carried, self.cell_pairs, strict=True):
+            w = f.readings(dt)[self.representative]
+            k = f.pair_correlation(p.level_row, p.level_col, dt)
+            entries[p.entry] += w[p.row] * k[p.level_pair] * w[p.col]
+        return k_cells
 
     def _u(self) -> Any:
         """U over the observations, sparse: each one's cell (one-hot), then its normal-prior columns."""
@@ -941,9 +1031,48 @@ class RemlFit:
     message: str
 
 
+class _Negative:
+    """What `fit_reml`'s L-BFGS-B minimises at the search's coordinates x: -(restricted log-likelihood + offsets' log
+    prior) at the theta x stands for, infinite where Sigma is not positive definite. Pickled, it is a reference to the
+    one its process installed (`_install`): a parallel finite difference ships each x alone, never the model."""
+
+    def __init__(self, model: ExactGaussian, *, names: tuple[str, ...], log_scale: frozenset[str]) -> None:
+        self.model, self.names, self.log_scale = model, names, log_scale
+
+    def theta(self, x: np.ndarray) -> dict[str, float]:
+        return {h: math.exp(v) if h in self.log_scale else float(v) for h, v in zip(self.names, x, strict=True)}
+
+    def __call__(self, x: np.ndarray) -> float:
+        theta = self.theta(x)
+        try:
+            return -(self.model.restricted(theta) + self.model.log_prior(theta))
+        except np.linalg.LinAlgError:
+            return math.inf
+
+    def __reduce__(self) -> tuple[Callable[[], _Negative], tuple[()]]:
+        return _installed, ()
+
+
+#: A worker process's objective, installed once by `_install` (one per process, never in the fitting one).
+_WORKER: list[_Negative] = []
+
+
+def _install(model: ExactGaussian, names: tuple[str, ...], log_scale: frozenset[str]) -> None:
+    """A worker's start: its BLAS on one thread (as the fitting process's, so each value is the one it would compute)
+    and its objective."""
+    from threadpoolctl import threadpool_limits
+
+    threadpool_limits(limits=1)
+    _WORKER[:] = [_Negative(model, names=names, log_scale=log_scale)]
+
+
+def _installed() -> _Negative:
+    return _WORKER[0]
+
+
 @one_blas_thread
 def fit_reml(model: ExactGaussian, *, start: Mapping[str, float], lower: Mapping[str, float],
-             upper: Mapping[str, float], log_scale: frozenset[str], max_iterations: int) -> RemlFit:
+             upper: Mapping[str, float], log_scale: frozenset[str], max_iterations: int, workers: int = 1) -> RemlFit:
     """Maximise the restricted log-likelihood plus the offsets' log prior (`ExactGaussian.log_prior`, 0 for a design
     with no shifted part) over every hyperparameter, by L-BFGS-B within [lower, upper] (finite differences, as
     consumer's fit does), the names in `log_scale` searched on the log of their value. The start is clipped into the
@@ -953,7 +1082,17 @@ def fit_reml(model: ExactGaussian, *, start: Mapping[str, float], lower: Mapping
     one: with every offset at 0 the log prior is -G log sd + const over G offsets, unbounded as the sd falls, so the
     sd the data support is a local maximum, the box's own only while G log(sd / floor) stays short of what the
     offsets gain in REML: the floor must sit well below it. An offset no observation reads is flat in the objective
-    and stays where it starts."""
+    and stays where it starts.
+
+    `workers` processes (spawned, each on one BLAS thread) evaluate each finite-difference gradient's points, which
+    scipy maps through them in place of `map`: the points and their values are the same, so the gradient, the path
+    and the fit are the same bit for bit, and only the wall time changes (by up to the number of hyperparameters).
+    It cannot change a result, so it defaults to 1, this process alone."""
+    import multiprocessing
+    from concurrent.futures import ProcessPoolExecutor
+    from contextlib import ExitStack
+    from functools import partial
+
     from scipy.optimize import minimize
 
     names = model.hyperparameters
@@ -972,28 +1111,29 @@ def fit_reml(model: ExactGaussian, *, start: Mapping[str, float], lower: Mapping
                          f"bound as it falls to zero with them: {bad}")
     if not max_iterations > 0:
         raise ValueError(f"max_iterations must be positive, got {max_iterations}")
+    if not workers >= 1:
+        raise ValueError(f"workers is a number of processes, at least 1; got {workers}")
 
     def to_x(theta: Mapping[str, float]) -> np.ndarray:
         return np.array([math.log(theta[h]) if h in log_scale else theta[h] for h in names], dtype=np.float64)
 
-    def from_x(x: np.ndarray) -> dict[str, float]:
-        return {h: math.exp(v) if h in log_scale else float(v) for h, v in zip(names, x, strict=True)}
-
+    negative = _Negative(model, names=names, log_scale=log_scale)
     lo, hi = to_x(lower), to_x(upper)
     x0 = np.clip(to_x(start), lo, hi)
-    count = 0
-
-    def negative(x: np.ndarray) -> float:
-        nonlocal count
-        count += 1
-        theta = from_x(x)
-        try:
-            return -(model.restricted(theta) + model.log_prior(theta))
-        except np.linalg.LinAlgError:
-            return math.inf
-
-    res = minimize(negative, x0, method="L-BFGS-B", bounds=list(zip(lo, hi, strict=True)),
-                   options={"maxiter": max_iterations})
-    theta = from_x(np.clip(res.x, lo, hi))
+    options: dict[str, Any] = {"maxiter": max_iterations}
+    with ExitStack() as stack:
+        if workers > 1:
+            # An executor, not a `multiprocessing.Pool`: a worker that dies or cannot start raises BrokenProcessPool
+            # here, where a pool would start another in its place, forever.
+            pool = stack.enter_context(ProcessPoolExecutor(
+                max_workers=workers, mp_context=multiprocessing.get_context("spawn"), initializer=_install,
+                initargs=(model, names, log_scale)))
+            options["workers"] = partial(pool.map, chunksize=1)
+        # scipy-stubs' options type predates L-BFGS-B's `workers` (scipy 1.16), hence the cast.
+        res = minimize(negative, x0, method="L-BFGS-B", bounds=list(zip(lo, hi, strict=True)),
+                       options=cast(Any, options))
+    theta = negative.theta(np.clip(res.x, lo, hi))
+    # scipy's count of objective evaluations, the finite differences' included: each one `negative` computes, in
+    # this process or a worker.
     return RemlFit(theta=theta, reml=model.restricted(theta), log_prior=model.log_prior(theta), beta=model.gls(theta),
-                   evaluations=count, converged=bool(res.success), message=str(res.message))
+                   evaluations=int(res.nfev), converged=bool(res.success), message=str(res.message))

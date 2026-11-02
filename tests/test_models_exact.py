@@ -8,16 +8,18 @@ non-zero draw spread (spec §5); at zero spread the likelihood is consumer's col
 precision-weighted mean, recomputed here from its formula (`scheduler/factors.py`, `_collapse` and `_reml`)."""
 from __future__ import annotations
 
+import dataclasses
 import itertools
 import math
+import pickle
 from collections.abc import Mapping, Sequence
 
 import numpy as np
 import pytest
 
 from epistemetry.models.declarations import (
-    AbsentLevel, Categorical, Covariate, Declarations, Factor, FinitePoolScale, FixedEffect, Flat, Intercept, Normal,
-    Observation, Ordered, Part, PowerScale, ScaledSpread, Spread,
+    AbsentLevel, Categorical, Covariate, Declarations, Factor, FinitePoolScale, FixedEffect, Flat, GroupedSpread,
+    Intercept, Normal, Observation, Ordered, Part, PowerScale, ScaledSpread, Spread,
 )
 from epistemetry.models.kernels import Exponential, FinitePoolNesting, Identity, Log2, SquaredExponential
 from epistemetry.models.lgm import CarryAll, Design, ExactGaussian, FoldCheapest, fit_reml
@@ -248,9 +250,10 @@ def _scaled(scale: FinitePoolScale | PowerScale, kernel: FinitePoolNesting | Exp
             np.arange(len(OBSERVED_ROWS), len(rows)))
 
 
-SCALES = [(FinitePoolScale(attribute="size", pool=200.0), FinitePoolNesting(pool=200.0), {"draw_sd": 0.12}),
-          (PowerScale(attribute="size", exponent="draw_exponent", at=3.0), Exponential(length="draw_length"),
-           {"draw_sd": 0.05, "draw_exponent": 0.7, "draw_length": 2.0})]
+SCALES: list[tuple[FinitePoolScale | PowerScale, FinitePoolNesting | Exponential, dict[str, float]]] = [
+    (FinitePoolScale(attribute="size", pool=200.0), FinitePoolNesting(pool=200.0), {"draw_sd": 0.12}),
+    (PowerScale(attribute="size", exponent="draw_exponent", at=3.0), Exponential(length="draw_length"),
+     {"draw_sd": 0.05, "draw_exponent": 0.7, "draw_length": 2.0})]
 
 
 @pytest.mark.parametrize("scale, kernel, draw", SCALES)
@@ -283,6 +286,79 @@ def test_a_carried_draw_at_zero_spread_is_a_singular_prior_and_still_exact() -> 
     folded, _ = _model(draw=True, normal=False, folding=FoldCheapest())
     theta = {**THETAS[True], "draw_sd": 0.0}
     assert carried.restricted(theta) == pytest.approx(folded.restricted(theta), rel=1e-12)
+
+
+def _summed_cross(model: ExactGaussian, theta: Mapping[str, float]) -> np.ndarray:
+    """The carried factors' covariance between the latent cells as each factor's whole `cross` at the cells'
+    representatives, summed in `carried`'s order: what `_factorise` added before the cell pairs."""
+    dt, _ = model._split(theta)
+    out = np.zeros((len(model.representative),) * 2)
+    for f in model.carried:
+        out += f.cross(dt, model.representative, model.representative)
+    return out
+
+
+def _same_bits(a: np.ndarray, b: np.ndarray) -> bool:
+    return bool(np.array_equal(a, b) and np.array_equal(np.signbit(a), np.signbit(b)))
+
+
+def _cells_cases() -> list[tuple[ExactGaussian, dict[str, float]]]:
+    """Designs whose carried factors read identity parts, a size kernel, a carried seed draw (Exponential, or under a
+    scale in size, FinitePoolNesting and PowerScale), normal-prior columns, and absent levels (the targets'), at
+    their thetas and at a draw spread of 0."""
+    cases = [(_model(draw=True, normal=True, folding=CarryAll())[0], THETAS[True]),
+             (_model(draw=True, normal=False, folding=FoldCheapest())[0], THETAS[True]),
+             (_model(draw=False, normal=True, folding=CarryAll())[0], THETAS[False]),
+             (_wide(draw=True), THETAS[True])]
+    cases += [(_scaled(scale, kernel, CarryAll())[0], {**THETA, **draw}) for scale, kernel, draw in SCALES]
+    cases.append(_grouped())
+    return [*cases, *((m, {**t, "draw_sd": 0.0}) for m, t in cases if "draw_sd" in t)]
+
+
+def _grouped() -> tuple[ExactGaussian, dict[str, float]]:
+    """`_model`'s factors with grouped spreads, so two cells read one factor at different weights where its kernel is
+    neither 0 nor 1 (the arm's curve over size, its spread by size), and the venue's spread by arm."""
+    base = _declarations(draw=True, normal=False)
+    by_arm = GroupedSpread(by="arm", names=tuple((a, f"venue_sd_{a}") for a in "abcd"))
+    by_size = GroupedSpread(by="size", names=tuple((z, f"arm_sd_{z}") for z in ("2", "8", "16", "32")))
+    factors = tuple(dataclasses.replace(f, spread=by_arm) if f.name == "venue"
+                    else dataclasses.replace(f, spread=by_size) if f.name == "arm" else f
+                    for f in base.factors)
+    declarations = dataclasses.replace(base, factors=factors)
+    rows = OBSERVED_ROWS + TARGET_ROWS
+    design = Design.of(declarations, _units(rows, normal=False))
+    observed = np.arange(len(OBSERVED_ROWS))
+    y = np.random.default_rng(3).normal(0.4, 0.2, len(observed))
+    noise = KnownVariance(values=np.random.default_rng(5).uniform(0.001, 0.004, len(observed)))
+    theta = {"interaction_sd": 0.07, "size_length": 1.6, **DRAW,
+             **{f"venue_sd_{a}": 0.1 + 0.07 * k for k, a in enumerate("abcd")},
+             **{f"arm_sd_{z}": 0.3 / (1 + 0.37 * k) for k, z in enumerate(("2", "8", "16", "32"))}}
+    return ExactGaussian.of(design=design, observed=observed, y=y, noise=noise, folding=CarryAll()), theta
+
+
+def test_the_cells_covariance_is_each_carried_factor_s_whole_cross_bit_for_bit() -> None:
+    """Each carried factor added at its cell pairs alone (both cells read it, at equal identity parts) is the sum of
+    its whole `cross`, bit for bit and with the signs of zeros, at several thetas: the pairs left out add exactly 0,
+    and those kept add the same products in the same order. So every number the Woodbury algebra computes from it
+    is unchanged."""
+    rng = np.random.default_rng(23)
+    some_left_out = False
+    for model, theta in _cells_cases():
+        c = len(model.representative)
+        some_left_out |= sum(len(p.entry) for p in model.cell_pairs) < len(model.carried) * c * c
+        for scale in (np.ones(len(theta)), rng.uniform(0.3, 3.0, len(theta))):
+            at = {h: v * k for (h, v), k in zip(theta.items(), scale, strict=True)}
+            dt, _ = model._split(at)
+            assert _same_bits(model._cell_covariance(dt), _summed_cross(model, at))
+    assert some_left_out
+
+
+def test_a_model_pickles_to_one_that_computes_the_same_numbers() -> None:
+    """How `fit_reml`'s workers receive it: the offsets' read-only mapping carried as a dict and restored."""
+    model, _ = _model(draw=True, normal=True, folding=FoldCheapest())
+    again = pickle.loads(pickle.dumps(model))
+    assert type(again.offsets) is type(model.offsets) and type(again.design.offsets) is type(model.design.offsets)
+    assert again.restricted(THETAS[True]) == model.restricted(THETAS[True])
 
 
 def _collapsed_reml(model: ExactGaussian, rows: Sequence[Mapping[str, str]], theta: Mapping[str, float]) -> float:
@@ -405,6 +481,22 @@ def test_the_reml_fit_climbs_past_the_truth_and_stays_in_bounds() -> None:
     assert np.allclose(fit.beta, model.gls(fit.theta))
 
 
+def test_parallel_finite_differences_change_nothing() -> None:
+    """Worker processes evaluating each finite-difference gradient's points: the same fit bit for bit, its count of
+    evaluations and the optimiser's message included."""
+    model, _ = _simulated()
+    start = {"arm_sd": 0.1, "venue_sd": 0.1, "interaction_sd": 0.1, "size_length": 1.0}
+    lower = {"arm_sd": 1e-3, "venue_sd": 1e-3, "interaction_sd": 1e-4, "size_length": 0.3}
+    upper = {"arm_sd": 2.0, "venue_sd": 2.0, "interaction_sd": 2.0, "size_length": 10.0}
+    fits = [fit_reml(model, start=start, lower=lower, upper=upper, log_scale=frozenset({"arm_sd", "venue_sd"}),
+                     max_iterations=200, workers=w) for w in (1, 3)]
+    one, three = fits
+    assert dict(one.theta) == dict(three.theta) and one.reml == three.reml and one.log_prior == three.log_prior
+    assert np.array_equal(one.beta, three.beta)
+    assert (one.evaluations, one.converged, one.message) == (three.evaluations, three.converged, three.message)
+    assert one.evaluations > 2 * len(start)
+
+
 def test_the_reml_fit_needs_every_bound_and_positive_log_scale_bounds() -> None:
     model, truth = _simulated()
     lower = {k: 1e-3 for k in truth}
@@ -417,6 +509,8 @@ def test_the_reml_fit_needs_every_bound_and_positive_log_scale_bounds() -> None:
                  max_iterations=5)
     with pytest.raises(ValueError, match="log scale names"):
         fit_reml(model, start=truth, lower=lower, upper=upper, log_scale=frozenset({"nope"}), max_iterations=5)
+    with pytest.raises(ValueError, match="workers"):
+        fit_reml(model, start=truth, lower=lower, upper=upper, log_scale=frozenset(), max_iterations=5, workers=0)
 
 
 @pytest.mark.parametrize("seed", [0, 1, 2])
