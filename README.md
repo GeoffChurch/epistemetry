@@ -276,9 +276,13 @@ inference; and one instance with inference of its own, the fitted panel model (`
   offsets, so its own exact Strategy is a Woodbury solve per item. `fit` finds the mode by variational EM in the
   restricted likelihood (offsets and covariate effects integrated out; loadings and noise by closed-form M-steps; the
   difficulties' and propensities' spreads by their Laplace marginals), accelerated by SQUAREM, and reaches `fit_reml`'s
-  optimum where both apply. Each instrument's noise and cells are read no finer than its own resolution (h^2/12 for
-  a score on a grid of step h): an instrument giving most items one score (WMT22's MATESE) otherwise draws the fit onto
-  its point mass until it diverges. `PanelFit.verdict` gives each item's score, its confidence (posterior precision at
+  optimum where both apply. Each instrument's scale is the caller's declaration, never read off its scores
+  (`Panel.of(scales=)`, one `ScoreScale(lower=, upper=, resolution=)` per instrument, all three required): a score at a
+  bound is read as every reading at or past it, an interior score of an instrument binned at h as every reading within
+  h/2 of it, and each such cell's likelihood is its interval's probability (its reading's posterior a truncated
+  normal), so an instrument giving most items its top score (WMT22's MaTESe at zero errors, BLEU's 100) cannot draw the
+  clean component onto that point mass; `ScoreScale(lower=None, upper=None, resolution=0.0)` reads every score as
+  exact. `PanelFit.verdict` gives each item's score, its confidence (posterior precision at
   the mode, a ranking), its conflict (its weight on the residual factors), its difficulty, each instrument's
   reliability and failure propensity, and each cell's anomaly, but no interval: the mode's intervals covered below
   nominal at every panel size measured, so its `lower` and `upper` are `NotCalibrated`. `PanelFit.loo(g)` predicts

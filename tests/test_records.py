@@ -108,6 +108,7 @@ EXAMPLES: tuple[Recordable, ...] = (
     panel_fit.PanelSampling(chains=4, warmup=1000, draws=2000, target_accept=0.95, max_depth=10),
     panel_fit.MixingGate(r_hat_max=1.05, bulk_ess_min=100.0, max_divergences=0),
     panel_fit.HeldOutItems(folds=5, seed=0), panel_fit.InformationCriterion(),
+    panel_fit.ScoreScale(lower=-25.0, upper=0.0, resolution=1.0),
 )
 
 

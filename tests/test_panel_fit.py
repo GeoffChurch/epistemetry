@@ -17,6 +17,7 @@ from collections.abc import Mapping
 
 import numpy as np
 import pytest
+import scipy.stats
 
 from epistemetry.models import panel_fit as pf
 from epistemetry.models.declarations import (
@@ -39,6 +40,14 @@ HELD = pf.HeldOutItems(folds=5, seed=0)
 def _auc(pos: np.ndarray, neg: np.ndarray) -> float:
     pos, neg = np.asarray(pos)[:, None], np.asarray(neg)[None, :]
     return float((pos > neg).mean() + 0.5 * (pos == neg).mean())
+
+
+EXACT = pf.ScoreScale(lower=None, upper=None, resolution=0.0)
+
+
+def _exact(f: int) -> tuple[pf.ScoreScale, ...]:
+    """f instruments declared with no bound and no resolution: every score exact."""
+    return (EXACT,) * f
 
 
 def _simulate(rng: np.random.Generator, *, instruments: int, items: int, residual: np.ndarray | None = None
@@ -64,7 +73,9 @@ def _random_state(panel: pf.Panel, *, residual: int, rng: np.random.Generator, m
                             r=np.where(panel.observed, rng.uniform(0.05, 0.6, (f, n)) if mixed else 0.0, 0.0),
                             correction=0.0)
     dif = pf._Difficulty(log_d=rng.normal(0, 0.3, n), sd=0.3, correction=0.0)
-    return pf._State(loadings=loadings, noise=rng.uniform(0.2, 0.8, f), difficulty=dif, contamination=con)
+    return pf._State(loadings=loadings, noise=rng.uniform(0.2, 0.8, f), difficulty=dif, contamination=con,
+                     readings=pf._Readings(mean=panel.y, variance=np.zeros(panel.y.shape),
+                                           entropy=np.zeros(panel.y.shape)))
 
 
 def _small_panel(seed: int, *, missing: bool, covariates: int = 0) -> pf.Panel:
@@ -72,7 +83,23 @@ def _small_panel(seed: int, *, missing: bool, covariates: int = 0) -> pf.Panel:
     y, *_ = _simulate(rng, instruments=4, items=7)
     if missing:
         y[0, 1] = y[2, 4] = y[3, 4] = np.nan
-    return pf.Panel.of(scores=y, covariates=rng.normal(size=(7, covariates)))
+    return pf.Panel.of(scores=y, covariates=rng.normal(size=(7, covariates)), scales=_exact(len(y)))
+
+
+def _censored_small_panel(seed: int, *, missing: bool, covariates: int = 0) -> pf.Panel:
+    """`_small_panel`'s scores with the first instrument clipped at its median (an upper bound three or four items
+    reach) and the second binned at half its sd from its least score (its lower bound): every kind of interval."""
+    rng = np.random.default_rng(seed)
+    y, *_ = _simulate(rng, instruments=4, items=7)
+    if missing:
+        y[0, 1] = y[2, 4] = y[3, 4] = np.nan
+    ceiling = float(np.nanmedian(y[0]))
+    y[0] = np.minimum(y[0], ceiling)
+    h = float(np.nanstd(y[1])) / 2
+    y[1] = np.round(y[1] / h) * h
+    scales = (pf.ScoreScale(lower=None, upper=ceiling, resolution=0.0),
+              pf.ScoreScale(lower=float(np.nanmin(y[1])), upper=None, resolution=h)) + _exact(2)
+    return pf.Panel.of(scores=y, covariates=rng.normal(size=(7, covariates)), scales=scales)
 
 
 # -- exactness -----------------------------------------------------------------------------------------------------------
@@ -124,7 +151,7 @@ def test_the_posterior_and_restricted_likelihood_match_dense_conditioning(residu
     panel = _small_panel(3, missing=True, covariates=covariates)
     st = _random_state(panel, residual=residual, rng=np.random.default_rng(4), mixed=True)
     w = pf._precision(st, panel)
-    post = pf._posterior(panel, loadings=st.loadings, w=w)
+    post = pf._posterior(panel, y=panel.y, loadings=st.loadings, w=w)
     reml, mean, cov = _dense(panel, st.loadings, w)
     assert post.restricted == pytest.approx(reml, rel=1e-11)
     assert np.allclose(post.mean, mean, rtol=1e-9, atol=1e-11)
@@ -159,7 +186,7 @@ def test_the_restricted_likelihood_and_posterior_are_the_exact_gaussian_strategy
     panel = _small_panel(5, missing=True)
     st = _random_state(panel, residual=residual, rng=np.random.default_rng(6), mixed=False)
     w = pf._precision(st, panel)
-    post = pf._posterior(panel, loadings=st.loadings, w=w)
+    post = pf._posterior(panel, y=panel.y, loadings=st.loadings, w=w)
     d, units, cells = _declared(panel, residual)
     model = ExactGaussian.of(design=Design.of(d, units), observed=np.arange(len(units)),
                              y=panel.y[cells[:, 0], cells[:, 1]], noise=KnownVariance(values=1 / w[cells[:, 0],
@@ -188,7 +215,7 @@ def test_the_mixture_s_bound_is_the_gaussian_mixture_s_through_the_exact_strateg
     panel = _small_panel(7, missing=True)
     st = _random_state(panel, residual=1, rng=np.random.default_rng(8), mixed=True)
     noise = pf.TwoWayContamination(start_rate=0.1, start_spread=1.0)
-    ours = (pf._posterior(panel, loadings=st.loadings, w=pf._precision(st, panel)).restricted
+    ours = (pf._posterior(panel, y=panel.y, loadings=st.loadings, w=pf._precision(st, panel)).restricted
             + pf._bound(st, panel, noise=noise))
     d, units, cells = _declared(panel, 1)
     f, i = cells[:, 0], cells[:, 1]
@@ -209,7 +236,7 @@ def test_the_leave_one_out_conditional_is_the_posterior_without_the_instrument()
     rng = np.random.default_rng(9)
     y, *_ = _simulate(rng, instruments=6, items=40, residual=np.array([0.5, 0.5, 0.5, -0.5, -0.5, -0.5]))
     y[0, :5] = np.nan
-    panel = pf.Panel.of(scores=y, covariates=np.zeros((40, 0)))
+    panel = pf.Panel.of(scores=y, covariates=np.zeros((40, 0)), scales=_exact(len(y)))
     fit = pf.fit(panel, model=FULL_RESIDUAL, orientation=SUM, identification=HELD, max_iterations=300, tolerance=1e-7)
     g = 2
     loo = fit.loo(g)
@@ -222,7 +249,7 @@ def test_the_leave_one_out_conditional_is_the_posterior_without_the_instrument()
     # And a refit's E-step on the panel without g, at the same parameters, standardised as the panel was.
     keep = [f for f in range(6) if f != g]
     w_keep = pf._precision(st, panel)[keep]
-    post = pf._posterior(pf.without(panel, [g]), loadings=st.loadings[keep], w=w_keep)
+    post = pf._posterior(pf.without(panel, [g]), y=panel.y[keep], loadings=st.loadings[keep], w=w_keep)
     assert np.allclose(loo.quality, post.mean[:, 0], rtol=1e-12, atol=1e-13)
     assert np.allclose(loo.quality_variance, post.cov[:, 0, 0], rtol=1e-12, atol=1e-13)
     # Its prediction of g's scores: g's own offset and loadings at the fit's, on g's own scale.
@@ -238,7 +265,7 @@ def test_where_the_em_is_exact_its_objective_never_falls(residual: int) -> None:
     rng = np.random.default_rng(10)
     y, *_ = _simulate(rng, instruments=8, items=300, residual=np.repeat([0.6, -0.6], 4))
     y[rng.uniform(size=y.shape) < 0.1] = np.nan
-    fit = pf.fit(pf.Panel.of(scores=y, covariates=rng.normal(size=(300, 1))),
+    fit = pf.fit(pf.Panel.of(scores=y, covariates=rng.normal(size=(300, 1)), scales=_exact(len(y))),
                  model=pf.Model(residual=residual, families=NO_FAMILIES, noise=pf.Clean(),
                                 difficulty=pf.Homogeneous()), orientation=SUM, identification=HELD,
                  max_iterations=200, tolerance=1e-9)
@@ -251,7 +278,7 @@ def test_the_em_s_mode_is_fit_reml_s() -> None:
     neutral start. The EM reaches the same restricted likelihood, on the instruments' own scales."""
     rng = np.random.default_rng(11)
     y, *_ = _simulate(rng, instruments=4, items=60)
-    panel = pf.Panel.of(scores=y, covariates=np.zeros((60, 0)))
+    panel = pf.Panel.of(scores=y, covariates=np.zeros((60, 0)), scales=_exact(len(y)))
     fit = pf.fit(panel, model=CLEAN, orientation=SUM, identification=HELD, max_iterations=5000, tolerance=1e-10)
     assert fit.record.converged
     d, units, cells = _declared(panel, 0)
@@ -277,11 +304,11 @@ def test_the_em_s_mode_is_fit_reml_s() -> None:
 def test_the_fit_is_equivariant_to_each_instrument_s_scale_and_offset() -> None:
     rng = np.random.default_rng(12)
     y, *_ = _simulate(rng, instruments=6, items=200)
-    a = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((200, 0))), model=FULL, orientation=SUM,
+    a = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((200, 0)), scales=_exact(len(y))), model=FULL, orientation=SUM,
                identification=HELD, max_iterations=400,
                tolerance=1e-8)
     shift, stretch = rng.normal(size=(6, 1)), rng.uniform(0.1, 10, (6, 1))
-    b = pf.fit(pf.Panel.of(scores=y * stretch + shift, covariates=np.zeros((200, 0))), model=FULL, orientation=SUM,
+    b = pf.fit(pf.Panel.of(scores=y * stretch + shift, covariates=np.zeros((200, 0)), scales=_exact(len(y))), model=FULL, orientation=SUM,
                identification=HELD,
                max_iterations=400, tolerance=1e-8)
     va, vb = a.verdict(level=0.9), b.verdict(level=0.9)
@@ -297,7 +324,7 @@ def test_the_orientation_is_the_caller_s() -> None:
     rng = np.random.default_rng(13)
     y, q, *_ = _simulate(rng, instruments=5, items=300)
     y[0] = -y[0]                                           # an error count: its scale runs against the quality
-    panel = pf.Panel.of(scores=y, covariates=np.zeros((300, 0)))
+    panel = pf.Panel.of(scores=y, covariates=np.zeros((300, 0)), scales=_exact(len(y)))
     up = pf.fit(panel, model=CLEAN, orientation=pf.PositiveOn(instrument=1), identification=HELD, max_iterations=300,
                 tolerance=1e-8)
     down = pf.fit(panel, model=CLEAN, orientation=pf.PositiveOn(instrument=0), identification=HELD,
@@ -312,7 +339,7 @@ def test_the_orientation_is_the_caller_s() -> None:
 def test_loadings_noise_and_the_quality_are_recovered() -> None:
     rng = np.random.default_rng(14)
     y, q, lam, sig, scale = _simulate(rng, instruments=12, items=3000)
-    fit = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((3000, 0))), model=FULL, orientation=SUM,
+    fit = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((3000, 0)), scales=_exact(len(y))), model=FULL, orientation=SUM,
                  identification=HELD,
                  max_iterations=1000, tolerance=1e-7)
     assert fit.record.converged
@@ -332,7 +359,7 @@ def test_item_difficulty_is_recovered() -> None:
     lam, sig = rng.uniform(0.6, 1.2, f), rng.uniform(0.3, 0.6, f)
     q, log_d = rng.normal(size=n), rng.normal(0, 0.7, n)
     y = lam[:, None] * q + sig[:, None] * np.exp(log_d / 2) * rng.normal(size=(f, n))
-    fit = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((n, 0))), model=FULL, orientation=SUM,
+    fit = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((n, 0)), scales=_exact(len(y))), model=FULL, orientation=SUM,
                  identification=HELD, max_iterations=1000,
                  tolerance=1e-7)
     assert fit.state.difficulty.sd == pytest.approx(0.7, rel=0.15)
@@ -362,7 +389,7 @@ def test_the_contamination_s_propensities_are_recovered() -> None:
     f, n = 15, 2000
     a, b = rng.normal(0, 1.0, f), rng.normal(0, 1.0, n)
     y, broken, oracle = _contaminated(rng, a=a, b=b, c=-3.0, items=n)
-    fit = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((n, 0))), model=FULL, orientation=SUM,
+    fit = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((n, 0)), scales=_exact(len(y))), model=FULL, orientation=SUM,
                  identification=HELD, max_iterations=1000,
                  tolerance=1e-7)
     con = fit.state.contamination
@@ -385,7 +412,7 @@ def test_a_broken_instrument_is_charged_to_the_instrument() -> None:
     y, _, _ = _contaminated(rng, a=np.zeros(f), b=np.zeros(n), c=-30.0, items=n)
     broken = rng.uniform(size=n) < 0.4
     y[3, broken] = rng.normal(size=int(broken.sum())) * y[3].std()
-    fit = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((n, 0))), model=FULL, orientation=SUM,
+    fit = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((n, 0)), scales=_exact(len(y))), model=FULL, orientation=SUM,
                  identification=HELD, max_iterations=1000,
                  tolerance=1e-7)
     v = fit.verdict(level=0.9)
@@ -405,7 +432,7 @@ def test_an_instrument_broken_everywhere_has_no_reliability() -> None:
     f, n = 10, 1000
     y, _, _ = _contaminated(rng, a=np.zeros(f), b=np.zeros(n), c=-30.0, items=n)
     y[3] = rng.normal(size=n) * y[3].std()
-    v = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((n, 0))), model=FULL, orientation=SUM, identification=HELD,
+    v = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((n, 0)), scales=_exact(len(y))), model=FULL, orientation=SUM, identification=HELD,
                max_iterations=1000,
                tolerance=1e-7).verdict(level=0.9)
     assert v.reliability[3] < 0.02 < 0.5 < np.delete(v.reliability, 3).min()
@@ -421,7 +448,7 @@ def test_an_item_that_defeats_every_instrument_is_charged_to_the_item() -> None:
     y, _, _ = _contaminated(rng, a=np.zeros(f), b=np.zeros(n), c=-30.0, items=n)
     bad = np.arange(30)
     y[:, bad] = rng.normal(size=(f, len(bad))) * y.std(axis=1, keepdims=True)
-    fit = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((n, 0))), model=FULL, orientation=SUM,
+    fit = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((n, 0)), scales=_exact(len(y))), model=FULL, orientation=SUM,
                  identification=HELD, max_iterations=1000,
                  tolerance=1e-7)
     v = fit.verdict(level=0.9)
@@ -450,7 +477,7 @@ def _camps_and_scatter(rng: np.random.Generator, *, camps: bool, items: int = 20
 def test_two_camps_are_conflict_and_a_scatter_is_difficulty() -> None:
     y, camp, scatter = _camps_and_scatter(np.random.default_rng(19), camps=True)
     n = y.shape[1]
-    fit = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((n, 0))), model=FULL_RESIDUAL, orientation=SUM,
+    fit = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((n, 0)), scales=_exact(len(y))), model=FULL_RESIDUAL, orientation=SUM,
                  identification=HELD,
                  max_iterations=2000, tolerance=1e-6)
     ident = fit.identification()
@@ -468,7 +495,7 @@ def test_two_camps_are_conflict_and_a_scatter_is_difficulty() -> None:
 def test_a_panel_with_no_persistent_structure_reports_conflict_not_identified() -> None:
     y, _, scatter = _camps_and_scatter(np.random.default_rng(20), camps=False)
     n = y.shape[1]
-    fit = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((n, 0))), model=FULL_RESIDUAL, orientation=SUM,
+    fit = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((n, 0)), scales=_exact(len(y))), model=FULL_RESIDUAL, orientation=SUM,
                  identification=HELD,
                  max_iterations=2000, tolerance=1e-6)
     ident = fit.identification()
@@ -482,7 +509,7 @@ def test_a_panel_with_no_persistent_structure_reports_conflict_not_identified() 
 
 def test_a_one_factor_model_reports_conflict_not_identified() -> None:
     y, _, _ = _camps_and_scatter(np.random.default_rng(21), camps=True)
-    fit = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((y.shape[1], 0))), model=FULL, orientation=SUM,
+    fit = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((y.shape[1], 0)), scales=_exact(len(y))), model=FULL, orientation=SUM,
                  identification=HELD,
                  max_iterations=500, tolerance=1e-6)
     assert fit.identification() is None
@@ -497,12 +524,12 @@ def test_a_held_out_item_s_score_is_its_exact_predictive_density_in_a_clean_mode
     rng = np.random.default_rng(26)
     y, *_ = _simulate(rng, instruments=6, items=80, residual=np.repeat([0.5, -0.5], 3))
     y[1, 70] = y[4, 75] = np.nan
-    panel = pf.Panel.of(scores=y, covariates=rng.normal(size=(80, 1)))
+    panel = pf.Panel.of(scores=y, covariates=rng.normal(size=(80, 1)), scales=_exact(len(y)))
     model = pf.Model(residual=1, families=NO_FAMILIES, noise=pf.Clean(), difficulty=pf.Homogeneous())
     train, test = pf._items(panel, np.arange(60)), pf._items(panel, np.arange(60, 80))
     state, _ = pf._em(train, model=model, max_iterations=300, tolerance=1e-8)
     scores = pf._held_out_scores(train, state, test, model)
-    post = pf._posterior(train, loadings=state.loadings, w=pf._precision(state, train))
+    post = pf._posterior(train, y=train.y, loadings=state.loadings, w=pf._precision(state, train))
     alpha, beta = pf._alpha(post, 6)[0], post.theta[len(post.active):]
     lmat = state.loadings
     for i in range(20):
@@ -517,7 +544,7 @@ def test_both_rules_identify_camps_and_neither_a_scatter() -> None:
     no camps as not; the held-out rule's gain is many standard errors from zero in both."""
     for camps, expected in ((True, True), (False, False)):
         y, _, _ = _camps_and_scatter(np.random.default_rng(27), camps=camps, items=1000)
-        panel = pf.Panel.of(scores=y, covariates=np.zeros((1000, 0)))
+        panel = pf.Panel.of(scores=y, covariates=np.zeros((1000, 0)), scales=_exact(len(y)))
         for rule in (HELD, pf.InformationCriterion()):
             ident = pf.fit(panel, model=FULL_RESIDUAL, orientation=SUM, identification=rule, max_iterations=2000,
                            tolerance=1e-6).identification()
@@ -527,29 +554,160 @@ def test_both_rules_identify_camps_and_neither_a_scatter() -> None:
                 assert abs(ident.gain) > 3 * ident.standard_error
 
 
-def test_an_instrument_s_noise_and_cells_are_held_at_its_resolution() -> None:
-    """An instrument whose scores sit on a grid (WMT22's MATESE: integer error counts, 74-88% of segments at zero) has
-    a clean component that can collapse onto its point mass, a density without bound: on WMT22 en-de the EM followed
-    it until a Cholesky failed. Its noise and every one of its cells' clean variances are held at its rounding
-    variance h^2 / 12, so a step from that collapse stays finite; a continuous instrument's floor is negligible."""
-    rng = np.random.default_rng(29)
-    f, n = 8, 400
-    y, q, *_ = _simulate(rng, instruments=f, items=n)
+# -- censored readings --------------------------------------------------------------------------------------------------
+
+def _matese_like(seed: int) -> tuple[np.ndarray, np.ndarray]:
+    """Eight instruments of a clean one-factor panel, the first two replaced by an error-weight score as MaTESe's:
+    0 (no errors) on the best 78% of items, a negative integer at least -25 on the rest. Returns the scores and the
+    quality."""
+    rng = np.random.default_rng(seed)
+    y, q, *_ = _simulate(rng, instruments=8, items=400)
     good = q > np.quantile(q, 0.22)
     for k in (0, 1):
-        y[k] = np.where(good, 0.0, -np.minimum(rng.poisson(2.0, n) + 1, 25).astype(float))
-    panel = pf.Panel.of(scores=y, covariates=np.zeros((n, 0)))
-    h = 1.0 / panel.scale[:2]
-    assert np.allclose(panel.resolution[:2], h ** 2 / 12)
-    assert np.all(panel.resolution[2:] < 1e-6)
+        y[k] = np.where(good, 0.0, -np.minimum(rng.poisson(2.0, 400) + 1, 25).astype(float))
+    return y, q
+
+
+MATESE = pf.ScoreScale(lower=-25.0, upper=0.0, resolution=1.0)
+
+
+def test_a_point_mass_at_a_declared_bound_is_an_interval_and_the_fit_cannot_collapse_onto_it() -> None:
+    """An instrument whose scores sit on a point mass (WMT22's MaTESe: 74-88% of en-de and en-ru segments at zero
+    errors) has, read as exact, a clean component whose density on it grows without bound as its variance falls: on
+    WMT22 en-de the EM followed it until a Cholesky failed. Declared at its bounds and resolution, each score is the
+    interval it stands for, whose probability is at most 1: from that collapse a step stays finite, and the fit
+    converges."""
+    y, _ = _matese_like(29)
+    panel = pf.Panel.of(scores=y, covariates=np.zeros((400, 0)), scales=(MATESE, MATESE) + _exact(6))
+    top = y[:2] == 0.0
+    assert np.all(panel.censored[:2]) and not panel.censored[2:].any()
+    assert np.all(np.isinf(panel.upper[:2][top])) and np.all(np.isfinite(panel.upper[:2][~top]))
+    assert np.allclose((panel.lower[:2] * panel.scale[:2, None] + panel.centre[:2, None])[top], -0.5)
+    width = (panel.upper[:2] - panel.lower[:2])[~top] * np.repeat(panel.scale[:2], (~top).sum(axis=1))
+    assert np.allclose(width, 1.0)
     st = pf._start(panel, FULL)
-    collapsed = st._replace(noise=np.where(np.arange(f) < 2, 1e-12, st.noise),
-                            difficulty=st.difficulty._replace(log_d=np.full(n, -30.0)))
-    assert np.all(pf._cell_variance(collapsed, panel) >= panel.resolution[:, None])
+    collapsed = st._replace(noise=np.where(np.arange(8) < 2, 1e-8, st.noise),
+                            difficulty=st.difficulty._replace(log_d=np.full(400, -10.0)))
     new = pf._step(collapsed, panel, FULL)
-    assert np.all(new.noise >= panel.resolution) and np.all(np.isfinite(new.loadings))
+    assert np.all(np.isfinite(new.loadings)) and np.all(np.isfinite(new.noise))
     fit = pf.fit(panel, model=FULL, orientation=SUM, identification=HELD, max_iterations=1000, tolerance=1e-6)
     assert fit.record.converged and np.all(np.isfinite(fit.verdict(level=0.9).score))
+
+
+def test_exact_scales_are_today_s_continuous_density() -> None:
+    """No bound and no resolution reads every score as exact: no cell is censored, each reading is its score with no
+    variance or entropy, the contaminated component's term is the N(0, 1) log density and the clean one's the normal's,
+    so the bound is the continuous model's to the last bit."""
+    panel = _small_panel(31, missing=True)
+    o = panel.observed
+    assert not panel.censored.any()
+    assert np.array_equal(panel.lower[o], panel.y[o]) and np.array_equal(panel.upper[o], panel.y[o])
+    assert np.array_equal(panel.log_marginal, np.where(o, -0.5 * (math.log(2 * math.pi) + panel.y ** 2), 0.0))
+    st = _random_state(panel, residual=1, rng=np.random.default_rng(32), mixed=True)
+    mean, spread, v = np.random.default_rng(33).normal(size=(3,) + panel.y.shape)
+    v = np.exp(v)
+    readings, log_z = pf._readings(panel, mean=mean, variance=v)
+    assert np.array_equal(readings.mean, panel.y) and not readings.variance.any() and not readings.entropy.any()
+    assert not log_z.any()
+    clean = pf._log_clean(panel, log_z=log_z, mean=mean, spread=spread ** 2, variance=v)
+    assert np.array_equal(clean, np.where(o, -0.5 * (np.log(2 * math.pi * v) + ((panel.y - mean) ** 2 + spread ** 2)
+                                                     / v), 0.0))
+    assert not pf._reading_terms(st, panel).any()
+
+
+def test_the_truncated_normal_s_moments_and_the_narrow_bin_limit() -> None:
+    """The truncated normal's mean, variance and entropy against their integrals (computed at 50 digits; scipy's
+    `truncnorm.entropy` is wrong in a tail), and a bin's log probability less its log width tending to the normal's
+    log density as the bin narrows, its variance to h^2 / 12 and its entropy to log h."""
+    for (m, v, lo, hi), entropy in [((-0.01034956266840507, 0.2463264362243995, 4.014838545383726, 7.218875929682133),
+                                     -1.8224955050048992),
+                                    ((-3.96129291003988, 0.2663201710001133, 0.14716384147593498, 55.007201243997265),
+                                     -1.765962489634418),
+                                    ((-2.6741700015608534, 0.1511230421618304, 0.48222263752654193,
+                                      0.6062382967395874), -2.3337634234598896)]:
+        tm, tv, th, _ = pf._truncated(np.array(m), np.array(v), np.array(lo), np.array(hi))
+        ref = scipy.stats.truncnorm((lo - m) / math.sqrt(v), (hi - m) / math.sqrt(v), loc=m, scale=math.sqrt(v))
+        assert float(tm) == pytest.approx(ref.mean(), rel=1e-9) and float(tv) == pytest.approx(ref.var(), rel=1e-6)
+        assert float(th) == pytest.approx(entropy, abs=1e-9)
+    for lo, hi, mean in [(-np.inf, 0.3, 1.2), (2.0, np.inf, -1.0), (40.0, np.inf, 0.0), (-np.inf, -40.0, 0.0)]:
+        tm, tv, th, log_z = pf._truncated(np.array(mean), np.array(1.0), np.array(lo), np.array(hi))
+        assert np.isfinite([tm, tv, th, log_z]).all() and lo <= float(tm) <= hi and float(tv) > 0
+    y, m, v = 0.7, -0.2, 0.5
+    for h in (1e-2, 1e-3, 1e-4):
+        tm, tv, th, log_z = pf._truncated(np.array(m), np.array(v), np.array(y - h / 2), np.array(y + h / 2))
+        density = -0.5 * (math.log(2 * math.pi * v) + (y - m) ** 2 / v)
+        assert float(log_z) - math.log(h / math.sqrt(v)) == pytest.approx(density + 0.5 * math.log(v), abs=h)
+        assert float(tv) == pytest.approx(h * h / 12, rel=10 * h) and float(th) == pytest.approx(math.log(h), abs=h)
+
+
+def test_a_ceiling_s_loading_is_recovered_declared_and_attenuated_read_as_exact() -> None:
+    """Two instruments clipped at their own 60% quantile (a ceiling that 40% of the items reach): declared at that
+    bound, each one's loading and noise on its own scale are recovered; read as exact scores, the tie is a point mass
+    the clean component must fit, and the loading is attenuated."""
+    rng = np.random.default_rng(35)
+    y, q, lam, sig, scale = _simulate(rng, instruments=8, items=1500)
+    ceilings = [float(np.quantile(y[k], 0.6)) for k in (0, 1)]
+    for k, c in enumerate(ceilings):
+        y[k] = np.minimum(y[k], c)
+    declared = tuple(pf.ScoreScale(lower=None, upper=c, resolution=0.0) for c in ceilings) + _exact(6)
+    fits = [pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((1500, 0)), scales=sc), model=CLEAN, orientation=SUM,
+                   identification=HELD, max_iterations=3000, tolerance=1e-8) for sc in (declared, _exact(8))]
+    assert all(f.record.converged for f in fits)
+    # Each loading against its truth, beside the unclipped instruments' (0.89 to 1.01 of theirs: the sample's own error).
+    censored, exact = (np.abs(f.loadings[:, 0]) / (lam * scale) for f in fits)
+    unclipped = float(np.median(censored[2:]))
+    assert np.all(np.abs(censored[:2] - unclipped) < 0.05)       # measured 0.95 and 0.92, against a median of 0.96
+    assert np.all(exact[:2] < 0.65)                              # measured 0.59 and 0.57
+    noise = fits[0].noise_sd / (sig * scale)
+    assert np.all(np.abs(noise[:2] - float(np.median(noise[2:]))) < 0.06)
+
+
+def test_the_censored_em_climbs_its_bound() -> None:
+    """For a clean, homogeneous model the EM is coordinate ascent on one bound, the censored cells' readings one of
+    its blocks: every step raises the objective."""
+    y, _ = _matese_like(36)
+    panel = pf.Panel.of(scores=y, covariates=np.zeros((400, 0)), scales=(MATESE, MATESE) + _exact(6))
+    st = pf._start(panel, CLEAN)
+    previous = -math.inf
+    for _ in range(60):
+        st = pf._step(st, panel, CLEAN)
+        now = pf._objective(st, panel, CLEAN)
+        assert now >= previous - 1e-8
+        previous = now
+
+
+def test_scores_outside_their_declared_scale_are_refused() -> None:
+    y = np.random.default_rng(37).normal(size=(3, 20))
+    cov = np.zeros((20, 0))
+    with pytest.raises(ValueError, match="outside its declared bound"):
+        pf.Panel.of(scores=y, covariates=cov, scales=(pf.ScoreScale(lower=None, upper=0.0, resolution=0.0),)
+                    + _exact(2))
+    with pytest.raises(ValueError, match="grid"):
+        pf.Panel.of(scores=y, covariates=cov, scales=(pf.ScoreScale(lower=None, upper=None, resolution=1.0),)
+                    + _exact(2))
+    with pytest.raises(ValueError, match="one scale per instrument"):
+        pf.Panel.of(scores=y, covariates=cov, scales=_exact(2))
+    with pytest.raises(ValueError, match="below the upper"):
+        pf.ScoreScale(lower=1.0, upper=1.0, resolution=0.0)
+    with pytest.raises(ValueError, match="finite or None"):
+        pf.ScoreScale(lower=None, upper=math.inf, resolution=0.0)
+    with pytest.raises(ValueError, match="bin width"):
+        pf.ScoreScale(lower=None, upper=None, resolution=-1.0)
+    # Single precision is within the bound (WMT22 releases MEE2's perfect 1 as 1.00000006), and is read at it.
+    near = np.vstack([np.minimum(y[0], 0.5), y[1:]])
+    near[0, :3] = np.float32(0.5) + np.float32(6e-8)
+    near[0, 3] = 0.5
+    panel = pf.Panel.of(scores=near, covariates=cov, scales=(pf.ScoreScale(lower=None, upper=0.5, resolution=0.0),)
+                        + _exact(2))
+    assert np.all(np.isinf(panel.upper[0, :4])) and panel.censored[0].sum() == int((near[0] >= 0.5 - 1e-6).sum())
+    near[0, 0] = 0.5001
+    with pytest.raises(ValueError, match="outside its declared bound"):
+        pf.Panel.of(scores=near, covariates=cov, scales=(pf.ScoreScale(lower=None, upper=0.5, resolution=0.0),)
+                    + _exact(2))
+    rounded = np.round(y * 4) / 4
+    panel = pf.Panel.of(scores=rounded, covariates=cov, scales=(pf.ScoreScale(lower=None, upper=None,
+                                                                              resolution=0.25),) + _exact(2))
+    assert panel.censored[0].all() and not panel.censored[1:].any()
 
 
 def test_the_difficulties_are_centred_so_the_noise_and_difficulty_scale_ridge_is_closed() -> None:
@@ -559,7 +717,7 @@ def test_the_difficulties_are_centred_so_the_noise_and_difficulty_scale_ridge_is
     f, n = 8, 500
     lam, sig = rng.uniform(0.6, 1.2, f), rng.uniform(0.3, 0.6, f)
     y = lam[:, None] * rng.normal(size=n) + sig[:, None] * np.exp(rng.normal(0, 0.5, n) / 2) * rng.normal(size=(f, n))
-    panel = pf.Panel.of(scores=y, covariates=np.zeros((n, 0)))
+    panel = pf.Panel.of(scores=y, covariates=np.zeros((n, 0)), scales=_exact(len(y)))
     st = pf._start(panel, FULL)
     st = st._replace(difficulty=st.difficulty._replace(log_d=st.difficulty.log_d + 3.0))
     new = pf._step(st, panel, FULL)
@@ -592,7 +750,7 @@ FAMILY_RESIDUAL = pf.Model(residual=1, families=FAMILIES, noise=FULL.noise, diff
 
 def test_with_families_declared_conflict_recovers_camps_that_cross_them() -> None:
     y, camp, scatter = _families_panel(np.random.default_rng(32), camps=True, items=2000)
-    fit = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((y.shape[1], 0))), model=FAMILY_RESIDUAL, orientation=SUM,
+    fit = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((y.shape[1], 0)), scales=_exact(len(y))), model=FAMILY_RESIDUAL, orientation=SUM,
                  identification=HELD, max_iterations=2000, tolerance=1e-6)
     ident = fit.identification()
     assert ident is not None and ident.identified
@@ -608,7 +766,7 @@ def test_with_families_declared_conflict_recovers_camps_that_cross_them() -> Non
 
 def test_with_families_but_no_camps_conflict_is_not_identified_where_undeclared_families_take_the_residual() -> None:
     y, _, _ = _families_panel(np.random.default_rng(33), camps=False, items=1000)
-    panel = pf.Panel.of(scores=y, covariates=np.zeros((y.shape[1], 0)))
+    panel = pf.Panel.of(scores=y, covariates=np.zeros((y.shape[1], 0)), scales=_exact(len(y)))
     # An unsupported residual factor converges slowly (it drifts toward one instrument's own noise); the rule's decision
     # is what is read here, and 600 steps settle it.
     declared = pf.fit(panel, model=FAMILY_RESIDUAL, orientation=SUM, identification=HELD, max_iterations=600,
@@ -628,7 +786,7 @@ def test_families_are_validated() -> None:
         pf.Families(members=((0, 1),))
     with pytest.raises(ValueError, match="two families"):
         pf.Families(members=((0, 1, 2), (2, 3, 4)))
-    panel = pf.Panel.of(scores=np.random.default_rng(0).normal(size=(4, 30)), covariates=np.zeros((30, 0)))
+    panel = pf.Panel.of(scores=np.random.default_rng(0).normal(size=(4, 30)), covariates=np.zeros((30, 0)), scales=_exact(4))
     with pytest.raises(ValueError, match="outside"):
         pf.fit(panel, model=pf.Model(residual=0, families=pf.Families(members=((1, 2, 7),)), noise=pf.Clean(),
                                      difficulty=pf.Homogeneous()),
@@ -668,7 +826,7 @@ def test_an_instrument_whose_every_cell_is_contaminated_keeps_a_finite_propensit
     rng = np.random.default_rng(34)
     f, n = 5, 400
     observed = np.ones((f, n), dtype=bool)
-    panel = pf.Panel.of(scores=rng.normal(size=(f, n)), covariates=np.zeros((n, 0)))
+    panel = pf.Panel.of(scores=rng.normal(size=(f, n)), covariates=np.zeros((n, 0)), scales=_exact(f))
     r = np.where(np.arange(f)[:, None] == 2, 1.0 - 1e-12, 0.02) * observed
     state = pf._Contamination(a=np.zeros(f), b=np.zeros(n), c=-3.0, sd_a=1.0, sd_b=0.5, r=r, correction=0.0)
     new = pf.TwoWayContamination(start_rate=0.05, start_spread=1.0).maximised(state, panel=panel, r=r)
@@ -686,16 +844,16 @@ def test_an_instrument_whose_every_cell_is_contaminated_keeps_a_finite_propensit
 
 def test_the_panel_and_the_fit_are_validated() -> None:
     with pytest.raises(ValueError, match="at least 3 scored items"):
-        pf.Panel.of(scores=np.array([[1.0, 2.0, np.nan], [1.0, 2.0, 3.0]]), covariates=np.zeros((3, 0)))
+        pf.Panel.of(scores=np.array([[1.0, 2.0, np.nan], [1.0, 2.0, 3.0]]), covariates=np.zeros((3, 0)), scales=_exact(2))
     with pytest.raises(ValueError, match="score every item alike"):
-        pf.Panel.of(scores=np.array([[1.0, 1.0, 1.0], [1.0, 2.0, 3.0]]), covariates=np.zeros((3, 0)))
+        pf.Panel.of(scores=np.array([[1.0, 1.0, 1.0], [1.0, 2.0, 3.0]]), covariates=np.zeros((3, 0)), scales=_exact(2))
     with pytest.raises(ValueError, match="linearly independent"):
-        pf.Panel.of(scores=np.random.default_rng(0).normal(size=(3, 5)), covariates=np.ones((5, 1)))
+        pf.Panel.of(scores=np.random.default_rng(0).normal(size=(3, 5)), covariates=np.ones((5, 1)), scales=_exact(3))
     with pytest.raises(ValueError, match="residual rank"):
         pf.Model(residual=-1, families=NO_FAMILIES, noise=pf.Clean(), difficulty=pf.Homogeneous())
     with pytest.raises(ValueError, match="probability"):
         pf.TwoWayContamination(start_rate=0.0, start_spread=1.0)
-    panel = pf.Panel.of(scores=np.random.default_rng(0).normal(size=(3, 20)), covariates=np.zeros((20, 0)))
+    panel = pf.Panel.of(scores=np.random.default_rng(0).normal(size=(3, 20)), covariates=np.zeros((20, 0)), scales=_exact(3))
     with pytest.raises(ValueError, match="at least 4 instruments"):
         pf.fit(panel, model=pf.Model(residual=3, families=NO_FAMILIES, noise=pf.Clean(),
                                      difficulty=pf.Homogeneous()), orientation=SUM, identification=HELD,
@@ -722,8 +880,9 @@ PRIOR = pf.PanelPrior(offset_sd=2.0, loading_sd=1.0, covariate_sd=1.0, log_noise
                                    pf.Model(residual=1, families=pf.Families(members=((0, 1, 2),)), noise=FULL.noise,
                                             difficulty=FULL.difficulty)])
 @pytest.mark.parametrize("covariates", [0, 2])
-def test_the_log_posterior_s_gradient_is_exact(model: pf.Model, covariates: int) -> None:
-    panel = _small_panel(22, missing=True, covariates=covariates)
+@pytest.mark.parametrize("censored", [False, True])
+def test_the_log_posterior_s_gradient_is_exact(model: pf.Model, covariates: int, censored: bool) -> None:
+    panel = (_censored_small_panel if censored else _small_panel)(22, missing=True, covariates=covariates)
     layout = pf._layout(panel, model)
     x = np.random.default_rng(23).normal(0, 0.4, layout.size())
     _, grad = pf._log_density(layout, PRIOR, panel, x)
@@ -737,7 +896,7 @@ def test_the_log_posterior_s_gradient_is_exact(model: pf.Model, covariates: int)
 def test_a_short_posterior_agrees_with_the_mode_and_reports_its_diagnostics() -> None:
     rng = np.random.default_rng(24)
     y, q, *_ = _simulate(rng, instruments=5, items=40, residual=np.array([0.5, 0.5, 0.0, -0.5, -0.5]))
-    panel = pf.Panel.of(scores=y, covariates=np.zeros((40, 0)))
+    panel = pf.Panel.of(scores=y, covariates=np.zeros((40, 0)), scales=_exact(len(y)))
     mode = pf.fit(panel, model=FULL_RESIDUAL, orientation=SUM, identification=HELD, max_iterations=500, tolerance=1e-7)
     post = pf.sample(panel, model=FULL_RESIDUAL, prior=PRIOR, orientation=SUM, seed=5, start=mode,
                      sampling=pf.PanelSampling(chains=2, warmup=60, draws=60, target_accept=0.8, max_depth=5))
@@ -770,7 +929,7 @@ def test_a_short_posterior_agrees_with_the_mode_and_reports_its_diagnostics() ->
 def test_the_gated_sampler_doubles_its_chains_until_they_mix_and_refuses_when_they_never_do() -> None:
     rng = np.random.default_rng(28)
     y, *_ = _simulate(rng, instruments=4, items=15)
-    panel = pf.Panel.of(scores=y, covariates=np.zeros((15, 0)))
+    panel = pf.Panel.of(scores=y, covariates=np.zeros((15, 0)), scales=_exact(len(y)))
     mode = pf.fit(panel, model=CLEAN, orientation=SUM, identification=HELD, max_iterations=300, tolerance=1e-7)
     short = pf.PanelSampling(chains=2, warmup=20, draws=10, target_accept=0.8, max_depth=4)
     loose = pf.MixingGate(r_hat_max=math.inf, bulk_ess_min=0.0, max_divergences=10 ** 6)
@@ -815,7 +974,7 @@ def test_the_posterior_s_intervals_cover_on_panels_drawn_from_the_prior() -> Non
     hits = []
     for p in range(24):
         y, q = _from_prior(rng, instruments=6, items=30)
-        panel = pf.Panel.of(scores=y, covariates=np.zeros((30, 0)))
+        panel = pf.Panel.of(scores=y, covariates=np.zeros((30, 0)), scales=_exact(len(y)))
         mode = pf.fit(panel, model=FULL, orientation=SUM, identification=HELD, max_iterations=500, tolerance=1e-7)
         post = pf.sample_gated(panel, model=FULL, prior=PRIOR, orientation=SUM, seed=p, start=mode, gate=GATE,
                                attempts=2, sampling=pf.PanelSampling(chains=4, warmup=1000, draws=2000,

@@ -48,6 +48,16 @@ quality) and each cell's anomaly (its posterior probability of contamination).
 Each instrument's scores are standardised (centred and scaled by its own mean and sd) at the boundary (`Panel.of`) and
 every readout is reported on the instrument's own scale; the fit is equivariant to it, and it sets the contaminated
 component, the instrument's marginal, at N(0, 1) in standardised units.
+
+**Censored readings** (`ScoreScale`). y_fi above is the instrument's latent reading y*_fi; what it reports is y*_fi
+rounded to its resolution h_f and clipped to its bounds, both declared by the caller from the instrument's documented
+scale. So a score at a bound means the reading lay at or past it (BLEU's 100 is every reading the metric cannot tell
+from a perfect match), an interior score of a binned instrument means the reading lay within h_f / 2 of it (MaTESe's
+integer error weights), and only a continuous instrument's interior score is the reading itself. Each component's
+likelihood of a censored cell is its probability of the cell's interval, and the E-step reads the cell by its
+reading's posterior under the clean component, a normal truncated to the interval (`_readings`). A point mass of
+scores at a bound (WMT22's MaTESe scores 74-88% of en-de and en-ru segments at zero errors) then has a likelihood of at
+most 1 where its density was without bound, and the clean component cannot collapse onto it.
 """
 from __future__ import annotations
 
@@ -58,6 +68,7 @@ from functools import cached_property
 from typing import NamedTuple, Protocol, runtime_checkable
 
 import numpy as np
+from scipy.special import log_ndtr
 
 from epistemetry._shape import Float, Int
 from epistemetry.models.likelihoods import RESPONSIBILITY_FLOOR
@@ -67,7 +78,7 @@ from epistemetry.stats.records import Recordable
 
 #: A noise variance is held at least this far from zero in standardised units (an instrument's whole variance is 1):
 #: an instrument equal to the latent drives the EM's variance toward 0 without reaching it, and its precision would
-#: overflow first. A numerical guard below anything a score's resolution can show.
+#: overflow first. A numerical guard, far below any variance a fit reads.
 NOISE_FLOOR = 1e-8
 
 #: A fitted spread (of the propensities, of the log difficulties) is held at least this far from zero: the Laplace
@@ -89,17 +100,72 @@ SPREAD_CAP = 10.0
 NEWTON_STEPS = 3
 
 
-def _rounding_variance(scores: np.ndarray) -> float:
-    """An instrument's scores read no finer than their own grid: h^2 / 12 for h the smallest gap between two of its
-    distinct scores (Sheppard's rounding variance), at least `NOISE_FLOOR`. Its noise variance is floored there (the
-    noise M-step), since a clean component that collapses onto a point mass of the scores (WMT22's MATESE scores 74-88%
-    of the en-de and en-ru segments at zero errors) has a density without bound as its variance falls, and the EM
-    follows it there until its precisions overflow. A continuous instrument's floor is negligible (1e-10 or below on
-    WMT22's other metrics); an integer-valued one's is its rounding (0.015 to 0.067 for MATESE, standardised)."""
-    distinct = np.unique(scores)
-    gaps = np.diff(distinct)
-    h = float(gaps.min()) if gaps.size else 0.0
-    return max(NOISE_FLOOR, h * h / 12.0)
+#: A score within this of a declared bound, relative to the instrument's largest score in magnitude (at least 1), is at
+#: the bound; one further outside it is refused (`Panel.of`). Room for scores stored in single precision (WMT22 releases
+#: MEE2's and MEE4's perfect 1 as 1.00000006 and 1.00000009) and for a bound that went through the caller's own
+#: arithmetic with them, not for scores that leave the scale.
+BOUND_TOLERANCE = 1e-6
+
+#: A binned instrument's score within this many bins of its grid is on it (`Panel.of`).
+GRID_TOLERANCE = 1e-6
+
+
+def _log_phi(x: np.ndarray) -> np.ndarray:
+    """The standard normal's log density, -inf at an infinite end."""
+    finite = np.isfinite(x)
+    return np.where(finite, -0.5 * (math.log(2 * math.pi) + np.where(finite, x, 0.0) ** 2), -np.inf)
+
+
+def _log_interval(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """log(Phi(b) - Phi(a)) for a < b in standard units, either end possibly infinite: an interval above 0 is mirrored
+    below it, where `log_ndtr` keeps its precision, so neither tail underflows."""
+    with np.errstate(invalid="ignore"):
+        flip = (a + b) > 0
+    lo, hi = np.where(flip, -b, a), np.where(flip, -a, b)
+    top = log_ndtr(hi)
+    with np.errstate(divide="ignore"):
+        return np.asarray(top + np.log1p(-np.exp(log_ndtr(lo) - top)))
+
+
+def _truncated(mean: np.ndarray, variance: np.ndarray, lower: np.ndarray, upper: np.ndarray
+               ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """N(mean, variance) truncated to [lower, upper] (either end possibly infinite): its mean, variance and entropy,
+    and the log of the interval's probability under the untruncated normal. The entropy is the closed form, which
+    `scipy.stats.truncnorm` loses in a tail (it reads 2.66 nats where the integral is -1.82 for N(-0.01, 0.25) on
+    [4.0, 7.2])."""
+    sd = np.sqrt(variance)
+    a, b = np.asarray((lower - mean) / sd), np.asarray((upper - mean) / sd)
+    log_z = _log_interval(a, b)
+    pa, pb = np.exp(_log_phi(a) - log_z), np.exp(_log_phi(b) - log_z)
+    ta = np.where(np.isfinite(a), np.where(np.isfinite(a), a, 0.0) * pa, 0.0)
+    tb = np.where(np.isfinite(b), np.where(np.isfinite(b), b, 0.0) * pb, 0.0)
+    m = mean + sd * (pa - pb)
+    v = variance * np.maximum(1.0 + ta - tb - (pa - pb) ** 2, 0.0)
+    h = 0.5 * np.log(2 * math.pi * math.e * variance) + log_z + 0.5 * (ta - tb)
+    return np.asarray(m), np.asarray(v), np.asarray(h), log_z
+
+
+@dataclass(frozen=True, kw_only=True)
+class ScoreScale(Recordable, namespace="epistemetry"):
+    """What an instrument's scores can be, declared by the caller from the instrument's documented scale and never read
+    off its scores: its bounds (None for a side it has none on) and its resolution, the width of the bins it reports
+    its readings in (0 for a continuous score), in the units of the scores given to `Panel.of`. A score at a bound is
+    every reading at or past it, less half a bin; an interior score of a binned instrument every reading within half a
+    bin of it; a continuous instrument's interior score the reading itself. Declaring no bound and no resolution reads
+    every score as exact, the model before censoring."""
+
+    lower: float | None
+    upper: float | None
+    resolution: float
+
+    def __post_init__(self) -> None:
+        for side, value in (("lower", self.lower), ("upper", self.upper)):
+            if value is not None and not math.isfinite(value):
+                raise ValueError(f"a {side} bound is finite or None (no bound), got {value}")
+        if self.lower is not None and self.upper is not None and not self.lower < self.upper:
+            raise ValueError(f"the lower bound {self.lower} must be below the upper bound {self.upper}")
+        if not (math.isfinite(self.resolution) and self.resolution >= 0):
+            raise ValueError(f"the resolution is a bin width, finite and at least 0, got {self.resolution}")
 
 
 # -- the data -----------------------------------------------------------------------------------------------------------
@@ -115,7 +181,12 @@ class Panel:
     scale: Float[np.ndarray, "F"]                #: and its sd
     y: Float[np.ndarray, "F N"]                  #: standardised, 0 where not observed
     covariates: Float[np.ndarray, "N p"]         #: the items' covariates, centred (p = 0 for none)
-    resolution: Float[np.ndarray, "F"]           #: each instrument's rounding variance, standardised (`of`)
+    scales: tuple[ScoreScale, ...]               #: each instrument's declared scale, as given
+    lower: Float[np.ndarray, "F N"]              #: each cell's reading's interval, standardised: y where exact, -inf
+    upper: Float[np.ndarray, "F N"]              #: for no lower end, +inf for no upper (0 where not observed)
+    censored: np.ndarray                         #: (F, N) bool, an observed cell read as an interval
+    log_marginal: Float[np.ndarray, "F N"]       #: each cell's log density under the contaminated component, N(0, 1),
+                                                 #: or its interval's log probability where censored (0 if unobserved)
 
     @property
     def instruments(self) -> int:
@@ -126,15 +197,23 @@ class Panel:
         return int(self.y.shape[1])
 
     @classmethod
-    def of(cls, *, scores: Float[np.ndarray, "F N"], covariates: Float[np.ndarray, "N p"]) -> Panel:
+    def of(cls, *, scores: Float[np.ndarray, "F N"], covariates: Float[np.ndarray, "N p"],
+           scales: Sequence[ScoreScale]) -> Panel:
         """Validate and standardise. `covariates` (N, p) enter the quality's mean centred: a constant shift of q is the
-        instruments' offsets'. Pass an (N, 0) array for none."""
+        instruments' offsets'. Pass an (N, 0) array for none. `scales` declares each instrument's bounds and resolution
+        (`ScoreScale`), and each cell's reading is read as the interval its score stands for: [u - h/2, inf) at an upper
+        bound u, (-inf, l + h/2] at a lower bound l, [y - h/2, y + h/2] for an interior score of an instrument binned at
+        h > 0, the score itself otherwise. A score outside its instrument's bounds, or off its grid (multiples of h
+        from a bound, or from its first score where it has none), is refused: the declaration is wrong."""
         s = np.array(scores, dtype=np.float64)
         if s.ndim != 2:
             raise ValueError(f"the scores are an (instruments, items) array, got shape {s.shape}")
         observed = ~np.isnan(s)
         if not np.all(np.isfinite(s[observed])):
             raise ValueError("every observed score must be finite (NaN marks an unscored cell)")
+        declared = tuple(scales)
+        if len(declared) != len(s):
+            raise ValueError(f"one scale per instrument: {len(s)} instruments, {len(declared)} scales")
         counts = observed.sum(axis=1)
         if np.any(counts < 3):
             raise ValueError(f"every instrument needs at least 3 scored items; instruments "
@@ -152,8 +231,36 @@ class Panel:
         x = x - x.mean(axis=0, keepdims=True)
         if x.shape[1] and np.linalg.matrix_rank(x) < x.shape[1]:
             raise ValueError("the covariates, centred, are not linearly independent")
-        return cls(scores=s, observed=observed, centre=centre, scale=scale, y=y, covariates=x,
-                   resolution=np.array([_rounding_variance(y[f, observed[f]]) for f in range(len(s))]))
+        lo, hi = np.where(observed, s, 0.0), np.where(observed, s, 0.0)
+        for f, sc in enumerate(declared):
+            row, on = s[f], observed[f]
+            tol = BOUND_TOLERANCE * max(1.0, float(np.abs(row[on]).max()))
+            h = sc.resolution
+            lo[f] = np.where(on, row - h / 2, 0.0)
+            hi[f] = np.where(on, row + h / 2, 0.0)
+            for bound, beyond in ((sc.lower, row < (sc.lower or 0.0) - tol), (sc.upper, row > (sc.upper or 0.0) + tol)):
+                if bound is not None and np.any(on & beyond):
+                    raise ValueError(f"instrument {f} scores {int((on & beyond).sum())} items outside its declared "
+                                     f"bound {bound}")
+            if h > 0:
+                anchor = (sc.lower if sc.lower is not None else sc.upper if sc.upper is not None
+                          else float(row[on][0]))
+                off = (row[on] - anchor) / h
+                if np.any(np.abs(off - np.round(off)) > GRID_TOLERANCE):
+                    raise ValueError(f"instrument {f}'s scores are not on its declared grid of width {h}")
+            if sc.upper is not None:
+                top = on & (np.abs(row - sc.upper) <= tol)
+                lo[f], hi[f] = np.where(top, sc.upper - h / 2, lo[f]), np.where(top, np.inf, hi[f])
+            if sc.lower is not None:
+                bottom = on & (np.abs(row - sc.lower) <= tol)
+                lo[f], hi[f] = np.where(bottom, -np.inf, lo[f]), np.where(bottom, sc.lower + h / 2, hi[f])
+        censored = observed & (lo < hi)
+        lower = np.where(censored, (lo - centre[:, None]) / scale[:, None], y)
+        upper = np.where(censored, (hi - centre[:, None]) / scale[:, None], y)
+        log_marginal = np.where(censored, _log_interval(np.where(censored, lower, -1.0), np.where(censored, upper, 1.0)),
+                                np.where(observed, -0.5 * (math.log(2 * math.pi) + y ** 2), 0.0))
+        return cls(scores=s, observed=observed, centre=centre, scale=scale, y=y, covariates=x, scales=declared,
+                   lower=lower, upper=upper, censored=censored, log_marginal=log_marginal)
 
 
 # -- the model's choices, each a Strategy resolved where the caller is configured ----------------------------------------
@@ -336,11 +443,6 @@ class Noise(Protocol):
         ...
 
 
-def _log_marginal(panel: Panel) -> np.ndarray:
-    """Each cell's log density under the contaminated component, the instrument's marginal: N(0, 1) standardised."""
-    return np.where(panel.observed, -0.5 * (math.log(2 * math.pi) + panel.y ** 2), 0.0)
-
-
 @dataclass(frozen=True, kw_only=True)
 class Clean:
     """No contamination: every cell is a clean reading."""
@@ -386,7 +488,7 @@ class TwoWayContamination:
     def responsibilities(self, state: _Contamination, *, panel: Panel, log_clean: np.ndarray) -> np.ndarray:
         logit = state.a[:, None] + state.b[None, :] + state.c
         # log pi - log(1 - pi) = logit; r = sigmoid(logit + log N_contaminated - E log N_clean)
-        r = _sigmoid(logit + _log_marginal(panel) - log_clean)
+        r = _sigmoid(logit + panel.log_marginal - log_clean)
         r = np.minimum(r, 1.0 - RESPONSIBILITY_FLOOR)
         return np.where(panel.observed, r, 0.0)
 
@@ -597,13 +699,15 @@ class _Posterior(NamedTuple):
     restricted: float                            #: the restricted log-likelihood at w (Gaussian part)
 
 
-def _posterior(panel: Panel, *, loadings: Float[np.ndarray, "F D"], w: Float[np.ndarray, "F N"]) -> _Posterior:
+def _posterior(panel: Panel, *, y: Float[np.ndarray, "F N"], loadings: Float[np.ndarray, "F D"],
+               w: Float[np.ndarray, "F N"]) -> _Posterior:
     """y_i = A_i theta + L delta_i + eps_i, eps_i ~ N(0, W_i^-1), delta_i ~ N(0, I), z_i = C_i theta + delta_i, with
     A_i's row for instrument f the indicator of alpha_f beside lambda_f x_i, and C_i theta = (x_i' beta, 0, ...).
     Given theta, delta_i's posterior is N(Lambda_i^-1 L' W_i (y_i - A_i theta), Lambda_i^-1), Lambda_i = I + L' W_i L;
     over delta, y_i ~ N(A_i theta, Sigma_i) with Sigma_i^-1 = W_i - W_i L Lambda_i^-1 L' W_i (Woodbury); theta's
-    posterior under a flat prior has precision S = sum_i A_i' Sigma_i^-1 A_i. A cell with w = 0 is not observed."""
-    y, x = panel.y, panel.covariates
+    posterior under a flat prior has precision S = sum_i A_i' Sigma_i^-1 A_i. A cell with w = 0 is not observed. `y` is
+    each cell's reading: its score, or the mean of its reading's posterior where it is censored (`_readings`)."""
+    x = panel.covariates
     f_count, n = y.shape
     d = loadings.shape[1]
     p = x.shape[1]
@@ -710,19 +814,48 @@ def _moments(post: _Posterior, *, loadings: np.ndarray) -> _Moments:
 
 # -- the fit ------------------------------------------------------------------------------------------------------------
 
+class _Readings(NamedTuple):
+    """Each cell's latent reading y*_fi under the variational posterior (`_readings`): its score where the cell is
+    exact, a normal truncated to the cell's interval where it is censored."""
+
+    mean: Float[np.ndarray, "F N"]               #: E y*, the score where exact (0 where not observed)
+    variance: Float[np.ndarray, "F N"]           #: Var y*, 0 where exact
+    entropy: Float[np.ndarray, "F N"]            #: the entropy of q(y*) where censored, 0 elsewhere
+
+
+def _readings(panel: Panel, *, mean: np.ndarray, variance: np.ndarray) -> tuple[_Readings, np.ndarray]:
+    """The mean-field E-step of each censored cell's reading: the clean reading's normal, at the predictor's posterior
+    mean and the cell's clean variance, truncated to the cell's interval; and the log of the interval's probability
+    under that normal, log Z (0 where the cell is not censored), the cell's clean term at that reading (`_log_clean`).
+    Each exact cell's reading is its score."""
+    c = panel.censored
+    m, v, h, log_z = _truncated(np.where(c, mean, 0.0), np.where(c, variance, 1.0), np.where(c, panel.lower, -1.0),
+                                np.where(c, panel.upper, 1.0))
+    return (_Readings(mean=np.where(c, m, panel.y), variance=np.where(c, v, 0.0), entropy=np.where(c, h, 0.0)),
+            np.where(c, log_z, 0.0))
+
+
+def _log_clean(panel: Panel, *, log_z: np.ndarray, mean: np.ndarray, spread: np.ndarray, variance: np.ndarray
+               ) -> np.ndarray:
+    """Each observed cell's clean term in the bound the responsibilities climb, at the predictor's posterior mean and
+    variance and the cell's clean variance: E log N(y; eta, v) where exact; where censored, the same at its reading's
+    optimal posterior, log Z - Var eta / (2 v) (the entropy of q(y*) included, so a censored cell's term is the log
+    probability of its interval, as an exact cell's is the log density of its score)."""
+    exact = -0.5 * (np.log(2 * math.pi * variance) + ((panel.y - mean) ** 2 + spread) / variance)
+    return np.asarray(np.where(panel.censored, log_z - spread / (2 * variance), np.where(panel.observed, exact, 0.0)))
+
+
 class _State(NamedTuple):
     loadings: Float[np.ndarray, "F D"]           #: standardised: the quality's, then each family's (0 off-pattern)
     noise: Float[np.ndarray, "F"]                #: sigma_f^2, standardised
     difficulty: _Difficulty
     contamination: _Contamination
+    readings: _Readings
 
 
 def _cell_variance(state: _State, panel: Panel) -> np.ndarray:
-    """Each cell's clean variance sigma_f^2 d_i, held at least the instrument's rounding variance (`Panel.resolution`):
-    an item whose only clean cells sit on a point mass of their instruments fits them exactly, and its difficulty then
-    falls without bound (to e^-28 on WMT22 en-de) unless the cell's variance is floored, not only the instrument's."""
-    v = state.noise[:, None] * np.exp(state.difficulty.log_d)[None, :]
-    return np.asarray(np.maximum(v, panel.resolution[:, None]))
+    """Each cell's clean variance sigma_f^2 d_i."""
+    return np.asarray(state.noise[:, None] * np.exp(state.difficulty.log_d)[None, :])
 
 
 def _precision(state: _State, panel: Panel) -> np.ndarray:
@@ -735,12 +868,13 @@ def _precision(state: _State, panel: Panel) -> np.ndarray:
 def _bound_cells(state: _State, panel: Panel, *, noise: Noise) -> np.ndarray:
     """Each cell's share of what the mixture adds to the Gaussian likelihood at the effective precisions (the evidence
     lower bound's remainder, `likelihoods.GaussianMixture.bound`, with the clean component tied and the contaminated
-    one untied): (F, N), 0 where not scored and everywhere for `Clean`."""
+    one untied), and each censored cell's reading's (`_reading_terms`): (F, N), 0 where not scored, and for `Clean` 0
+    wherever the cell is exact."""
     o = panel.observed
     con = state.contamination
     v = _cell_variance(state, panel)
     if not isinstance(noise, TwoWayContamination):
-        return np.zeros(o.shape)
+        return _reading_terms(state, panel)
     r = con.r
     r0 = 1.0 - r
     p = _sigmoid(con.a[:, None] + con.b[None, :] + con.c)
@@ -748,8 +882,18 @@ def _bound_cells(state: _State, panel: Panel, *, noise: Noise) -> np.ndarray:
         terms = (0.5 * np.log(2 * math.pi * v / r0) - 0.5 * r0 * np.log(2 * math.pi * v)
                  + r0 * (np.log(1 - p) - np.log(r0))
                  + np.where(r > 0, r * (np.log(p) - np.log(np.where(r > 0, r, 1.0))), 0.0)
-                 + r * _log_marginal(panel))
-    return np.asarray(np.where(o, terms, 0.0))
+                 + r * panel.log_marginal)
+    return np.asarray(np.where(o, terms, 0.0) + _reading_terms(state, panel))
+
+
+def _reading_terms(state: _State, panel: Panel) -> np.ndarray:
+    """What each censored cell's reading adds to the Gaussian likelihood at its mean (the restricted likelihood reads
+    y* at E y*): its clean share of E (y* - E y*)^2 / (2 v) taken away and of the entropy of q(y*) added, (F, N), 0
+    where the cell is exact."""
+    rd = state.readings
+    v = _cell_variance(state, panel)
+    r0 = 1.0 - state.contamination.r
+    return np.asarray(np.where(panel.censored, r0 * (rd.entropy - rd.variance / (2 * v)), 0.0))
 
 
 def _bound(state: _State, panel: Panel, *, noise: Noise) -> float:
@@ -764,7 +908,8 @@ def _start(panel: Panel, model: Model) -> _State:
     """Deterministic starts from the data: the free loadings the first 1 + K principal directions of the standardised
     scores' covariance (an unscored cell read as 0, the instrument's mean), each scaled by the root of its eigenvalue;
     each family's the first principal direction of what is left within the family; and the noise what is left of each
-    instrument's variance (at least a tenth of it)."""
+    instrument's variance (at least a tenth of it); each censored cell's reading the instrument's marginal, N(0, 1),
+    truncated to the cell's interval."""
     y = panel.y
     d = 1 + model.residual
     if d > panel.instruments:
@@ -783,20 +928,21 @@ def _start(panel: Panel, model: Model) -> _State:
         loadings[idx, 1 + k] = u[:, -1] * math.sqrt(max(float(v[-1]), 1e-6))
     noise = np.maximum(np.diag(r) - (loadings ** 2).sum(axis=1), 0.1)
     return _State(loadings=_canonical(loadings, noise, free=model.free, reference=None)[0], noise=noise,
-                  difficulty=model.difficulty.start(panel),
-                  contamination=model.noise.start(panel))
+                  difficulty=model.difficulty.start(panel), contamination=model.noise.start(panel),
+                  readings=_readings(panel, mean=np.zeros(y.shape), variance=np.ones(y.shape))[0])
 
 
-def _expected_square(panel: Panel, mom: _Moments) -> np.ndarray:
-    """E (y_fi - eta_fi)^2 under the posterior, 0 where not observed."""
-    return np.where(panel.observed, (panel.y - mom.mean) ** 2 + mom.variance, 0.0)
+def _expected_square(panel: Panel, readings: _Readings, mom: _Moments) -> np.ndarray:
+    """E (y*_fi - eta_fi)^2 under the posterior, 0 where not observed."""
+    return np.where(panel.observed, (readings.mean - mom.mean) ** 2 + mom.variance + readings.variance, 0.0)
 
 
 def _maximise_structure(state: _State, panel: Panel, post: _Posterior, *, model: Model
                         ) -> tuple[_State, np.ndarray]:
     """The loadings and noise variances: for each instrument, the regression of its scores on the latents, with its
     offset and the latents both integrated (the joint posterior's moments, the offset's covariance with each latent
-    included), weighted by each cell's clean share over its difficulty. Also the rotation R the convention applied
+    included), weighted by each cell's clean share over its difficulty, each censored cell read at its reading's
+    posterior (its mean, and its variance in the residual's square). Also the rotation R the convention applied
     (the regression's loadings times R are the new ones)."""
     f_count = panel.instruments
     a_mean, a_var, _ = _alpha(post, f_count)
@@ -806,7 +952,8 @@ def _maximise_structure(state: _State, panel: Panel, post: _Posterior, *, model:
     omega = np.where(panel.observed, (1.0 - r) * dinv[None, :], 0.0)
     second = post.cov + post.mean[:, :, None] * post.mean[:, None, :]          # E z z'
     mm = np.einsum("fn,nde->fde", omega, second)
-    bb = (np.einsum("fn,nd->fd", omega * (panel.y - a_mean[:, None]), post.mean)
+    y = state.readings.mean
+    bb = (np.einsum("fn,nd->fd", omega * (y - a_mean[:, None]), post.mean)
           - np.einsum("fn,fnd->fd", omega, ca))
     # Each instrument regresses on the latents its pattern lets it load on: off the pattern its row and column are the
     # identity's and its right-hand side 0, so the solve leaves the loading there exactly 0.
@@ -814,11 +961,11 @@ def _maximise_structure(state: _State, panel: Panel, post: _Posterior, *, model:
     both = pattern[:, :, None] & pattern[:, None, :]
     mm = np.where(both, mm, np.eye(mm.shape[1])[None])
     loadings = np.linalg.solve(mm, np.where(pattern, bb, 0.0)[:, :, None])[:, :, 0]
-    res = panel.y - a_mean[:, None] - loadings @ post.mean.T
+    res = y - a_mean[:, None] - loadings @ post.mean.T
     e2 = (res ** 2 + a_var[:, None] + np.einsum("fd,nde,fe->fn", loadings, post.cov, loadings, optimize=True)
-          + 2 * np.einsum("fnd,fd->fn", ca, loadings))
+          + 2 * np.einsum("fnd,fd->fn", ca, loadings) + state.readings.variance)
     clean = np.where(panel.observed, 1.0 - r, 0.0).sum(axis=1)
-    noise = np.maximum(panel.resolution, (omega * e2).sum(axis=1) / clean)
+    noise = np.maximum(NOISE_FLOOR, (omega * e2).sum(axis=1) / clean)
     rotation = np.eye(loadings.shape[1])
     if panel.covariates.shape[1] == 0:
         # Without covariates every rotation of the latents is the same model: fix the conventional one. With them, the
@@ -840,23 +987,25 @@ class FitRecord(NamedTuple):
 
 
 def _objective(state: _State, panel: Panel, model: Model) -> float:
-    post = _posterior(panel, loadings=state.loadings, w=_precision(state, panel))
+    post = _posterior(panel, y=state.readings.mean, loadings=state.loadings, w=_precision(state, panel))
     return post.restricted + _bound(state, panel, noise=model.noise)
 
 
 def _step(state: _State, panel: Panel, model: Model) -> _State:
     """One iteration of the variational EM: the latent posterior given the responsibilities (exact), the
-    responsibilities from it, then the loadings and noise, the difficulties and the propensities."""
-    post = _posterior(panel, loadings=state.loadings, w=_precision(state, panel))
+    censored cells' readings and the responsibilities from it, then the loadings and noise, the difficulties and the
+    propensities."""
+    post = _posterior(panel, y=state.readings.mean, loadings=state.loadings, w=_precision(state, panel))
     mom = _moments(post, loadings=state.loadings)
     v = _cell_variance(state, panel)
-    log_clean = -0.5 * (np.log(2 * math.pi * v) + _expected_square(panel, mom) / v)
+    readings, log_z = _readings(panel, mean=mom.mean, variance=v)
+    log_clean = _log_clean(panel, log_z=log_z, mean=mom.mean, spread=mom.variance, variance=v)
     r = model.noise.responsibilities(state.contamination, panel=panel, log_clean=log_clean)
-    new = state._replace(contamination=state.contamination._replace(r=r))
+    new = state._replace(contamination=state.contamination._replace(r=r), readings=readings)
     new, rotation = _maximise_structure(new, panel, post, model=model)
     # The difficulties' residuals at the new loadings: the posterior's moments are the E-step's, rotated with them.
     mom = _moments(_rotated(post, rotation), loadings=new.loadings)
-    e2 = _expected_square(panel, mom)
+    e2 = _expected_square(panel, readings, mom)
     clean = np.where(panel.observed, 1.0 - r, 0.0)
     new = new._replace(difficulty=model.difficulty.maximised(
         new.difficulty, weight=clean.sum(axis=0), residual=(clean * e2 / new.noise[:, None]).sum(axis=0)))
@@ -866,16 +1015,18 @@ def _step(state: _State, panel: Panel, model: Model) -> _State:
     # log difficulties to -15). The log difficulties are centred at their prior's mean, the shift moved into the
     # noise: the same cells, the ridge's one point the prior prefers.
     shift = float(new.difficulty.log_d.mean()) if isinstance(model.difficulty, ItemDifficulty) else 0.0
-    new = new._replace(noise=np.maximum(new.noise * math.exp(shift), panel.resolution),
+    new = new._replace(noise=np.maximum(new.noise * math.exp(shift), NOISE_FLOOR),
                        difficulty=new.difficulty._replace(log_d=new.difficulty.log_d - shift))
     return new._replace(contamination=model.noise.maximised(new.contamination, panel=panel, r=r))
 
 
 def _change(a: _State, b: _State) -> float:
-    """The largest move of a loading, a noise variance, a log difficulty or a responsibility between two states."""
+    """The largest move of a loading, a noise variance, a log difficulty, a responsibility or a censored cell's mean
+    reading between two states."""
     return max(float(np.abs(a.loadings - b.loadings).max()), float(np.abs(a.noise - b.noise).max()),
                float(np.abs(a.difficulty.log_d - b.difficulty.log_d).max(initial=0.0)),
-               float(np.abs(a.contamination.r - b.contamination.r).max(initial=0.0)))
+               float(np.abs(a.contamination.r - b.contamination.r).max(initial=0.0)),
+               float(np.abs(a.readings.mean - b.readings.mean).max(initial=0.0)))
 
 
 #: SQUAREM's step length starts bounded at this many (in |alpha|), is multiplied by it after each extrapolation kept and
@@ -907,13 +1058,13 @@ def _pack(state: _State, model: Model) -> np.ndarray:
 
 
 def _unpack(x: np.ndarray, template: _State, panel: Panel, model: Model) -> _State:
-    """`_pack`'s inverse, each coordinate held in its bounds; the responsibilities and the Laplace corrections are the
-    template's (the next EM step recomputes both)."""
+    """`_pack`'s inverse, each coordinate held in its bounds; the responsibilities, the readings and the Laplace
+    corrections are the template's (the next EM step recomputes them)."""
     f, n = panel.instruments, panel.items
     b_ = EXTRAPOLATION_BOUND
     k = template.loadings.size
     loadings, x = x[:k].reshape(template.loadings.shape), x[k:]
-    noise, x = np.maximum(np.exp(np.clip(x[:f], -b_, b_)), panel.resolution), x[f:]
+    noise, x = np.maximum(np.exp(np.clip(x[:f], -b_, b_)), NOISE_FLOOR), x[f:]
     dif, con = template.difficulty, template.contamination
 
     def spread(v: float) -> float:
@@ -925,7 +1076,7 @@ def _unpack(x: np.ndarray, template: _State, panel: Panel, model: Model) -> _Sta
     if isinstance(model.noise, TwoWayContamination):
         con = con._replace(a=x[:f], b=x[f:f + n], c=float(np.clip(x[f + n], -LOGIT_BOUND, LOGIT_BOUND)),
                            sd_a=spread(float(x[f + n + 1])), sd_b=spread(float(x[f + n + 2])))
-    return _State(loadings=loadings, noise=noise, difficulty=dif, contamination=con)
+    return _State(loadings=loadings, noise=noise, difficulty=dif, contamination=con, readings=template.readings)
 
 
 def _em(panel: Panel, *, model: Model, max_iterations: int, tolerance: float) -> tuple[_State, FitRecord]:
@@ -997,7 +1148,8 @@ def _rotated(post: _Posterior, rotation: np.ndarray) -> _Posterior:
 def _items(panel: Panel, idx: np.ndarray) -> Panel:
     """The panel's items `idx`, standardised as the whole panel was: a fold of the held-out check."""
     return replace(panel, scores=panel.scores[:, idx], observed=panel.observed[:, idx], y=panel.y[:, idx],
-                   covariates=panel.covariates[idx])
+                   covariates=panel.covariates[idx], lower=panel.lower[:, idx], upper=panel.upper[:, idx],
+                   censored=panel.censored[:, idx], log_marginal=panel.log_marginal[:, idx])
 
 
 #: The held-out items' own E-steps (their responsibilities, difficulties and propensities, the training fit's every
@@ -1012,9 +1164,10 @@ def _held_out_scores(train: Panel, state: _State, test: Panel, model: Model) -> 
     latents integrated exactly (Gaussian given the cells' clean precisions), at the training fit's offsets, covariate
     effects, loadings and noise; the item's own responsibilities, difficulty and propensity found by its E-steps with
     every training parameter held, and integrated by the variational bound and the Laplace corrections the fit's
-    objective reads. Exact for a clean, homogeneous model; the same approximation for every rank otherwise, so two
+    objective reads; a censored cell's reading by its truncated normal, so its score is its interval's probability.
+    Exact for a clean, homogeneous model of exact scores; the same approximation for every rank otherwise, so two
     ranks' scores compare."""
-    post = _posterior(train, loadings=state.loadings, w=_precision(state, train))
+    post = _posterior(train, y=state.readings.mean, loadings=state.loadings, w=_precision(state, train))
     f, n = test.instruments, test.items
     alpha = _alpha(post, f)[0]
     beta = post.theta[len(post.active):]
@@ -1024,14 +1177,15 @@ def _held_out_scores(train: Panel, state: _State, test: Panel, model: Model) -> 
     con = con._replace(b=np.zeros(n), r=np.where(test.observed, _sigmoid(con.a[:, None] + con.c), 0.0)
                        if isinstance(model.noise, TwoWayContamination) else np.zeros((f, n)), correction=0.0)
     dif = state.difficulty._replace(log_d=np.zeros(n), correction=0.0)
-    st = _State(loadings=lmat, noise=state.noise, difficulty=dif, contamination=con)
+    st = _State(loadings=lmat, noise=state.noise, difficulty=dif, contamination=con,
+                readings=_readings(test, mean=np.zeros((f, n)), variance=np.ones((f, n)))[0])
     shift = lmat[:, 0][:, None] * (test.covariates @ beta)[None, :]
     corr_d, corr_b = np.zeros(n), np.zeros(n)
 
     def marginal(st: _State) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         w = _precision(st, test)
         lam_mat = np.eye(d)[None] + np.einsum("fd,fn,fe->nde", lmat, w, lmat, optimize=True)
-        resid = np.where(test.observed, test.y - alpha[:, None] - shift, 0.0)
+        resid = np.where(test.observed, st.readings.mean - alpha[:, None] - shift, 0.0)
         b = np.einsum("fd,fn->nd", lmat, w * resid)
         chol = np.linalg.cholesky(lam_mat)
         cov = _cho_inverse(chol)
@@ -1048,17 +1202,19 @@ def _held_out_scores(train: Panel, state: _State, test: Panel, model: Model) -> 
     for _ in range(HELD_OUT_STEPS):
         _, mean, var = marginal(st)
         v = _cell_variance(st, test)
-        e2 = np.where(test.observed, (test.y - mean) ** 2 + var, 0.0)
-        log_clean = -0.5 * (np.log(2 * math.pi * v) + e2 / v)
+        readings, log_z = _readings(test, mean=mean, variance=v)
+        e2 = _expected_square(test, readings, _Moments(mean=mean, variance=var))
+        log_clean = _log_clean(test, log_z=log_z, mean=mean, spread=var, variance=v)
         r = model.noise.responsibilities(st.contamination, panel=test, log_clean=log_clean)
         clean = np.where(test.observed, 1.0 - r, 0.0)
         new_d, corr_d = model.difficulty.held_out(st.difficulty, weight=clean.sum(axis=0),
                                                   residual=(clean * e2 / st.noise[:, None]).sum(axis=0))
         new_c, corr_b = model.noise.held_out(st.contamination._replace(r=r), panel=test, r=r)
-        new = st._replace(difficulty=new_d, contamination=new_c)
+        new = st._replace(difficulty=new_d, contamination=new_c, readings=readings)
         change = max(float(np.abs(new.contamination.r - st.contamination.r).max(initial=0.0)),
                      float(np.abs(new.difficulty.log_d - st.difficulty.log_d).max(initial=0.0)),
-                     float(np.abs(new.contamination.b - st.contamination.b).max(initial=0.0)))
+                     float(np.abs(new.contamination.b - st.contamination.b).max(initial=0.0)),
+                     float(np.abs(new.readings.mean - st.readings.mean).max(initial=0.0)))
         st = new
         if change < HELD_OUT_TOLERANCE:
             break
@@ -1244,7 +1400,8 @@ class PanelFit:
 
     @property
     def _post(self) -> _Posterior:
-        return _posterior(self.panel, loadings=self.state.loadings, w=_precision(self.state, self.panel))
+        return _posterior(self.panel, y=self.state.readings.mean, loadings=self.state.loadings,
+                          w=_precision(self.state, self.panel))
 
     @property
     def loadings(self) -> Float[np.ndarray, "F D"]:
@@ -1353,7 +1510,7 @@ class PanelFit:
             raise ValueError(f"instrument {instrument} is not one of 0..{panel.instruments - 1}")
         w = _precision(st, panel)
         w[instrument] = 0.0
-        post = _posterior(panel, loadings=st.loadings, w=w)
+        post = _posterior(panel, y=st.readings.mean, loadings=st.loadings, w=w)
         a_mean, _, _ = _alpha(self._post, panel.instruments)
         lf = st.loadings[instrument]
         mean = a_mean[instrument] + post.mean @ lf
@@ -1369,8 +1526,9 @@ def without(panel: Panel, instruments: Sequence[int]) -> Panel:
     what a refit without them reads, for checking a leave-one-out conditional against one."""
     keep = np.setdiff1d(np.arange(panel.instruments), np.asarray(instruments, dtype=np.int64))
     return replace(panel, scores=panel.scores[keep], observed=panel.observed[keep], centre=panel.centre[keep],
-                   resolution=panel.resolution[keep],
-                   scale=panel.scale[keep], y=panel.y[keep])
+                   scale=panel.scale[keep], y=panel.y[keep], scales=tuple(panel.scales[k] for k in keep),
+                   lower=panel.lower[keep], upper=panel.upper[keep], censored=panel.censored[keep],
+                   log_marginal=panel.log_marginal[keep])
 
 
 # -- the full posterior, by NUTS ----------------------------------------------------------------------------------------
@@ -1495,7 +1653,8 @@ class _Layout(NamedTuple):
 
 def _cells(layout: _Layout, prior: PanelPrior, panel: Panel, x: np.ndarray) -> dict[str, np.ndarray]:
     """The model's derived quantities at one point of the flat vector: each item's latents, each cell's predictor, log
-    noise variance, contamination logit, and each cell's log density and clean share."""
+    noise variance, contamination logit, and each cell's log density (its interval's log probability where censored),
+    its derivatives in the predictor and the log variance, and its clean share."""
     v = layout.split(x)
     f, n, d = layout.instruments, layout.items, layout.latents
     delta = v["delta"].reshape(n, d)
@@ -1513,20 +1672,34 @@ def _cells(layout: _Layout, prior: PanelPrior, panel: Panel, x: np.ndarray) -> d
     var = np.exp(log_v)
     res = panel.y - eta
     clean = -0.5 * (math.log(2 * math.pi) + log_v + res ** 2 / var)
+    # d clean / d eta and d clean / d log v: for a censored cell, of the log probability of its interval.
+    d_eta, d_logv = res / var, -0.5 + 0.5 * res ** 2 / var
+    c_ = panel.censored
+    if c_.any():
+        sd = np.sqrt(np.where(c_, var, 1.0))
+        a = (np.where(c_, panel.lower, -1.0) - np.where(c_, eta, 0.0)) / sd
+        b = (np.where(c_, panel.upper, 1.0) - np.where(c_, eta, 0.0)) / sd
+        log_z = _log_interval(a, b)
+        pa, pb = np.exp(_log_phi(a) - log_z), np.exp(_log_phi(b) - log_z)
+        ta = np.where(np.isfinite(a), np.where(np.isfinite(a), a, 0.0) * pa, 0.0)
+        tb = np.where(np.isfinite(b), np.where(np.isfinite(b), b, 0.0) * pb, 0.0)
+        clean = np.where(c_, log_z, clean)
+        d_eta = np.where(c_, (pa - pb) / sd, d_eta)
+        d_logv = np.where(c_, 0.5 * (ta - tb), d_logv)
     if layout.contamination:
         logit = (math.exp(float(v["log_sd_a"][0])) * v["a"][:,
                                                             None] + math.exp(float(v["log_sd_b"][0])) * v["b"][None, :]
                  + float(v["c"][0]))
         log_p, log_q = -np.logaddexp(0.0, -logit), -np.logaddexp(0.0, logit)
         a_ = log_q + clean
-        b_ = log_p + _log_marginal(panel)
+        b_ = log_p + panel.log_marginal
         total = np.logaddexp(a_, b_)
         share = np.exp(a_ - total)
     else:
         logit = np.zeros_like(eta)
         total, share = clean, np.ones_like(eta)
     return {"z": z, "alpha": alpha, "loadings": lmat, "centred": centred, "spread": spread, "eta": eta, "log_v": log_v,
-            "var": var, "res": res, "logit": logit, "total": total, "share": share}
+            "var": var, "d_eta": d_eta, "d_logv": d_logv, "logit": logit, "total": total, "share": share}
 
 
 def _log_density(layout: _Layout, prior: PanelPrior, panel: Panel, x: np.ndarray) -> tuple[float, np.ndarray]:
@@ -1558,8 +1731,8 @@ def _log_density_at(layout: _Layout, prior: PanelPrior, panel: Panel, x: np.ndar
     grads = {k: np.zeros_like(val) for k, val in v.items()}
     lp = float(np.where(o, c["total"], 0.0).sum())
     share = np.where(o, c["share"], 0.0)
-    g_eta = share * c["res"] / c["var"]
-    g_logv = share * (-0.5 + 0.5 * c["res"] ** 2 / c["var"])
+    g_eta = share * c["d_eta"]
+    g_logv = share * c["d_logv"]
     lmat, z, alpha = c["loadings"], c["z"], c["alpha"]
     centred, spread = c["centred"], c["spread"]
     # The gradient in the actual offsets and loadings, the likelihood's and their priors'; the shear and the rescaling
