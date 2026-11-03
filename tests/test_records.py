@@ -25,6 +25,7 @@ from epistemetry.design.escalate import (AnyOf, CalibrationDrift, DecisionChange
 from epistemetry.design.schedule import (STATEMENT_VERSION, Action, Admission, Appraisal, Capacity, Chosen,
                                          FixedModel, Launch, Plan, Quote, Refusal, StartForecast, Statement,
                                          Underway, Use, Valued)
+from epistemetry.models import panel_fit
 from epistemetry.ratings import spread_priors
 from epistemetry.ratings.spread_priors import PenalizedComplexity, Pooled
 from epistemetry._shape import Float
@@ -98,6 +99,15 @@ EXAMPLES: tuple[Recordable, ...] = (
     Refusal(source="c", action="b", quoted_at=100.0, refused_at=101.0, models=("gpu",)),
     StartForecast(source="c", action="a", where="n1", model="gpu", quoted_at=100.0, quoted=100.0,
                   actual=104.0),
+    panel_fit.SpreadPrior(upper=1.0, tail=0.05),
+    panel_fit.PanelPrior(offset_sd=2.0, loading_sd=1.0, covariate_sd=1.0, log_noise_mean=-1.0, log_noise_sd=0.7,
+                         difficulty=panel_fit.SpreadPrior(upper=1.0, tail=0.05),
+                         instrument_propensity=panel_fit.SpreadPrior(upper=2.0, tail=0.05),
+                         item_propensity=panel_fit.SpreadPrior(upper=2.0, tail=0.05), intercept_mean=-3.0,
+                         intercept_sd=1.0),
+    panel_fit.PanelSampling(chains=4, warmup=1000, draws=2000, target_accept=0.95, max_depth=10),
+    panel_fit.MixingGate(r_hat_max=1.05, bulk_ess_min=100.0, max_divergences=0),
+    panel_fit.HeldOutItems(folds=5, seed=0), panel_fit.InformationCriterion(),
 )
 
 

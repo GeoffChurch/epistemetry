@@ -62,6 +62,8 @@ import numpy as np
 from epistemetry._shape import Float, Int
 from epistemetry.models.likelihoods import RESPONSIBILITY_FLOOR
 from epistemetry.stats.diagnostics import Diagnostics
+from epistemetry.stats.priors import pc_rate
+from epistemetry.stats.records import Recordable
 
 #: A noise variance is held at least this far from zero in standardised units (an instrument's whole variance is 1):
 #: an instrument equal to the latent drives the EM's variance toward 0 without reaching it, and its precision would
@@ -209,6 +211,19 @@ def _laplace(curves: Callable[[np.ndarray], tuple[np.ndarray, np.ndarray, np.nda
     return _Laplace(x=m, sd=math.exp(log_s), correction=best - data + 0.5 * len(m) * math.log(2 * math.pi))
 
 
+def _laplace_fixed(curves: Callable[[np.ndarray], tuple[np.ndarray, np.ndarray, np.ndarray]], *, x: np.ndarray,
+                   sd: float) -> tuple[np.ndarray, np.ndarray]:
+    """`_laplace` at a given spread: each effect's mode by one Newton step from `x` (its data log likelihood expanded to
+    second order there; the caller iterates), and each effect's Laplace correction,
+    log N(x_j; 0, sd^2) + 1/2 log 2 pi - 1/2 log H_j. What a held-out item's own effects read, the spread the training
+    items'."""
+    _, g, h = curves(x)
+    h = np.minimum(h, 0.0)
+    prec = 1.0 / sd ** 2
+    m = (g - h * x) / (prec - h)
+    return m, -0.5 * prec * m ** 2 - math.log(sd) - 0.5 * np.log(prec - h)
+
+
 class _Contamination(NamedTuple):
     """The contaminated component's state: the two-way logit's effects and their spreads, and each cell's
     responsibility."""
@@ -238,6 +253,11 @@ class Noise(Protocol):
         """The M-step of the contamination's prior, given the responsibilities."""
         ...
 
+    def held_out(self, state: _Contamination, *, panel: Panel, r: np.ndarray) -> tuple[_Contamination, np.ndarray]:
+        """Held-out items' own effects b_i, a Newton step toward their modes with the instruments' effects, the
+        intercept and the spreads held at the training fit's; and each item's Laplace correction."""
+        ...
+
 
 def _log_marginal(panel: Panel) -> np.ndarray:
     """Each cell's log density under the contaminated component, the instrument's marginal: N(0, 1) standardised."""
@@ -257,6 +277,9 @@ class Clean:
 
     def maximised(self, state: _Contamination, *, panel: Panel, r: np.ndarray) -> _Contamination:
         return state
+
+    def held_out(self, state: _Contamination, *, panel: Panel, r: np.ndarray) -> tuple[_Contamination, np.ndarray]:
+        return state, np.zeros(panel.items)
 
 
 def _sigmoid(x: np.ndarray) -> np.ndarray:
@@ -324,6 +347,17 @@ class TwoWayContamination:
             c = float(np.clip(c - g.sum() / h.sum(), -LOGIT_BOUND, LOGIT_BOUND))
         return _Contamination(a=a, b=b, c=c, sd_a=fa.sd, sd_b=fb.sd, r=r, correction=fa.correction + fb.correction)
 
+    def held_out(self, state: _Contamination, *, panel: Panel, r: np.ndarray) -> tuple[_Contamination, np.ndarray]:
+        o = panel.observed
+        rr = np.where(o, r, 0.0)
+
+        def by_item(bb: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+            p = _sigmoid(state.a[:, None] + bb[None, :] + state.c)
+            return (np.zeros(len(bb)), np.where(o, rr - p, 0.0).sum(axis=0), np.where(o, -p * (1 - p), 0.0).sum(axis=0))
+
+        b, correction = _laplace_fixed(by_item, x=state.b, sd=state.sd_b)
+        return state._replace(b=b, r=r), correction
+
 
 class _Difficulty(NamedTuple):
     log_d: Float[np.ndarray, "N"]
@@ -342,6 +376,12 @@ class Difficulty(Protocol):
         expected squared residuals over sigma_f^2."""
         ...
 
+    def held_out(self, state: _Difficulty, *, weight: np.ndarray, residual: np.ndarray
+                 ) -> tuple[_Difficulty, np.ndarray]:
+        """Held-out items' log difficulties, a Newton step toward their modes at the training fit's spread, and each
+        item's Laplace correction."""
+        ...
+
 
 @dataclass(frozen=True, kw_only=True)
 class Homogeneous:
@@ -352,6 +392,10 @@ class Homogeneous:
 
     def maximised(self, state: _Difficulty, *, weight: np.ndarray, residual: np.ndarray) -> _Difficulty:
         return state
+
+    def held_out(self, state: _Difficulty, *, weight: np.ndarray, residual: np.ndarray
+                 ) -> tuple[_Difficulty, np.ndarray]:
+        return state, np.zeros(len(weight))
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -378,6 +422,15 @@ class ItemDifficulty:
 
         f = _laplace(curves, x=state.log_d, sd=state.sd)
         return _Difficulty(log_d=f.x, sd=f.sd, correction=f.correction)
+
+    def held_out(self, state: _Difficulty, *, weight: np.ndarray, residual: np.ndarray
+                 ) -> tuple[_Difficulty, np.ndarray]:
+        def curves(t: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+            e = residual * np.exp(-t)
+            return -0.5 * weight * t - 0.5 * e, -0.5 * weight + 0.5 * e, -0.5 * e
+
+        log_d, correction = _laplace_fixed(curves, x=state.log_d, sd=state.sd)
+        return state._replace(log_d=log_d), correction
 
 
 @runtime_checkable
@@ -557,26 +610,32 @@ def _precision(state: _State, panel: Panel) -> np.ndarray:
     return np.where(panel.observed, (1.0 - r) / v, 0.0)
 
 
-def _bound(state: _State, panel: Panel, *, noise: Noise) -> float:
-    """What the mixture adds to the Gaussian restricted likelihood at the effective precisions (the evidence lower
-    bound's remainder, `likelihoods.GaussianMixture.bound`, with the clean component tied and the contaminated one
-    untied), plus the propensities' and the difficulties' Laplace corrections, which integrate them out at their
-    spreads: the objective the EM climbs (approximately, where a Laplace marginal is in it)."""
+def _bound_cells(state: _State, panel: Panel, *, noise: Noise) -> np.ndarray:
+    """Each cell's share of what the mixture adds to the Gaussian likelihood at the effective precisions (the evidence
+    lower bound's remainder, `likelihoods.GaussianMixture.bound`, with the clean component tied and the contaminated
+    one untied): (F, N), 0 where not scored and everywhere for `Clean`."""
     o = panel.observed
     con = state.contamination
     v = state.noise[:, None] * np.exp(state.difficulty.log_d)[None, :]
-    total = 0.0
-    if isinstance(noise, TwoWayContamination):
-        r = con.r
-        r0 = 1.0 - r
-        p = _sigmoid(con.a[:, None] + con.b[None, :] + con.c)
-        with np.errstate(divide="ignore"):
-            terms = (0.5 * np.log(2 * math.pi * v / r0) - 0.5 * r0 * np.log(2 * math.pi * v)
-                     + r0 * (np.log(1 - p) - np.log(r0))
-                     + np.where(r > 0, r * (np.log(p) - np.log(np.where(r > 0, r, 1.0))), 0.0)
-                     + r * _log_marginal(panel))
-        total += float(np.where(o, terms, 0.0).sum())
-    return total + con.correction + state.difficulty.correction
+    if not isinstance(noise, TwoWayContamination):
+        return np.zeros(o.shape)
+    r = con.r
+    r0 = 1.0 - r
+    p = _sigmoid(con.a[:, None] + con.b[None, :] + con.c)
+    with np.errstate(divide="ignore"):
+        terms = (0.5 * np.log(2 * math.pi * v / r0) - 0.5 * r0 * np.log(2 * math.pi * v)
+                 + r0 * (np.log(1 - p) - np.log(r0))
+                 + np.where(r > 0, r * (np.log(p) - np.log(np.where(r > 0, r, 1.0))), 0.0)
+                 + r * _log_marginal(panel))
+    return np.asarray(np.where(o, terms, 0.0))
+
+
+def _bound(state: _State, panel: Panel, *, noise: Noise) -> float:
+    """What the mixture adds to the Gaussian restricted likelihood at the effective precisions (`_bound_cells`), plus
+    the propensities' and the difficulties' Laplace corrections, which integrate them out at their spreads: the
+    objective the EM climbs (approximately, where a Laplace marginal is in it)."""
+    return (float(_bound_cells(state, panel, noise=noise).sum()) + state.contamination.correction
+            + state.difficulty.correction)
 
 
 def _start(panel: Panel, model: Model) -> _State:
@@ -773,46 +832,196 @@ def _rotated(post: _Posterior, rotation: np.ndarray) -> _Posterior:
     return post._replace(mean=post.mean @ inv.T, cov=inv @ post.cov @ inv.T, cross=inv @ post.cross)
 
 
-def fit(panel: Panel, *, model: Model, orientation: Orientation, max_iterations: int, tolerance: float) -> PanelFit:
-    """The mode, by variational EM: each iteration the latent posterior given the responsibilities (exact), the
-    responsibilities from it (the E-step), then the loadings and noise, the difficulties and the propensities (their
-    M-steps). It stops when no loading, noise variance, log difficulty or responsibility moves by more than
-    `tolerance` in an iteration (standardised units), or after `max_iterations`.
+# -- whether the panel identifies conflict: held-out items, or an information criterion -----------------------------------
 
-    A model with residual factors is also fitted without them (rank 0, the same noise and difficulty), so its verdict
-    can say whether the panel's disagreement has the persistent structure conflict needs (`PanelFit.identification`),
-    and reads the rank-0 fit where it has not: a residual factor the panel does not support is fitted anyway, to
-    whatever it can absorb (one instrument's own noise, a Heywood case), and the scores read through it are worse."""
-    if not max_iterations > 0:
-        raise ValueError(f"max_iterations must be positive, got {max_iterations}")
-    if not (math.isfinite(tolerance) and tolerance > 0):
-        raise ValueError(f"the tolerance must be positive and finite, got {tolerance}")
-    state, record = _em(panel, model=model, max_iterations=max_iterations, tolerance=tolerance)
-    nested = (fit(panel, model=replace(model, residual=0), orientation=orientation, max_iterations=max_iterations,
-                  tolerance=tolerance) if model.residual else None)
-    if orientation.flipped(state.loadings[:, 0]):
-        flip = state.loadings.copy()
-        flip[:, 0] = -flip[:, 0]
-        state = state._replace(loadings=flip)
-    return PanelFit(panel=panel, model=model, state=state, record=record, nested=nested)
+def _items(panel: Panel, idx: np.ndarray) -> Panel:
+    """The panel's items `idx`, standardised as the whole panel was: a fold of the held-out check."""
+    return replace(panel, scores=panel.scores[:, idx], observed=panel.observed[:, idx], y=panel.y[:, idx],
+                   covariates=panel.covariates[idx])
 
 
-# -- the readouts -------------------------------------------------------------------------------------------------------
+#: The held-out items' own E-steps (their responsibilities, difficulties and propensities, the training fit's every
+#: parameter held) stop when nothing moves by more than this, or after HELD_OUT_STEPS. Exact for a clean,
+#: homogeneous model in one step; a numerical tolerance otherwise.
+HELD_OUT_TOLERANCE = 1e-8
+HELD_OUT_STEPS = 200
+
+
+def _held_out_scores(train: Panel, state: _State, test: Panel, model: Model) -> np.ndarray:
+    """Each of `test`'s items' log predictive density of its whole score vector under the fit `state` of `train`: the
+    latents integrated exactly (Gaussian given the cells' clean precisions), at the training fit's offsets, covariate
+    effects, loadings and noise; the item's own responsibilities, difficulty and propensity found by its E-steps with
+    every training parameter held, and integrated by the variational bound and the Laplace corrections the fit's
+    objective reads. Exact for a clean, homogeneous model; the same approximation for every rank otherwise, so two
+    ranks' scores compare."""
+    post = _posterior(train, loadings=state.loadings, w=_precision(state, train))
+    f, n = test.instruments, test.items
+    alpha = _alpha(post, f)[0]
+    beta = post.theta[len(post.active):]
+    lmat = state.loadings
+    d = lmat.shape[1]
+    con = state.contamination
+    con = con._replace(b=np.zeros(n), r=np.where(test.observed, _sigmoid(con.a[:, None] + con.c), 0.0)
+                       if isinstance(model.noise, TwoWayContamination) else np.zeros((f, n)), correction=0.0)
+    dif = state.difficulty._replace(log_d=np.zeros(n), correction=0.0)
+    st = _State(loadings=lmat, noise=state.noise, difficulty=dif, contamination=con)
+    shift = lmat[:, 0][:, None] * (test.covariates @ beta)[None, :]
+    corr_d, corr_b = np.zeros(n), np.zeros(n)
+
+    def marginal(st: _State) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        w = _precision(st, test)
+        lam_mat = np.eye(d)[None] + np.einsum("fd,fn,fe->nde", lmat, w, lmat)
+        resid = np.where(test.observed, test.y - alpha[:, None] - shift, 0.0)
+        b = np.einsum("fd,fn->nd", lmat, w * resid)
+        chol = np.linalg.cholesky(lam_mat)
+        m = _cho_solve(chol, b[:, :, None])[:, :, 0]
+        cov = _cho_solve(chol, np.broadcast_to(np.eye(d), (n, d, d)))
+        on = w > 0
+        log_w = np.where(on, np.log(np.where(on, w, 1.0)), 0.0)
+        score = -0.5 * (on.sum(axis=0) * math.log(2 * math.pi) - log_w.sum(axis=0)
+                        + 2 * np.log(np.diagonal(chol, axis1=1, axis2=2)).sum(axis=1)
+                        + (w * resid ** 2).sum(axis=0) - (b * m).sum(axis=1))
+        mean = alpha[:, None] + shift + lmat @ m.T
+        var = np.einsum("fd,nde,fe->fn", lmat, cov, lmat)
+        return score, mean, var
+
+    for _ in range(HELD_OUT_STEPS):
+        _, mean, var = marginal(st)
+        v = st.noise[:, None] * np.exp(st.difficulty.log_d)[None, :]
+        e2 = np.where(test.observed, (test.y - mean) ** 2 + var, 0.0)
+        log_clean = -0.5 * (np.log(2 * math.pi * v) + e2 / v)
+        r = model.noise.responsibilities(st.contamination, panel=test, log_clean=log_clean)
+        clean = np.where(test.observed, 1.0 - r, 0.0)
+        new_d, corr_d = model.difficulty.held_out(st.difficulty, weight=clean.sum(axis=0),
+                                                  residual=(clean * e2 / st.noise[:, None]).sum(axis=0))
+        new_c, corr_b = model.noise.held_out(st.contamination._replace(r=r), panel=test, r=r)
+        new = st._replace(difficulty=new_d, contamination=new_c)
+        change = max(float(np.abs(new.contamination.r - st.contamination.r).max(initial=0.0)),
+                     float(np.abs(new.difficulty.log_d - st.difficulty.log_d).max(initial=0.0)),
+                     float(np.abs(new.contamination.b - st.contamination.b).max(initial=0.0)))
+        st = new
+        if change < HELD_OUT_TOLERANCE:
+            break
+    score, _, _ = marginal(st)
+    return np.asarray(score + _bound_cells(st, test, noise=model.noise).sum(axis=0) + corr_d + corr_b)
+
 
 class Identification(NamedTuple):
     """How far this panel tells conflict from difficulty (the spec's "Contested is not hard"): conflict is identified
     only where the instruments' disagreement has structure that persists across items, a residual factor.
 
-    `gain` is the objective the residual factors add over the rank-0 fit of the same panel, `penalty` the Bayesian
-    information criterion's charge for their free loadings, (F K - K (K + 1) / 2) / 2 log N, and `identified` whether
-    the gain exceeds it. `correlation` is the correlation across items of the posterior mean of |e_i|^2 (conflict) with
-    the difficulty d_i: near 1, the two are one readout on this panel. NaN where the model has no difficulty."""
+    `rule` names the rule that decided; `gain` is what the residual factors add (the held-out items' summed log
+    predictive density over the rank-0 fit's, or the objective's gain), `threshold` what it must exceed, and
+    `standard_error` the gain's (over held-out items; None for a rule without one). `correlation` is the correlation
+    across items of the posterior mean of |e_i|^2 (conflict) with the difficulty d_i: near 1, the two are one readout on
+    this panel; NaN where the model has no difficulty."""
 
+    rule: str
     gain: float
-    penalty: float
+    threshold: float
+    standard_error: float | None
     identified: bool
     correlation: float
 
+
+class _Fitted(NamedTuple):
+    """What an identification rule is given: the panel, the model, the rank-K fit and the rank-0 fit of it, and how to
+    fit a panel of items again (the same model and settings)."""
+
+    panel: Panel
+    model: Model
+    state: _State
+    record: FitRecord
+    nested: FitRecord
+    refit: Callable[[Panel, Model], tuple[_State, FitRecord]]
+
+
+@runtime_checkable
+class IdentificationRule(Protocol):
+    """Whether a fit's residual factors are supported by its panel (`fit`'s `identification`)."""
+
+    def identify(self, fitted: _Fitted) -> tuple[str, float, float, float | None]:
+        """The rule's name, the gain, the threshold and the gain's standard error (None if it has none)."""
+        ...
+
+
+@dataclass(frozen=True, kw_only=True)
+class HeldOutItems(Recordable, namespace="epistemetry"):
+    """Identified when the rank-K fit predicts held-out items' scores better than the rank-0 fit: the items split at
+    random (from `seed`) into `folds` folds, each fold's items scored (`_held_out_scores`) under both ranks fitted to
+    the other folds, and the summed gain in log predictive density positive. Its standard error is over the items.
+    Costs `folds` fits of each rank beyond the panel's own."""
+
+    folds: int
+    seed: int
+
+    def __post_init__(self) -> None:
+        if self.folds < 2:
+            raise ValueError(f"a held-out check needs at least 2 folds, got {self.folds}")
+
+    def identify(self, fitted: _Fitted) -> tuple[str, float, float, float | None]:
+        n = fitted.panel.items
+        if n < self.folds:
+            raise ValueError(f"{self.folds} folds of {n} items")
+        order = np.random.default_rng(self.seed).permutation(n)
+        gains = np.empty(n)
+        rank0 = replace(fitted.model, residual=0)
+        for fold in np.array_split(order, self.folds):
+            train_idx = np.setdiff1d(np.arange(n), fold)
+            train, test = _items(fitted.panel, train_idx), _items(fitted.panel, np.sort(fold))
+            full, _ = fitted.refit(train, fitted.model)
+            none, _ = fitted.refit(train, rank0)
+            gains[np.sort(fold)] = (_held_out_scores(train, full, test, fitted.model)
+                                    - _held_out_scores(train, none, test, rank0))
+        return "held-out items", float(gains.sum()), 0.0, float(math.sqrt(n) * gains.std(ddof=1))
+
+
+@dataclass(frozen=True, kw_only=True)
+class InformationCriterion(Recordable, namespace="epistemetry"):
+    """Identified when the rank-K fit's objective exceeds the rank-0 fit's by more than the Bayesian information
+    criterion's charge for the residual loadings, (F K - K (K + 1) / 2) / 2 log N. No refit: the two fits `fit` makes
+    anyway."""
+
+    def identify(self, fitted: _Fitted) -> tuple[str, float, float, float | None]:
+        f, n, k = fitted.panel.instruments, fitted.panel.items, fitted.model.residual
+        return ("information criterion", fitted.record.objective[-1] - fitted.nested.objective[-1],
+                0.5 * (f * k - k * (k + 1) / 2) * math.log(n), None)
+
+
+def fit(panel: Panel, *, model: Model, orientation: Orientation, identification: HeldOutItems | InformationCriterion,
+        max_iterations: int, tolerance: float) -> PanelFit:
+    """The mode, by variational EM: each iteration the latent posterior given the responsibilities (exact), the
+    responsibilities from it (the E-step), then the loadings and noise, the difficulties and the propensities (their
+    M-steps). It stops when no loading, noise variance, log difficulty or responsibility moves by more than
+    `tolerance` in an iteration (standardised units), or after `max_iterations`.
+
+    A model with residual factors is also fitted without them (rank 0, the same noise and difficulty), and the
+    `identification` rule says whether the panel's disagreement has the persistent structure conflict needs
+    (`PanelFit.identification`); where it has not, the verdict reads the rank-0 fit: a residual factor the panel does
+    not support is fitted anyway, to whatever it can absorb (one instrument's own noise, a Heywood case), and the
+    scores read through it are worse. The rule is unused at rank 0."""
+    if not max_iterations > 0:
+        raise ValueError(f"max_iterations must be positive, got {max_iterations}")
+    if not (math.isfinite(tolerance) and tolerance > 0):
+        raise ValueError(f"the tolerance must be positive and finite, got {tolerance}")
+
+    def refit(p: Panel, m: Model) -> tuple[_State, FitRecord]:
+        return _em(p, model=m, max_iterations=max_iterations, tolerance=tolerance)
+
+    state, record = refit(panel, model)
+    nested = (fit(panel, model=replace(model, residual=0), orientation=orientation, identification=identification,
+                  max_iterations=max_iterations, tolerance=tolerance) if model.residual else None)
+    decided = (identification.identify(_Fitted(panel=panel, model=model, state=state, record=record,
+                                               nested=nested.record, refit=refit))
+               if nested is not None else None)
+    if orientation.flipped(state.loadings[:, 0]):
+        flip = state.loadings.copy()
+        flip[:, 0] = -flip[:, 0]
+        state = state._replace(loadings=flip)
+    return PanelFit(panel=panel, model=model, state=state, record=record, nested=nested, decided=decided)
+
+
+# -- the readouts -------------------------------------------------------------------------------------------------------
 
 @dataclass(frozen=True, eq=False, kw_only=True)
 class PanelVerdict:
@@ -867,6 +1076,7 @@ class PanelFit:
     state: _State
     record: FitRecord
     nested: PanelFit | None                      #: the rank-0 fit of the same panel, for a model with residual factors
+    decided: tuple[str, float, float, float | None] | None   #: the identification rule's reading, with `nested`
 
     @property
     def _post(self) -> _Posterior:
@@ -923,8 +1133,8 @@ class PanelFit:
         ident = self.identification()
         if ident is not None and not ident.identified and self.nested is not None:
             return self.nested._verdict(level=level, conflict=NotIdentified(
-                reason=f"the residual factors gain {ident.gain:.3g} in the objective, short of their penalty "
-                       f"{ident.penalty:.3g}: the disagreement has no persistent structure, so the rank-0 fit is read"))
+                reason=f"by {ident.rule}, the residual factors gain {ident.gain:.3g}, not more than {ident.threshold:.3g}:"
+                       " the disagreement has no persistent structure, so the rank-0 fit is read"))
         if ident is None:
             return self._verdict(level=level, conflict=NotIdentified(
                 reason="the model has no residual factor, so every disagreement is difficulty"))
@@ -953,19 +1163,18 @@ class PanelFit:
             propensity=propensity, anomaly=np.where(panel.observed, con.r, np.nan))
 
     def identification(self) -> Identification | None:
-        """Whether this panel identifies conflict apart from difficulty (`Identification`); None for a model with no
-        residual factor, which cannot."""
-        if self.nested is None:
+        """Whether this panel identifies conflict apart from difficulty (`Identification`), as the fit's rule decided;
+        None for a model with no residual factor, which cannot."""
+        if self.decided is None:
             return None
-        f, n, k = self.panel.instruments, self.panel.items, self.model.residual
-        gain = self.record.objective[-1] - self.nested.record.objective[-1]
-        penalty = 0.5 * (f * k - k * (k + 1) / 2) * math.log(n)
+        rule, gain, threshold, se = self.decided
         post = self._post
         e2 = (post.mean[:, 1:] ** 2 + np.diagonal(post.cov, axis1=1, axis2=2)[:, 1:]).sum(axis=1)
         log_d = self.state.difficulty.log_d
         corr = (float(np.corrcoef(e2, np.exp(log_d))[0, 1]) if isinstance(self.model.difficulty, ItemDifficulty)
                 and np.std(log_d) > 0 and np.std(e2) > 0 else math.nan)
-        return Identification(gain=gain, penalty=penalty, identified=gain > penalty, correlation=corr)
+        return Identification(rule=rule, gain=gain, threshold=threshold, standard_error=se, identified=gain > threshold,
+                              correlation=corr)
 
     def loo(self, instrument: int) -> LooPrediction:
         """Instrument `instrument`'s scores predicted from the others: the latent posterior with its cells removed,
@@ -997,29 +1206,50 @@ def without(panel: Panel, instruments: Sequence[int]) -> Panel:
 # -- the full posterior, by NUTS ----------------------------------------------------------------------------------------
 
 @dataclass(frozen=True, kw_only=True)
-class Prior:
+class SpreadPrior(Recordable, namespace="epistemetry"):
+    """A spread's penalised-complexity prior (Simpson et al. 2017; `stats.priors.pc_rate`, as `ratings.spread_priors`
+    uses it): exponential, its rate set by one statement a reader can check, P(spread > upper) = tail. It shrinks
+    toward the simpler model, the term absent, unless the data demand otherwise."""
+
+    upper: float
+    tail: float
+
+    def __post_init__(self) -> None:
+        pc_rate(self.upper, self.tail)
+
+    @property
+    def rate(self) -> float:
+        return pc_rate(self.upper, self.tail)
+
+
+@dataclass(frozen=True, kw_only=True)
+class PanelPrior(Recordable, namespace="epistemetry"):
     """The priors the full posterior needs (the mode's offsets and covariate effects are flat, and its loadings and
-    noise have none), in standardised units: offsets alpha_f ~ N(0, offset_sd^2); every loading, on the quality and on
-    the residual factors, N(0, loading_sd^2) independently (a prior the latents' rotations leave alone, so each draw is
-    canonicalised as the mode is); covariate effects N(0, covariate_sd^2); log sigma_f ~ N(log_noise_mean,
-    log_noise_sd^2); the log difficulties' spread s_d ~ HalfNormal(difficulty_scale); the propensities' spreads s_a and
-    s_b ~ HalfNormal(propensity_scale) and their intercept c ~ N(intercept_mean, intercept_sd^2). Every value changes a
-    posterior, so every one is stated where the caller is configured."""
+    noise have none), in standardised units, every value stated by the caller and recorded with each posterior
+    (`PanelPosterior.record`):
+    - offsets alpha_f ~ N(0, offset_sd^2); every loading, on the quality and on the residual factors,
+      N(0, loading_sd^2) independently (a prior the latents' rotations leave alone, so each draw is canonicalised as
+      the mode is); covariate effects N(0, covariate_sd^2); log sigma_f ~ N(log_noise_mean, log_noise_sd^2);
+    - the random effects' spreads penalised-complexity (`SpreadPrior`): the log difficulties' (`difficulty`),
+      the instruments' propensities' (`instrument_propensity`) and the items' (`item_propensity`), each shrunk toward
+      the model without the term; the propensities' intercept c ~ N(intercept_mean, intercept_sd^2).
+    The noise sds keep a log-normal prior rather than a penalised-complexity one: a noise sd of zero is not a simpler
+    model the panel could be, but an instrument equal to the latent."""
 
     offset_sd: float
     loading_sd: float
     covariate_sd: float
     log_noise_mean: float
     log_noise_sd: float
-    difficulty_scale: float
-    propensity_scale: float
+    difficulty: SpreadPrior
+    instrument_propensity: SpreadPrior
+    item_propensity: SpreadPrior
     intercept_mean: float
     intercept_sd: float
 
     def __post_init__(self) -> None:
         positive = {"offset_sd": self.offset_sd, "loading_sd": self.loading_sd, "covariate_sd": self.covariate_sd,
-                    "log_noise_sd": self.log_noise_sd, "difficulty_scale": self.difficulty_scale,
-                    "propensity_scale": self.propensity_scale, "intercept_sd": self.intercept_sd}
+                    "log_noise_sd": self.log_noise_sd, "intercept_sd": self.intercept_sd}
         for name, v in positive.items():
             if not (math.isfinite(v) and v > 0):
                 raise ValueError(f"the prior's {name} must be positive and finite, got {v}")
@@ -1029,7 +1259,7 @@ class Prior:
 
 
 @dataclass(frozen=True, kw_only=True)
-class Sampling:
+class PanelSampling(Recordable, namespace="epistemetry"):
     """NUTS's run: `chains` chains of `warmup` adapting iterations and `draws` kept ones, at `target_accept` and a tree
     depth of at most `max_depth` (`stats.nuts.run_chain`)."""
 
@@ -1038,6 +1268,27 @@ class Sampling:
     draws: int
     target_accept: float
     max_depth: int
+
+
+@dataclass(frozen=True, kw_only=True)
+class MixingGate(Recordable, namespace="epistemetry"):
+    """What a posterior must pass before any interval is read from it (`PanelPosterior.verdict`): on every reported
+    quantity, split R-hat at most `r_hat_max` and bulk effective sample size at least `bulk_ess_min`
+    (`stats.diagnostics`), and at most `max_divergences` divergent transitions. Each bound decides whether a verdict
+    is given, so each is stated where the caller is configured (the owner's, 2026-11-02: 1.05 and 100)."""
+
+    r_hat_max: float
+    bulk_ess_min: float
+    max_divergences: int
+
+
+class NotMixed(ValueError):
+    """A posterior that failed its `MixingGate`: no interval is read from it. `failing` names each quantity that
+    failed and how."""
+
+    def __init__(self, failing: tuple[str, ...]) -> None:
+        self.failing = failing
+        super().__init__("the chains did not mix, so no interval is reported: " + "; ".join(failing))
 
 
 class _Layout(NamedTuple):
@@ -1069,15 +1320,20 @@ class _Layout(NamedTuple):
         return out
 
 
-def _cells(layout: _Layout, prior: Prior, panel: Panel, x: np.ndarray) -> dict[str, np.ndarray]:
+def _cells(layout: _Layout, prior: PanelPrior, panel: Panel, x: np.ndarray) -> dict[str, np.ndarray]:
     """The model's derived quantities at one point of the flat vector: each item's latents, each cell's predictor, log
     noise variance, contamination logit, and each cell's log density and clean share."""
     v = layout.split(x)
     f, n, d = layout.instruments, layout.items, layout.latents
-    z = v["delta"].reshape(n, d).copy()
+    delta = v["delta"].reshape(n, d)
+    z = delta.copy()
     z[:, 0] += panel.covariates @ v["beta"]
-    lmat = v["loadings"].reshape(f, d)
-    eta = v["alpha"][:, None] + lmat @ z.T
+    # The rescaled loadings and sheared offsets (`_log_density`): L = L~ / s(delta), alpha = alpha~ - L mean(delta).
+    centred = delta - delta.mean(axis=0)
+    spread = np.sqrt((centred ** 2).mean(axis=0))
+    lmat = v["loadings"].reshape(f, d) / spread[None, :]
+    alpha = v["alpha"] - lmat @ delta.mean(axis=0)
+    eta = alpha[:, None] + lmat @ z.T
     log_v = 2 * v["log_sigma"][:, None] + np.zeros((1, n))
     if layout.difficulty:
         log_v = log_v + math.exp(float(v["log_sd_d"][0])) * v["t"][None, :]
@@ -1095,20 +1351,32 @@ def _cells(layout: _Layout, prior: Prior, panel: Panel, x: np.ndarray) -> dict[s
     else:
         logit = np.zeros_like(eta)
         total, share = clean, np.ones_like(eta)
-    return {"z": z, "loadings": lmat, "eta": eta, "log_v": log_v, "var": var, "res": res, "logit": logit,
-            "total": total, "share": share}
+    return {"z": z, "alpha": alpha, "loadings": lmat, "centred": centred, "spread": spread, "eta": eta, "log_v": log_v,
+            "var": var, "res": res, "logit": logit, "total": total, "share": share}
 
 
-def _log_density(layout: _Layout, prior: Prior, panel: Panel, x: np.ndarray) -> tuple[float, np.ndarray]:
+def _log_density(layout: _Layout, prior: PanelPrior, panel: Panel, x: np.ndarray) -> tuple[float, np.ndarray]:
     """The log posterior density (up to a constant) on NUTS's flat vector and its gradient: the contamination
     marginalised cell by cell, every spread on the log scale with its Jacobian, the difficulties and propensities
-    non-centred. A leapfrog step far into a tail can overflow a variance; the density there is -inf or NaN, which the
-    sampler counts as a divergence, so the overflow is not warned of."""
+    non-centred, and the offsets sheared (below). A leapfrog step far into a tail can overflow a variance; the density
+    there is -inf or NaN, which the sampler counts as a divergence, so the overflow is not warned of.
+
+    **The shear.** The likelihood is unchanged when every item's latents move by m and every offset by -L m: only the
+    priors (delta ~ N(0, I), alpha ~ N(0, offset_sd^2)) pin that direction, so it is a long ridge in (alpha, delta)
+    that NUTS with a diagonal mass matrix crosses slowly (measured: the clean one-factor model's latents and offsets at
+    effective sample sizes of 38 to 72 from 800 draws, every spread above 90). The sampled offsets are
+    alpha~ = alpha + L mean(delta), a shear with unit Jacobian: the likelihood reads alpha~ and the centred latents, and
+    the ridge's direction enters only the priors.
+
+    **The rescaling.** Likewise L_fk delta_ik is unchanged when latent k's scores grow by s and its loadings shrink by
+    s: a curved ridge (a hyperbola in each loading and the scores' scale). The sampled loadings are L~ = L s(delta),
+    s_k the root mean square of latent k's centred scores, with log Jacobian -F sum_k log s_k: the likelihood reads
+    L~ and the scores' direction, and their scale enters only the priors."""
     with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
         return _log_density_at(layout, prior, panel, x)
 
 
-def _log_density_at(layout: _Layout, prior: Prior, panel: Panel, x: np.ndarray) -> tuple[float, np.ndarray]:
+def _log_density_at(layout: _Layout, prior: PanelPrior, panel: Panel, x: np.ndarray) -> tuple[float, np.ndarray]:
     v = layout.split(x)
     c = _cells(layout, prior, panel, x)
     o = panel.observed
@@ -1118,11 +1386,20 @@ def _log_density_at(layout: _Layout, prior: Prior, panel: Panel, x: np.ndarray) 
     share = np.where(o, c["share"], 0.0)
     g_eta = share * c["res"] / c["var"]
     g_logv = share * (-0.5 + 0.5 * c["res"] ** 2 / c["var"])
-    grads["alpha"] = g_eta.sum(axis=1)
-    lmat, z = c["loadings"], c["z"]
-    grads["loadings"] = (g_eta @ z).ravel()
+    lmat, z, alpha = c["loadings"], c["z"], c["alpha"]
+    centred, spread = c["centred"], c["spread"]
+    # The gradient in the actual offsets and loadings, the likelihood's and their priors'; the shear and the rescaling
+    # carry it to alpha~, L~ and delta, with the rescaling's log Jacobian, -F sum_k log s_k.
+    g_alpha = g_eta.sum(axis=1) - alpha / prior.offset_sd ** 2
+    lp += float(-0.5 * ((alpha / prior.offset_sd) ** 2).sum())
+    lp += float(-0.5 * ((lmat / prior.loading_sd) ** 2).sum()) - f * float(np.log(spread).sum())
+    mean_delta = v["delta"].reshape(n, d).mean(axis=0)
+    g_l = g_eta @ z - np.outer(g_alpha, mean_delta) - lmat / prior.loading_sd ** 2
+    grads["alpha"] = g_alpha
+    grads["loadings"] = (g_l / spread[None, :]).ravel()
     g_z = g_eta.T @ lmat
-    grads["delta"] = g_z.ravel()
+    through_spread = -(g_l * lmat).sum(axis=0) / spread - f / spread        # d/ds_k of the loadings' and Jacobian's
+    grads["delta"] = (g_z - (lmat.T @ g_alpha)[None, :] / n + centred * (through_spread / (n * spread))[None, :]).ravel()
     grads["beta"] = panel.covariates.T @ g_z[:, 0]
     grads["log_sigma"] = 2 * g_logv.sum(axis=1)
     if layout.difficulty:
@@ -1144,26 +1421,25 @@ def _log_density_at(layout: _Layout, prior: Prior, panel: Panel, x: np.ndarray) 
         lp += float(-0.5 * (((v[name] - mean) / sd) ** 2).sum())
         grads[name] = grads[name] - (v[name] - mean) / sd ** 2
 
-    def half_normal_log(name: str, scale: float) -> None:
+    def penalised_complexity(name: str, spread: SpreadPrior) -> None:
+        """An exponential prior at the spread's rate, on its log (Jacobian included)."""
         nonlocal lp
         s = math.exp(float(v[name][0]))
-        lp += -0.5 * (s / scale) ** 2 + math.log(s)
-        grads[name] = grads[name] + np.array([-(s / scale) ** 2 + 1.0])
+        lp += -spread.rate * s + math.log(s)
+        grads[name] = grads[name] + np.array([-spread.rate * s + 1.0])
 
     normal("delta", 1.0)
-    normal("alpha", prior.offset_sd)
     normal("beta", prior.covariate_sd)
-    normal("loadings", prior.loading_sd)
     normal("log_sigma", prior.log_noise_sd, prior.log_noise_mean)
     if layout.difficulty:
         normal("t", 1.0)
-        half_normal_log("log_sd_d", prior.difficulty_scale)
+        penalised_complexity("log_sd_d", prior.difficulty)
     if layout.contamination:
         normal("a", 1.0)
         normal("b", 1.0)
         normal("c", prior.intercept_sd, prior.intercept_mean)
-        half_normal_log("log_sd_a", prior.propensity_scale)
-        half_normal_log("log_sd_b", prior.propensity_scale)
+        penalised_complexity("log_sd_a", prior.instrument_propensity)
+        penalised_complexity("log_sd_b", prior.item_propensity)
     order = list(v)
     return lp, np.concatenate([grads[k].ravel() for k in order])
 
@@ -1181,7 +1457,9 @@ def _start_vector(layout: _Layout, fit_: PanelFit) -> np.ndarray:
     f, n = layout.instruments, layout.items
     z = post.mean.copy()
     z[:, 0] -= fit_.panel.covariates @ fit_.covariate_effects
-    parts = [z.ravel(), _alpha(post, f)[0], fit_.covariate_effects, st.loadings.ravel(), 0.5 * np.log(st.noise)]
+    sheared = _alpha(post, f)[0] + st.loadings @ z.mean(axis=0)
+    spread = np.sqrt(((z - z.mean(axis=0)) ** 2).mean(axis=0))
+    parts = [z.ravel(), sheared, fit_.covariate_effects, (st.loadings * spread[None, :]).ravel(), 0.5 * np.log(st.noise)]
     if layout.difficulty:
         sd = max(st.difficulty.sd, 0.1)
         parts += [st.difficulty.log_d / sd, np.array([math.log(sd)])]
@@ -1192,7 +1470,7 @@ def _start_vector(layout: _Layout, fit_: PanelFit) -> np.ndarray:
     return np.concatenate(parts)
 
 
-def sample(panel: Panel, *, model: Model, prior: Prior, sampling: Sampling, orientation: Orientation, seed: int,
+def sample(panel: Panel, *, model: Model, prior: PanelPrior, sampling: PanelSampling, orientation: Orientation, seed: int,
            start: PanelFit) -> PanelPosterior:
     """The full posterior by NUTS (`stats.nuts`), for panels small enough (a few dozen instruments, a few thousand
     items): every parameter and latent at once, the contamination marginalised per cell, every chain started at the
@@ -1211,9 +1489,28 @@ def sample(panel: Panel, *, model: Model, prior: Prior, sampling: Sampling, orie
     seeds = np.random.SeedSequence(seed).spawn(sampling.chains)
     chains = [run_chain(logp_grad, x0, warmup=sampling.warmup, draws=sampling.draws, seed=s,
                         target_accept=sampling.target_accept, max_depth=sampling.max_depth) for s in seeds]
-    return PanelPosterior(panel=panel, model=model, prior=prior, layout=layout, orientation=orientation,
-                          draws=np.stack([c.draws for c in chains]),
+    return PanelPosterior(panel=panel, model=model, prior=prior, sampling=sampling, layout=layout,
+                          orientation=orientation, draws=np.stack([c.draws for c in chains]),
                           divergences=sum(c.divergences for c in chains), seed=seed)
+
+
+def sample_gated(panel: Panel, *, model: Model, prior: PanelPrior, sampling: PanelSampling, orientation: Orientation, seed: int,
+                 start: PanelFit, gate: MixingGate, attempts: int) -> PanelPosterior:
+    """`sample`, and while the posterior fails `gate`, again at twice the warmup and draws (each run's seed its own,
+    derived from `seed` and the attempt), up to `attempts` runs: the remedy for chains that mix slowly is longer
+    chains. Raises `NotMixed` with the last run's failures when none passes."""
+    if attempts < 1:
+        raise ValueError(f"attempts is a number of runs, at least 1; got {attempts}")
+    failing: tuple[str, ...] = ()
+    for attempt in range(attempts):
+        run = replace(sampling, warmup=sampling.warmup * 2 ** attempt, draws=sampling.draws * 2 ** attempt)
+        run_seed = seed if attempt == 0 else int(np.random.SeedSequence([seed, attempt]).generate_state(1)[0])
+        post = sample(panel, model=model, prior=prior, sampling=run, orientation=orientation, seed=run_seed,
+                      start=start)
+        failing = post.mixing(gate)
+        if not failing:
+            return post
+    raise NotMixed(failing)
 
 
 class _Drawn(NamedTuple):
@@ -1242,7 +1539,8 @@ class PanelPosterior:
 
     panel: Panel
     model: Model
-    prior: Prior
+    prior: PanelPrior
+    sampling: PanelSampling
     layout: _Layout
     orientation: Orientation
     draws: np.ndarray                            #: (chains, draws, dim) on NUTS's flat vector
@@ -1301,24 +1599,63 @@ class PanelPosterior:
                       item_propensity=shaped("b"), anomaly=shaped("anom"),
                       spreads={k: np.array(val).reshape(c_, s_) for k, val in spreads.items() if val})
 
+    def record(self) -> dict[str, object]:
+        """What this posterior was drawn under, as data: its prior, its sampling and its seed (each prior's every value
+        the caller stated)."""
+        return {"prior": self.prior.record(), "sampling": self.sampling.record(), "seed": self.seed}
+
+    def reported(self) -> dict[str, np.ndarray]:
+        """Every quantity the verdict reports, each (chains, draws, components): the qualities; the conflicts with
+        residual factors; the difficulties with them; the reliabilities; with contamination the instruments' and items'
+        propensities and every scored cell's anomaly."""
+        dr, lay = self._drawn, self.layout
+        out = {"quality": dr.quality, "reliability": dr.reliability}
+        if lay.latents > 1:
+            out["conflict"] = dr.conflict
+        if lay.difficulty:
+            out["difficulty"] = dr.log_d
+        if lay.contamination:
+            out["propensity"] = dr.propensity
+            out["item propensity"] = dr.item_propensity
+            out["anomaly"] = dr.anomaly[:, :, self.panel.observed]
+        return out
+
+    def mixing(self, gate: MixingGate) -> tuple[str, ...]:
+        """Each reported quantity's components that fail `gate`, named with their R-hat and bulk effective sample size,
+        and the divergences if too many: empty when the posterior passes."""
+        from epistemetry.stats.diagnostics import bulk_effective_sample_size, r_hat
+
+        failing = []
+        for name, x in self.reported().items():
+            rh = np.atleast_1d(r_hat(x)).ravel()
+            ess = np.atleast_1d(bulk_effective_sample_size(x)).ravel()
+            bad = np.flatnonzero(~((rh <= gate.r_hat_max) & (ess >= gate.bulk_ess_min)))
+            if bad.size:
+                worst = int(bad[np.argmin(ess[bad])])
+                failing.append(f"{name}: {bad.size} of {rh.size} components (worst [{worst}]: R-hat {rh[worst]:.3f}, "
+                               f"bulk ESS {ess[worst]:.0f})")
+        if self.divergences > gate.max_divergences:
+            failing.append(f"{self.divergences} divergent transitions, more than {gate.max_divergences}")
+        return tuple(failing)
+
     def diagnostics(self) -> Diagnostics:
-        """R-hat, effective sample size and divergences (`stats.diagnostics.diagnose`) over what the verdict reads: the
-        qualities, the canonical loadings, the log noise sds and the spreads."""
+        """R-hat, effective sample size and divergences (`stats.diagnostics.diagnose`) over every reported quantity
+        (`reported`) and the canonical loadings, the log noise sds and the spreads."""
         from epistemetry.stats.diagnostics import diagnose
 
         dr = self._drawn
-        quantities = {"quality": dr.quality, "loadings": dr.loadings, "log_sigma": dr.log_sigma,
+        quantities = {**self.reported(), "loadings": dr.loadings, "log_sigma": dr.log_sigma,
                       **{f"spread[{k}]": v for k, v in dr.spreads.items()}}
         return diagnose(quantities, self.divergences)
 
     def _prior_spreads(self) -> dict[str, np.ndarray]:
-        """Draws of each spread from its prior: the half-normals directly, the residual factor's (the root mean square
+        """Draws of each spread from its prior: the penalised-complexity exponentials directly, the residual factor's (the root mean square
         of its canonical loadings) by simulating loadings and noise from their priors and canonicalising them."""
         rng = np.random.default_rng(np.random.SeedSequence([self.seed, 1]))
         pr, lay = self.prior, self.layout
-        out = {"difficulty": np.abs(rng.normal(0, pr.difficulty_scale, PRIOR_DRAWS)),
-               "instrument propensity": np.abs(rng.normal(0, pr.propensity_scale, PRIOR_DRAWS)),
-               "item propensity": np.abs(rng.normal(0, pr.propensity_scale, PRIOR_DRAWS))}
+        out = {"difficulty": rng.exponential(1 / pr.difficulty.rate, PRIOR_DRAWS),
+               "instrument propensity": rng.exponential(1 / pr.instrument_propensity.rate, PRIOR_DRAWS),
+               "item propensity": rng.exponential(1 / pr.item_propensity.rate, PRIOR_DRAWS)}
         if lay.latents > 1:
             rms = np.empty(PRIOR_DRAWS)
             for j in range(PRIOR_DRAWS):
@@ -1340,13 +1677,17 @@ class PanelPosterior:
             out[k] = float(np.mean((prior[k] >= lo) & (prior[k] <= hi)))
         return out
 
-    def verdict(self, *, level: float) -> PanelVerdict:
+    def verdict(self, *, level: float, gate: MixingGate) -> PanelVerdict:
         """Every readout from the draws: the score the posterior mean of q_i, its interval the central `level` one of
         the draws, its confidence 1 / the posterior variance, and the rest posterior means. Conflict is the posterior
         mean of |e_i|^2 for a model with residual factors (whether the panel supports them is the mode fit's
-        `identification`), `NotIdentified` without."""
+        `identification`), `NotIdentified` without. Refused (`NotMixed`, naming the failing quantities) unless every
+        reported quantity passes `gate`: an interval from chains that did not mix means nothing."""
         if not 0 < level < 1:
             raise ValueError(f"the interval's level is a probability in (0, 1), got {level}")
+        failing = self.mixing(gate)
+        if failing:
+            raise NotMixed(failing)
         dr = self._drawn
 
         def flat(a: np.ndarray) -> np.ndarray:

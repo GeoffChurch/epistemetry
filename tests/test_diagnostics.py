@@ -13,6 +13,7 @@ from epistemetry.stats.diagnostics import (
     _ranks,
     _split_r_hat,
     diagnose,
+    bulk_effective_sample_size,
     effective_sample_size,
     r_hat,
 )
@@ -154,3 +155,16 @@ def test_a_tail_visited_in_runs_lowers_the_effective_size() -> None:
         rest = np.delete(y[c], top)
         y[c] = np.concatenate([rest[:475], np.sort(y[c, top]), rest[475:]])
     assert float(effective_sample_size(y)) < 0.3 * float(effective_sample_size(x))
+
+
+def test_the_bulk_effective_sample_size_is_the_tailless_one() -> None:
+    """Never below `effective_sample_size`, which is the smaller of it and the tail's; near the draw count for
+    independent draws; the full sample for a constant and nothing for a non-finite quantity."""
+    rng = np.random.default_rng(3)
+    x = rng.normal(size=(4, 500, 3))
+    x[:, :, 2] = 1.0
+    bulk = bulk_effective_sample_size(x)
+    assert np.all(bulk >= effective_sample_size(x))
+    assert 1500 < bulk[0] < 2600 and bulk[2] == pytest.approx(2000)
+    x[0, 0, 1] = np.nan
+    assert bulk_effective_sample_size(x)[1] == 0.0
