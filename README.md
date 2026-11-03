@@ -251,16 +251,25 @@ inference; and one instance with inference of its own, the fitted panel model (`
   offsets, so its own exact Strategy is a Woodbury solve per item. `fit` finds the mode by variational EM in the
   restricted likelihood (offsets and covariate effects integrated out; loadings and noise by closed-form M-steps; the
   difficulties' and propensities' spreads by their Laplace marginals), accelerated by SQUAREM, and reaches `fit_reml`'s
-  optimum where both apply. `PanelFit.verdict` gives each item's score with an interval, its confidence (posterior
-  precision), its conflict (its weight on the residual factors), its difficulty, each instrument's reliability and
-  failure propensity, and each cell's anomaly; `PanelFit.loo(g)` predicts instrument g from the others as an exact
-  conditional of the one fit. **Conflict is not difficulty**: a fixed half of the instruments high and the other half
-  low is conflict, a scatter of the same variance with no axis is difficulty (AUC 0.999 each way on a simulated panel);
-  with no residual factor, or one the panel does not support (its gain in the objective short of the Bayesian
-  information criterion's penalty against the rank-0 fit, which the verdict then reads), conflict is `NotIdentified`.
-  `sample` draws the full posterior by NUTS for small panels, with `diagnostics` and `spread_prior_mass`. At 30
-  instruments by 10,000 items (WMT's size) a rank-1 fit with contamination and difficulty, and its rank-0 comparison,
-  take about 55 s on one machine.
+  optimum where both apply. Each instrument's noise and cells are read no finer than its own resolution (h^2/12 for
+  a score on a grid of step h): an instrument giving most items one score (WMT22's MATESE) otherwise draws the fit onto
+  its point mass until it diverges. `PanelFit.verdict` gives each item's score, its confidence (posterior precision at
+  the mode, a ranking), its conflict (its weight on the residual factors), its difficulty, each instrument's
+  reliability and failure propensity, and each cell's anomaly, but no interval: the mode's intervals covered below
+  nominal at every panel size measured, so its `lower` and `upper` are `NotCalibrated`. `PanelFit.loo(g)` predicts
+  instrument g from the others as an exact conditional of the one fit. **Conflict is not difficulty**: a fixed half of
+  the instruments high and the other half low is conflict, a scatter of the same variance with no axis is difficulty
+  (AUC 0.999 each way on a simulated panel). Whether the panel supports a residual factor is the `identification`
+  rule `fit` is given: `HeldOutItems(folds=, seed=)` (the rank-K fit predicts held-out items' scores better than rank
+  0) or `InformationCriterion()` (BIC against the rank-0 fit, cheaper); where it says no, conflict is `NotIdentified`
+  and the verdict reads the rank-0 fit. The configuration the panel evaluation froze is rank 0 with contamination and
+  difficulty, and rank 1 only where held-out items identify it. `sample` draws the full posterior by NUTS for small
+  panels (offsets sheared and loadings rescaled to remove the factor model's ridges; penalized-complexity priors on
+  the spreads, `PanelPrior`, recorded with the posterior), and its verdict is refused (`NotMixed`, naming what failed)
+  unless every reported quantity passes the caller's `MixingGate`; `sample_gated` doubles the chains until it does (4
+  chains of 2,000 draws passed R-hat 1.05 and bulk ESS 100 on 24 of 24 small prior panels, their 90% intervals
+  covering 0.931). On a simulated panel of WMT's size a rank-1 fit and its rank-0 comparison take about 55 s; real
+  WMT22 panels need about 4 times the EM steps (§6 of the panel-evaluation spec, "Run time").
 
 ```python
 from epistemetry.models.declarations import (Categorical, Declarations, Factor, NotApplicable, Observation, Part,
