@@ -533,6 +533,20 @@ def test_an_instrument_s_noise_and_cells_are_held_at_its_resolution() -> None:
     assert fit.record.converged and np.all(np.isfinite(fit.verdict(level=0.9).score))
 
 
+def test_the_difficulties_are_centred_so_the_noise_and_difficulty_scale_ridge_is_closed() -> None:
+    """sigma_f^2 c and d_i / c are one model; each step leaves the log difficulties at mean 0 (their prior's), the shift
+    in the noise variances, so the EM cannot drift along that ridge (WMT22 en-ru drifted 1,000 steps without it)."""
+    rng = np.random.default_rng(31)
+    f, n = 8, 500
+    lam, sig = rng.uniform(0.6, 1.2, f), rng.uniform(0.3, 0.6, f)
+    y = lam[:, None] * rng.normal(size=n) + sig[:, None] * np.exp(rng.normal(0, 0.5, n) / 2) * rng.normal(size=(f, n))
+    panel = pf.Panel.of(scores=y, covariates=np.zeros((n, 0)))
+    st = pf._start(panel, FULL)
+    st = st._replace(difficulty=st.difficulty._replace(log_d=st.difficulty.log_d + 3.0))
+    new = pf._step(st, panel, FULL)
+    assert abs(float(new.difficulty.log_d.mean())) < 1e-12
+
+
 # -- validation ----------------------------------------------------------------------------------------------------------
 
 def test_the_panel_and_the_fit_are_validated() -> None:

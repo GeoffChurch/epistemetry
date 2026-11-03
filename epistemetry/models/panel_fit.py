@@ -757,6 +757,14 @@ def _step(state: _State, panel: Panel, model: Model) -> _State:
     clean = np.where(panel.observed, 1.0 - r, 0.0)
     new = new._replace(difficulty=model.difficulty.maximised(
         new.difficulty, weight=clean.sum(axis=0), residual=(clean * e2 / new.noise[:, None]).sum(axis=0)))
+    # The noise variances and the difficulties meet only in their product sigma_f^2 d_i: every sigma_f^2 times c and
+    # every d_i over c is the same model, a ridge only the difficulties' prior (log d centred at 0) pins, and on WMT22
+    # en-ru the EM drifted along it for 1,000 steps (noise variances to 335, the instrument's whole variance being 1,
+    # log difficulties to -15). The log difficulties are centred at their prior's mean, the shift moved into the
+    # noise: the same cells, the ridge's one point the prior prefers.
+    shift = float(new.difficulty.log_d.mean()) if isinstance(model.difficulty, ItemDifficulty) else 0.0
+    new = new._replace(noise=np.maximum(new.noise * math.exp(shift), panel.resolution),
+                       difficulty=new.difficulty._replace(log_d=new.difficulty.log_d - shift))
     return new._replace(contamination=model.noise.maximised(new.contamination, panel=panel, r=r))
 
 
