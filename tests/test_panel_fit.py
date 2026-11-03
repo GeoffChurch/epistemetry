@@ -635,6 +635,53 @@ def test_families_are_validated() -> None:
                orientation=SUM, identification=HELD, max_iterations=10, tolerance=1e-6)
 
 
+def _difficulty_mode(weight: np.ndarray, residual: np.ndarray, sd: float) -> np.ndarray:
+    """Each item's exact posterior mode in t = log d at spread `sd`: the root of -n/2 + R e^-t / 2 - t / sd^2, by
+    bisection (the gradient falls monotonically in t)."""
+    lo, hi = np.full(len(weight), -60.0), np.full(len(weight), 60.0)
+    for _ in range(200):
+        mid = (lo + hi) / 2
+        up = -0.5 * weight + 0.5 * residual * np.exp(-mid) - mid / sd ** 2 > 0
+        lo, hi = np.where(up, mid, lo), np.where(up, hi, mid)
+    return (lo + hi) / 2
+
+
+def test_a_difficulty_well_above_its_new_mode_lands_on_the_mode_not_far_below_it() -> None:
+    """The mechanism of WMT22 en-de's LinAlgError on B's 300-group subsamples (camps-scatter, seed 4): an item whose
+    clean residual fell (its cells gone to contamination) sat far above its new mode, and one Newton step on the curve
+    -n t / 2 - R e^-t / 2 overshoots by e^u - 1 - u from u above it (an item at 6.84 with its mode at 3.50 went to -7.27),
+    so its cells' clean variances fell to 1e-7 and the offsets' precision was no longer positive definite. Each
+    difficulty is its exact mode at the spread the update chooses."""
+    weight = np.array([10.0, 10.0, 31.0, 4.0])
+    residual = np.array([0.5, 3.0, 1e-3, 40.0])
+    start = np.log(residual / weight) + np.array([3.0, 5.0, 8.0, -2.0])     # far from the modes, both sides
+    new = pf.ItemDifficulty(start_spread=1.0).maximised(pf._Difficulty(log_d=start, sd=1.3, correction=0.0),
+                                                      weight=weight, residual=residual)
+    assert np.allclose(new.log_d, _difficulty_mode(weight, residual, new.sd), atol=1e-6)
+
+
+def test_an_instrument_whose_every_cell_is_contaminated_keeps_a_finite_propensity_at_its_mode() -> None:
+    """The same subsample's next failure: an instrument whose cells' responsibilities all rose to 1 had its propensity
+    pushed to 146 by one Newton step where the logistic's curvature p (1 - p) vanishes, and its clean component, given
+    no weight, left the offsets' precision singular. Each propensity is its exact mode at the spread the update
+    chooses."""
+    rng = np.random.default_rng(34)
+    f, n = 5, 400
+    observed = np.ones((f, n), dtype=bool)
+    panel = pf.Panel.of(scores=rng.normal(size=(f, n)), covariates=np.zeros((n, 0)))
+    r = np.where(np.arange(f)[:, None] == 2, 1.0 - 1e-12, 0.02) * observed
+    state = pf._Contamination(a=np.zeros(f), b=np.zeros(n), c=-3.0, sd_a=1.0, sd_b=0.5, r=r, correction=0.0)
+    new = pf.TwoWayContamination(start_rate=0.05, start_spread=1.0).maximised(state, panel=panel, r=r)
+    # One M-step is a coordinate sweep: the instruments' effects are their modes given the items' effects and the
+    # intercept they were solved against (the state's), at the spread the step chose.
+    eta = new.a[:, None] + state.b[None, :] + state.c
+    p = 1 / (1 + np.exp(-eta))
+    grad_a = (r - p).sum(axis=1) - new.a / new.sd_a ** 2
+    assert np.all(np.isfinite(new.a)) and np.all(np.isfinite(new.b)) and abs(float(new.a[2])) < 30.0
+    assert new.a[2] > 5.0 > float(np.abs(np.delete(new.a, 2)).max())
+    assert np.allclose(grad_a, 0.0, atol=1e-6)
+
+
 # -- validation ----------------------------------------------------------------------------------------------------------
 
 def test_the_panel_and_the_fit_are_validated() -> None:

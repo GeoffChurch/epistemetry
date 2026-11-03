@@ -234,49 +234,71 @@ class _Laplace(NamedTuple):
     correction: float
 
 
+#: A random effect's mode is found by Newton's method with each step held to at most MODE_STEP on the effect's own
+#: scale (a log difficulty, a logit propensity), iterated until no step exceeds MODE_TOLERANCE or MODE_ITERATIONS are
+#: spent. Each effect's log posterior is concave, so the held Newton converges; unheld, one step from above a log
+#: difficulty's mode overshoots by e^u - 1 - u from u above it (WMT22 en-de, a 300-group subsample: from 6.84 to -7.27
+#: with the mode at 3.50, and the fit's precisions failed). The bound shapes the path only: the mode is the root of the
+#: gradient whatever the steps.
+MODE_STEP = 1.0
+MODE_TOLERANCE = 1e-10
+MODE_ITERATIONS = 200
+
+
+def _modes(curves: Callable[[np.ndarray], tuple[np.ndarray, np.ndarray, np.ndarray]], *, x: np.ndarray,
+           sd: float) -> np.ndarray:
+    """Each effect's exact posterior mode at spread `sd`, by held Newton from `x` (`MODE_STEP`): the root of
+    ell_j'(x_j) - x_j / sd^2, each effect's log posterior concave."""
+    prec = 1.0 / sd ** 2
+    m = x.copy()
+    for _ in range(MODE_ITERATIONS):
+        _, g, h = curves(m)
+        step = np.clip(-(g - prec * m) / (np.minimum(h, 0.0) - prec), -MODE_STEP, MODE_STEP)
+        m = m + step
+        if not float(np.abs(step).max(initial=0.0)) > MODE_TOLERANCE:
+            break
+    return m
+
+
 def _laplace(curves: Callable[[np.ndarray], tuple[np.ndarray, np.ndarray, np.ndarray]], *, x: np.ndarray,
              sd: float) -> _Laplace:
     """Fit a family of random effects: `curves(x)` gives each effect's data log likelihood, its gradient and its second
-    derivative (each depending on its own effect alone, every other effect held). Each is expanded to second order at
-    `x` (its last mode), so at each spread s the modes and the Laplace marginal
-    sum_j [ell_j(x_j) - x_j^2 / (2 s^2) - log s - 1/2 log H_j], H_j = -ell_j'' + 1 / s^2, are closed forms, and s
-    maximises it over [SPREAD_FLOOR, SPREAD_CAP] (log scale). The next EM iteration expands again at the new modes, so
-    at convergence the expansion is at the mode, where the Laplace marginal reads only the second order anyway. Unlike
-    the joint mode, which climbs without bound as s falls to zero with every effect at 0, the Laplace marginal is
-    bounded there, so a spread the data do not support is found at the floor in one M-step rather than approached
-    geometrically by EM."""
+    derivative (each depending on its own effect alone, every other effect held). The effects are first taken to their
+    exact modes at the current spread (`_modes`); expanded to second order there, at each spread s the modes and the
+    Laplace marginal sum_j [ell_j(x_j) - x_j^2 / (2 s^2) - log s - 1/2 log H_j], H_j = -ell_j'' + 1 / s^2, are closed
+    forms, and s maximises it over [SPREAD_FLOOR, SPREAD_CAP] (log scale); then the effects are taken to their exact
+    modes at that spread, where the correction is read. Unlike the joint mode, which climbs without bound as s falls to
+    zero with every effect at 0, the Laplace marginal is bounded there, so a spread the data do not support is found at
+    the floor in one M-step rather than approached geometrically by EM. The data's log likelihood at the expansion
+    point enters only as a constant, so a caller may give zeros for it."""
     from scipy.optimize import minimize_scalar
 
-    ell0, g, h = curves(x)
+    here = _modes(curves, x=x, sd=sd)
+    ell0, g, h = curves(here)
     h = np.minimum(h, 0.0)
 
-    def at(log_s: float) -> tuple[float, np.ndarray]:
+    def at(log_s: float) -> float:
         prec = math.exp(-2 * log_s)
-        m = (g - h * x) / (prec - h)
-        dx = m - x
-        value = ell0 + g * dx + 0.5 * h * dx ** 2 - 0.5 * prec * m ** 2 - log_s - 0.5 * np.log(prec - h)
-        return float(value.sum()), m
+        m = (g - h * here) / (prec - h)
+        dx = m - here
+        return float((g * dx + 0.5 * h * dx ** 2 - 0.5 * prec * m ** 2 - log_s - 0.5 * np.log(prec - h)).sum())
 
-    res = minimize_scalar(lambda v: -at(v)[0], bounds=(math.log(SPREAD_FLOOR), math.log(SPREAD_CAP)),
+    res = minimize_scalar(lambda v: -at(v), bounds=(math.log(SPREAD_FLOOR), math.log(SPREAD_CAP)),
                           method="bounded", options={"xatol": 1e-6})
-    log_s = float(res.x)
-    best, m = at(log_s)
-    dx = m - x
-    data = float((ell0 + g * dx + 0.5 * h * dx ** 2).sum())
-    return _Laplace(x=m, sd=math.exp(log_s), correction=best - data + 0.5 * len(m) * math.log(2 * math.pi))
+    spread = math.exp(float(res.x))
+    m, correction = _laplace_fixed(curves, x=here, sd=spread)
+    return _Laplace(x=m, sd=spread, correction=float(correction.sum()))
 
 
 def _laplace_fixed(curves: Callable[[np.ndarray], tuple[np.ndarray, np.ndarray, np.ndarray]], *, x: np.ndarray,
                    sd: float) -> tuple[np.ndarray, np.ndarray]:
-    """`_laplace` at a given spread: each effect's mode by one Newton step from `x` (its data log likelihood expanded to
-    second order there; the caller iterates), and each effect's Laplace correction,
-    log N(x_j; 0, sd^2) + 1/2 log 2 pi - 1/2 log H_j. What a held-out item's own effects read, the spread the training
-    items'."""
-    _, g, h = curves(x)
-    h = np.minimum(h, 0.0)
+    """`_laplace` at a given spread: each effect's exact mode (`_modes`, from `x`), and each effect's Laplace
+    correction there, log N(x_j; 0, sd^2) + 1/2 log 2 pi - 1/2 log H_j. What a held-out item's own effects read, the
+    spread the training items'."""
+    m = _modes(curves, x=x, sd=sd)
+    _, _, h = curves(m)
     prec = 1.0 / sd ** 2
-    m = (g - h * x) / (prec - h)
-    return m, -0.5 * prec * m ** 2 - math.log(sd) - 0.5 * np.log(prec - h)
+    return m, -0.5 * prec * m ** 2 - math.log(sd) - 0.5 * np.log(prec - np.minimum(h, 0.0))
 
 
 class _Contamination(NamedTuple):
