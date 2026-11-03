@@ -45,6 +45,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from epistemetry.panel.moments import frame_reliability, robust_z
+from epistemetry.panel.scope import ReliabilityScope
 
 
 # ---------------------------------------------------------------------------------------------
@@ -277,8 +278,15 @@ def fit_psd_lowrank(kernel: np.ndarray, rank: int) -> np.ndarray:
     return Mk @ Mk.T
 
 
+def _pooled_median(disc: np.ndarray) -> np.ndarray:
+    """(F,) each frame's median discrepancy over every panel of a batch and every concept: the pooled noise floor.
+    For an unbatched (F, C) field it is the per-panel floor itself, computed over the same numbers."""
+    F = disc.shape[-2]
+    return np.median(np.moveaxis(disc, -2, 0).reshape(F, -1), axis=-1)
+
+
 def relational_anomaly(
-    scorers: list[EmbedderScorer] | np.ndarray, consensus: np.ndarray | None = None
+    scorers: list[EmbedderScorer] | np.ndarray, consensus: np.ndarray | None = None, *, scope: ReliabilityScope
 ) -> AnomalyResult:
     """The unified relational QC engine. Accepts either a list of EmbedderScorer (stacked via
     stack_matrices -- the original path) OR a pre-stacked ndarray of kernel matrices directly:
@@ -304,7 +312,11 @@ def relational_anomaly(
     leave out and the two readings coincide exactly (`identification_gap` is zero).
 
     Re-blessed against the certifier when this became the default: REAL 0.9964 / ARTIFACT 0.5164 /
-    SPLIT-top 0.9922, all inside their pre-registered bands, and ABS/chrF r=0.8615 unmoved."""
+    SPLIT-top 0.9922, all inside their pre-registered bands, and ABS/chrF r=0.8615 unmoved.
+
+    THE NOISE FLOOR IS SCOPED by the caller's `scope` (`epistemetry.panel.scope`): for a batch of panels, each
+    frame's floor per panel (`AUDITING`, what this function always computed), pooled over the batch (`POOLING`), or a
+    stated mix. On a single unbatched panel there is nothing to pool over and every scope reads the same floor."""
     M = stack_matrices(scorers) if isinstance(scorers, list) else scorers
     if consensus is None:
         # Entrywise median of the stacked kernels — a deliberately ROBUST center, not a
@@ -327,13 +339,15 @@ def relational_anomaly(
         # forward kernels scored against the GOLDEN consensus), so no frame is in it and there is
         # nothing to leave out -- the LOO and self-inclusive paths coincide.
         disc = row_discrepancy(M, consensus)
-    nf = np.median(disc, axis=-1)                  # the C axis -- last, batch-agnostic
-    nf_incl = np.median(row_discrepancy(M, consensus), axis=-1)   # the self-inclusive bound
+    nf = scope.floor(group=np.median(disc, axis=-1), pooled=_pooled_median(disc))   # per panel: the C axis
+    disc_incl = row_discrepancy(M, consensus)                                          # the self-inclusive bound
+    nf_incl = scope.floor(group=np.median(disc_incl, axis=-1), pooled=_pooled_median(disc_incl))
     return AnomalyResult(score=two_way_spike(disc), discrepancy=disc, noise_floor=nf,
                          reliability=frame_reliability(nf), consensus=consensus, noise_floor_incl=nf_incl)
 
 
-def coembedding_em(scorers: list[EmbedderScorer], *, rank: int = 40, iters: int = 0) -> AnomalyResult:
+def coembedding_em(scorers: list[EmbedderScorer], *, rank: int, iters: int,
+                   scope: ReliabilityScope) -> AnomalyResult:
     """The general co-embedding estimator (docs §4). `iters=0` returns EXACTLY relational_anomaly(scorers)
     — the bad-ref corner / multi-embedder corner. `iters>0` alternately refits a rank-`rank` PSD consensus
     (M-step) and re-weights frames by reliability (E-step). Frames may be embedder-frames OR
@@ -344,7 +358,7 @@ def coembedding_em(scorers: list[EmbedderScorer], *, rank: int = 40, iters: int 
         # relational_anomaly(scorers) -- including its leave-one-out consensus. Passing an
         # explicitly-computed median here instead would take relational_anomaly's caller-supplied-
         # reference branch, which skips LOO, and silently break the identity this docstring states.
-        return relational_anomaly(scorers)
+        return relational_anomaly(scorers, scope=scope)
     M = stack_matrices(scorers)
     consensus = np.median(M, axis=0)      # entrywise-median start (PSD caveat: see relational_anomaly)
     for _ in range(iters):
@@ -355,10 +369,10 @@ def coembedding_em(scorers: list[EmbedderScorer], *, rank: int = 40, iters: int 
     # scoring them against it is self-inclusive -- the very thing the iters=0 path now avoids. An
     # LOO variant would have to refit F times per iteration. Not built: this path ships unused
     # (`iters=0` is the default and every caller takes it), so the cost is documented, not paid.
-    return relational_anomaly(scorers, consensus=consensus)
+    return relational_anomaly(scorers, consensus=consensus, scope=scope)
 
 
-def anomaly_from_stack(G: np.ndarray) -> AnomalyResult:
+def anomaly_from_stack(G: np.ndarray, *, scope: ReliabilityScope) -> AnomalyResult:
     """Convenience: relational engine over a pre-stacked (F, C, d) array of L2-normalized frame
     embeddings (one frame per row-block) — for callers that already hold a stack rather than scorers."""
-    return relational_anomaly([EmbedderScorer(frame=str(f), emb=G[f]) for f in range(len(G))])
+    return relational_anomaly([EmbedderScorer(frame=str(f), emb=G[f]) for f in range(len(G))], scope=scope)

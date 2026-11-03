@@ -65,7 +65,8 @@ def test_api_surface_complete():
         # `name` comes from iterating a declared list (an open set here), so dynamic access is
         # right -- and it has no default, so a listed-but-unbound name raises.
         obj = getattr(panel, name)
-        assert callable(obj) or isinstance(obj, type), (
+        # The reliability scope's named presets are configured instances, exported on purpose.
+        assert callable(obj) or isinstance(obj, (type, panel.ReliabilityScope)), (
             f"epistemetry.panel.{name} is neither callable nor a class/type: {obj!r}"
         )
 

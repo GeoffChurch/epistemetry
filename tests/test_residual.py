@@ -79,6 +79,7 @@ from epistemetry.panel.residual import (
     two_way_spike,
     weighted_pearson_rows,
 )
+from epistemetry.panel.scope import AUDITING
 
 from tests._frozen import assert_frozen_array
 
@@ -295,7 +296,7 @@ def test_relational_anomaly_matches_frozen_end_to_end():
     # `discrepancy`/`noise_floor`/`reliability`/`score` are now measured against each frame's
     # consensus of the OTHERS. `_EXPECTED_CONSENSUS` is unchanged -- it is still the self-inclusive
     # entrywise median, which is what `AnomalyResult.consensus` reports.
-    r = relational_anomaly(_build_scorers())
+    r = relational_anomaly(_build_scorers(), scope=AUDITING)
     assert isinstance(r, AnomalyResult)
     np.testing.assert_array_equal(r.score, _EXPECTED_SCORE)
     np.testing.assert_array_equal(r.discrepancy, _EXPECTED_DISCREPANCY)
@@ -311,7 +312,7 @@ def test_anomaly_from_stack_matches_frozen():
     # Same frozen literals as relational_anomaly: anomaly_from_stack is the pre-stacked entry point.
     scorers = _build_scorers()
     G = np.stack([s.emb for s in scorers])
-    r = anomaly_from_stack(G)
+    r = anomaly_from_stack(G, scope=AUDITING)
     np.testing.assert_array_equal(r.score, _EXPECTED_SCORE)
     np.testing.assert_array_equal(r.discrepancy, _EXPECTED_DISCREPANCY)
 
@@ -320,9 +321,9 @@ def test_coembedding_em_iters0_matches_frozen_corner():
     # `iters=0` IS the corner and must stay bit-identical to relational_anomaly(scorers) --
     # including its LOO consensus, which is why coembedding_em delegates rather than recomputing.
     scorers = _build_scorers()
-    em0 = coembedding_em(scorers, iters=0)
+    em0 = coembedding_em(scorers, rank=40, iters=0, scope=AUDITING)
     np.testing.assert_array_equal(em0.score, _EXPECTED_SCORE)
-    np.testing.assert_array_equal(em0.score, relational_anomaly(scorers).score)   # the corner, live
+    np.testing.assert_array_equal(em0.score, relational_anomaly(scorers, scope=AUDITING).score)   # the corner, live
 
 
 def test_coembedding_em_iters_gt0_matches_frozen():
@@ -331,7 +332,7 @@ def test_coembedding_em_iters_gt0_matches_frozen():
     # module docstring + kc-task-1.4-report.md for the dependency-graph note).
     # captured: consumer.scorer.coembedding_em(scorers, rank=3, iters=2)
     scorers = _build_scorers()
-    em2 = coembedding_em(scorers, rank=3, iters=2)
+    em2 = coembedding_em(scorers, rank=3, iters=2, scope=AUDITING)
     expected_score = np.array(
         [
             [0.0, 0.0, 0.0, 0.3834770923046202, 0.0, 0.0],
@@ -374,9 +375,9 @@ def test_coembedding_em_iters_gt0_matches_frozen():
 def test_relational_anomaly_batch_equals_loop_and_matches_list_path():
     rng = np.random.default_rng(2)
     panels = [_rand_panel(rng) for _ in range(3)]
-    r_batch = relational_anomaly(np.stack(panels))          # ndarray path, batched
+    r_batch = relational_anomaly(np.stack(panels), scope=AUDITING)          # ndarray path, batched
     for b, M in enumerate(panels):
-        r_single = relational_anomaly(M)                    # ndarray path, single
+        r_single = relational_anomaly(M, scope=AUDITING)                    # ndarray path, single
         np.testing.assert_array_equal(r_batch.score[b], r_single.score)
         np.testing.assert_array_equal(r_batch.discrepancy[b], r_single.discrepancy)
         np.testing.assert_array_equal(r_batch.noise_floor[b], r_single.noise_floor)
@@ -387,7 +388,8 @@ def test_relational_anomaly_batch_equals_loop_and_matches_list_path():
     # and compare against feeding their pre-stacked matrix ndarray straight to the same function.
     scorers = [EmbedderScorer(frame=str(f), emb=_frame(6, 5, seed=f)) for f in range(4)]
     np.testing.assert_array_equal(
-        relational_anomaly(scorers).score, relational_anomaly(stack_matrices(scorers)).score)
+        relational_anomaly(scorers, scope=AUDITING).score,
+        relational_anomaly(stack_matrices(scorers), scope=AUDITING).score)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -570,7 +572,7 @@ def test_row_discrepancy_loo_equals_per_frame_shared_reference():
 def test_noise_floor_is_the_median_of_its_own_discrepancy():
     """The invariant a reader assumes, and the reason LOO could not be applied to `noise_floor`
     alone: the reported floor must be the median of the reported discrepancy, both leave-one-out."""
-    r = relational_anomaly(_build_scorers())
+    r = relational_anomaly(_build_scorers(), scope=AUDITING)
     np.testing.assert_array_equal(r.noise_floor, np.median(r.discrepancy, axis=-1))
 
 
@@ -580,11 +582,11 @@ def test_caller_supplied_consensus_has_no_frame_to_leave_out():
     paths must coincide -- `identification_gap` is exactly zero, not merely small."""
     scorers = _build_scorers()
     external = np.median(stack_matrices(_build_scorers()[:3]), axis=0)
-    r = relational_anomaly(scorers, consensus=external)
+    r = relational_anomaly(scorers, consensus=external, scope=AUDITING)
     np.testing.assert_array_equal(r.noise_floor, r.noise_floor_incl)
     np.testing.assert_array_equal(r.identification_gap, np.zeros_like(r.noise_floor))
 
 
 def test_identification_gap_is_the_difference_of_the_two_bounds():
-    r = relational_anomaly(_build_scorers())
+    r = relational_anomaly(_build_scorers(), scope=AUDITING)
     np.testing.assert_array_equal(r.identification_gap, r.noise_floor - r.noise_floor_incl)

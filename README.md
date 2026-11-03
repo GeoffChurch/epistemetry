@@ -13,7 +13,7 @@ refactor.
 
 | part | the question | modules | needs | used by |
 |---|---|---|---|---|
-| [`panel`](#panel-many-instruments-one-verdict) | which items are anomalous, how much competent attention was on each, and did the competent instruments disagree? | `residual`, `spectral`, `coherence`, `anchor`, `opinion`, `aggregate`, `verdict`, `redundancy`, `moments` | numpy | `a consumer`, `a consumer` |
+| [`panel`](#panel-many-instruments-one-verdict) | which items are anomalous, how much competent attention was on each, and did the competent instruments disagree? | `residual`, `first_order`, `scope`, `spectral`, `coherence`, `anchor`, `opinion`, `aggregate`, `verdict`, `redundancy`, `moments` | numpy | `a consumer`, `a consumer` |
 | [`models`](#models-latent-gaussian-models-over-declared-factors) | what is a result made of, which of its causes can the data separate, and how do its parts covary? | `declarations`, `kernels`, `lgm`, `likelihoods`, `panel_fit` | numpy (scipy from its inference Strategies on) | `a consumer`, `a consumer` (both to come) |
 | [`ratings`](#ratings-items-judged-in-pairs) | which item wins, net of each judge's biases, how sure is that, and which comparison should be made next? | `pairwise`, `posterior`, `selection`, `candidate`, `spread_priors` | scipy | `a consumer` |
 | [`design`](#design-what-to-measure-next-and-when-to-stop) | which action is worth its cost, how to fill parallel capacity, which way to run it against which resources, when to stop, and what can be claimed afterwards? | `decide`, `calibrate`, `adaptive`, `screen`, `replay`, `schedule` | numpy | `a consumer` |
@@ -86,6 +86,8 @@ Five generators over a panel, and one readout. Each answers a different question
 |---|---|---|
 | `residual` | which (instrument, item) cells disagree with the consensus? | `relational_anomaly`, `coembedding_em`, `EmbedderScorer` |
 | `residual` | is this panel's reliability ordering even determined? | `AnomalyResult.identification_gap`, `loo_median` |
+| `first_order` | the same, for instruments that score items rather than relate them; and which instruments fail group by group? | `first_order_anomaly`, `FirstOrderAnomaly`, `lower_tail` |
+| `scope` | over what is an instrument's noise floor read: per group, pooled, or between? | `ReliabilityScope`, `POOLING`, `AUDITING` |
 | `spectral` | did the outputs collapse toward an attractor, and where is it? | `difference_spectrum` |
 | `coherence` | how fast does meaning decay under repeated application? | `CollisionFidelityEstimator`, `half_life`, `mean_pairwise_dispersion` |
 | `anchor` | how far is this from a trusted reference, in absolute terms? | `forward_accuracy`, `anchored_confirm` |
@@ -159,14 +161,35 @@ panel](https://github.com/notes/blob/master/pages/methods/effective-panel-size.m
 **One panel**: $F$ instruments over the same $C$ items, scored per cell.
 
 ```python
-from epistemetry.panel import EmbedderScorer, relational_anomaly
+from epistemetry.panel import AUDITING, EmbedderScorer, relational_anomaly
 
 scorers = [EmbedderScorer(name, emb) for name, emb in instruments]   # emb: (C, d), L2-normalized
-r = relational_anomaly(scorers)
+r = relational_anomaly(scorers, scope=AUDITING)   # the scope is required; on one panel every scope reads alike
 # r.score (F,C)  r.discrepancy (F,C)  r.noise_floor (F,)  r.reliability (F,)  r.consensus (C,C)
 # Each frame is scored against the consensus of the OTHERS. r.noise_floor_incl (F,) is the
 # self-inclusive bound; r.identification_gap is the width between them -- wide means this
 # panel's reliability ordering is not determined, which no single number can tell you.
+```
+
+**The reliability scope is the caller's.** For a batch of panels (`relational_anomaly` on an (N, F, C, C) stack) or a
+first-order panel (F instruments scoring the C candidates of N groups), an instrument's noise floor is read per group,
+pooled over the groups, or mixed between: `ReliabilityScope(strength=lambda)`, lambda in [0, 1] and required. Two
+presets, measured on the panel-evaluation spec's exploration split (GeoffChurch/a benchmark,
+`results/explore_scope.md`, `results/two_way.md`, `results/frozen_efit.md`): `POOLING` (lambda = 1, the pooled floor),
+for pooling instruments into an aggregate, ties or beats the best baseline on every WMT22 panel and sees a
+length-biased instrument, at the cost of partial-breakage and ceiling detection; `AUDITING` (lambda = 0, the per-group
+floor), for auditing instruments, finds partial breakage and ceilings and is blind to length bias. The trade-off is
+monotone in lambda, so a stated lambda between is a legitimate setting. An estimated strength (empirical Bayes) was
+dominated by a fixed one and is not offered (spec §8, decision 10).
+
+```python
+from epistemetry.panel import POOLING, first_order_anomaly, lower_tail
+
+r = first_order_anomaly(z, scope=POOLING)        # z: (F, N, C) scores on a common scale
+# r.reliability (F,N)  r.score (F,N,C) two_way_spike of |z - median of the others|  r.identification_gap (F,N)
+t = lower_tail(z, resamples=200, seed=0, threshold=0.0)
+# t.suspicion (F,): how far each instrument's per-group reliability falls below its level and the group's, in its own
+# bootstrap sds -- a second instrument readout beside the weights: good on ceilings, weak on uniform breakage
 ```
 
 **Many panels**, reduced across instruments to the verdict triple:

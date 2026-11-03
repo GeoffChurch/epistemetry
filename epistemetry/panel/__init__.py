@@ -23,6 +23,7 @@ from epistemetry.panel.aggregate import (
     moment_prior,
 )
 from epistemetry.panel.anchor import anchored_confirm, forward_accuracy
+from epistemetry.panel.first_order import FirstOrderAnomaly, LowerTail, first_order_anomaly, lower_tail
 from epistemetry.panel.coherence import (
     CollisionFidelityEstimator,
     Fidelity,
@@ -57,6 +58,7 @@ from epistemetry.panel.residual import (
     two_way_spike,
     weighted_pearson_rows,
 )
+from epistemetry.panel.scope import AUDITING, POOLING, ReliabilityScope
 from epistemetry.panel.spectral import DifferenceSpectrum, difference_spectrum
 from epistemetry.panel.verdict import consensus_anomaly, verdict
 
@@ -79,6 +81,15 @@ __all__ = [
     "stack_matrices",
     "two_way_spike",
     "weighted_pearson_rows",
+    # epistemetry.panel.scope
+    "ReliabilityScope",
+    "POOLING",
+    "AUDITING",
+    # epistemetry.panel.first_order
+    "FirstOrderAnomaly",
+    "LowerTail",
+    "first_order_anomaly",
+    "lower_tail",
     # epistemetry.panel.spectral
     "DifferenceSpectrum",
     "difference_spectrum",
