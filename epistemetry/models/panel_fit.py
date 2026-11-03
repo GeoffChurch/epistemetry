@@ -54,6 +54,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
+from functools import cached_property
 from typing import NamedTuple, Protocol, runtime_checkable
 
 import numpy as np
@@ -1101,7 +1102,13 @@ def _cells(layout: _Layout, prior: Prior, panel: Panel, x: np.ndarray) -> dict[s
 def _log_density(layout: _Layout, prior: Prior, panel: Panel, x: np.ndarray) -> tuple[float, np.ndarray]:
     """The log posterior density (up to a constant) on NUTS's flat vector and its gradient: the contamination
     marginalised cell by cell, every spread on the log scale with its Jacobian, the difficulties and propensities
-    non-centred."""
+    non-centred. A leapfrog step far into a tail can overflow a variance; the density there is -inf or NaN, which the
+    sampler counts as a divergence, so the overflow is not warned of."""
+    with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+        return _log_density_at(layout, prior, panel, x)
+
+
+def _log_density_at(layout: _Layout, prior: Prior, panel: Panel, x: np.ndarray) -> tuple[float, np.ndarray]:
     v = layout.split(x)
     c = _cells(layout, prior, panel, x)
     o = panel.observed
@@ -1242,7 +1249,9 @@ class PanelPosterior:
     divergences: int
     seed: int
 
+    @cached_property
     def _drawn(self) -> _Drawn:
+        """Each draw's readouts, computed once (a frozen record's cache: the draws never change)."""
         lay, panel = self.layout, self.panel
         c_, s_, _ = self.draws.shape
         f, n, d = lay.instruments, lay.items, lay.latents
@@ -1297,7 +1306,7 @@ class PanelPosterior:
         qualities, the canonical loadings, the log noise sds and the spreads."""
         from epistemetry.stats.diagnostics import diagnose
 
-        dr = self._drawn()
+        dr = self._drawn
         quantities = {"quality": dr.quality, "loadings": dr.loadings, "log_sigma": dr.log_sigma,
                       **{f"spread[{k}]": v for k, v in dr.spreads.items()}}
         return diagnose(quantities, self.divergences)
@@ -1323,7 +1332,7 @@ class PanelPosterior:
         """For each spread the model has, the prior probability of its posterior's central 95% interval (as
         `ratings.posterior.Posterior.spread_prior_mass`): near 0.95 the data did not move it; small, they did. The
         residual factor's spread is the root mean square of its canonical loadings."""
-        posterior = self._drawn().spreads
+        posterior = self._drawn.spreads
         prior = self._prior_spreads()
         out = {}
         for k, draws in posterior.items():
@@ -1338,7 +1347,7 @@ class PanelPosterior:
         `identification`), `NotIdentified` without."""
         if not 0 < level < 1:
             raise ValueError(f"the interval's level is a probability in (0, 1), got {level}")
-        dr = self._drawn()
+        dr = self._drawn
 
         def flat(a: np.ndarray) -> np.ndarray:
             return a.reshape(-1, *a.shape[2:])
@@ -1359,7 +1368,7 @@ class PanelPosterior:
         tells conflict from difficulty: near 1, one readout); NaN for a model without both."""
         if self.layout.latents == 1 or not self.layout.difficulty:
             return math.nan
-        dr = self._drawn()
+        dr = self._drawn
         e = dr.conflict.reshape(-1, self.layout.items)
         d = np.exp(dr.log_d.reshape(-1, self.layout.items))
         ec, dc = e - e.mean(axis=0), d - d.mean(axis=0)

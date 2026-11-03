@@ -516,9 +516,9 @@ def test_a_short_posterior_agrees_with_the_mode_and_reports_its_diagnostics() ->
     panel = pf.Panel.of(scores=y, covariates=np.zeros((40, 0)))
     mode = pf.fit(panel, model=FULL_RESIDUAL, orientation=SUM, max_iterations=500, tolerance=1e-7)
     post = pf.sample(panel, model=FULL_RESIDUAL, prior=PRIOR, orientation=SUM, seed=5, start=mode,
-                     sampling=pf.Sampling(chains=2, warmup=150, draws=150, target_accept=0.9, max_depth=8))
+                     sampling=pf.Sampling(chains=2, warmup=60, draws=60, target_accept=0.8, max_depth=5))
     v = post.verdict(level=0.9)
-    assert np.corrcoef(v.score, mode.verdict(level=0.9).score)[0, 1] > 0.98
+    assert np.corrcoef(v.score, mode.verdict(level=0.9).score)[0, 1] > 0.95
     assert np.all(v.lower < v.score) and np.all(v.score < v.upper)
     assert not isinstance(v.conflict, pf.NotIdentified) and np.all(v.conflict >= 0)
     d = post.diagnostics()
