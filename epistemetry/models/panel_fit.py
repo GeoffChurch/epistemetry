@@ -342,29 +342,30 @@ class TwoWayContamination:
         o = panel.observed
         rr = np.where(o, r, 0.0)
 
-        def logistic(eta: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        def logistic(eta: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+            """The cells' gradient and second derivative in their logit. Their log likelihood at the expansion point is
+            not computed: `_laplace` reads it only as a constant, which shifts what it maximises over the spread and
+            cancels in its correction (and it took two logs of every cell, five times a step)."""
             p = _sigmoid(eta)
-            with np.errstate(divide="ignore"):
-                ell = np.where(o, rr * np.log(np.maximum(p, 1e-300)) + (1 - rr) * np.log(np.maximum(1 - p, 1e-300)), 0)
-            return ell, np.where(o, rr - p, 0.0), np.where(o, -p * (1 - p), 0.0)
+            return np.where(o, rr - p, 0.0), np.where(o, -p * (1 - p), 0.0)
 
         b, c = state.b, state.c
 
         def by_instrument(a: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-            ell, g, h = logistic(a[:, None] + b[None, :] + c)
-            return ell.sum(axis=1), g.sum(axis=1), h.sum(axis=1)
+            g, h = logistic(a[:, None] + b[None, :] + c)
+            return np.zeros(len(a)), g.sum(axis=1), h.sum(axis=1)
 
         fa = _laplace(by_instrument, x=state.a, sd=state.sd_a)
         a = fa.x
 
         def by_item(bb: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-            ell, g, h = logistic(a[:, None] + bb[None, :] + c)
-            return ell.sum(axis=0), g.sum(axis=0), h.sum(axis=0)
+            g, h = logistic(a[:, None] + bb[None, :] + c)
+            return np.zeros(len(bb)), g.sum(axis=0), h.sum(axis=0)
 
         fb = _laplace(by_item, x=b, sd=state.sd_b)
         b = fb.x
         for _ in range(NEWTON_STEPS):
-            _, g, h = logistic(a[:, None] + b[None, :] + c)
+            g, h = logistic(a[:, None] + b[None, :] + c)
             if not h.sum() < 0:
                 break
             c = float(np.clip(c - g.sum() / h.sum(), -LOGIT_BOUND, LOGIT_BOUND))
@@ -532,13 +533,16 @@ def _posterior(panel: Panel, *, loadings: Float[np.ndarray, "F D"], w: Float[np.
     wa = w[active]
     # Lambda_i, and G_i = L' W_i A_i (D x t): the alpha part L' diag(w_i) over the active instruments, the beta part
     # (L' (w_i * lambda)) x_i'.
-    lam_mat = np.eye(d)[None] + np.einsum("fd,fn,fe->nde", loadings, w, loadings)
+    lam_mat = np.eye(d)[None] + np.einsum("fd,fn,fe->nde", loadings, w, loadings, optimize=True)
     g = np.empty((n, d, t))
     g[:, :, :k] = np.einsum("fd,fn->ndf", loadings[active], wa)
-    wl = np.einsum("fd,fn,f->nd", loadings, w, lam)                  # L' W_i lambda
+    wl = np.einsum("fd,fn,f->nd", loadings, w, lam, optimize=True)                  # L' W_i lambda
     g[:, :, k:] = wl[:, :, None] * x[:, None, :]
     chol = np.linalg.cholesky(lam_mat)
-    h = _cho_solve(chol, g)                                          # Lambda_i^-1 G_i
+    # Lambda_i^-1 once per item (D is 1 + K, a handful), then products: two batched triangular-blind solves per use
+    # cost 18% of an EM step on WMT22 en-de.
+    lam_inv = _cho_inverse(chol)
+    h = lam_inv @ g                                                  # Lambda_i^-1 G_i
     # A' W A summed over items, then less G' Lambda^-1 G.
     s = np.zeros((t, t))
     s[np.arange(k), np.arange(k)] = wa.sum(axis=1)
@@ -558,12 +562,12 @@ def _posterior(panel: Panel, *, loadings: Float[np.ndarray, "F D"], w: Float[np.
     beta = theta[k:]
     resid = np.where(w > 0, y - alpha[:, None] - lam[:, None] * (x @ beta)[None, :], 0.0)
     lr = np.einsum("fd,fn->nd", loadings, w * resid)                 # L' W_i r_i
-    m = _cho_solve(chol, lr[:, :, None])[:, :, 0]
+    m = np.einsum("nde,ne->nd", lam_inv, lr)
     c = np.zeros((n, d, t))
     c[:, 0, k:] = x
     j = c - h
     cross = j @ theta_cov
-    cov = _cho_solve(chol, np.broadcast_to(np.eye(d), (n, d, d))) + cross @ np.swapaxes(j, 1, 2)
+    cov = lam_inv + cross @ np.swapaxes(j, 1, 2)
     mean = m.copy()
     mean[:, 0] += x @ beta
     on = w > 0
@@ -573,6 +577,12 @@ def _posterior(panel: Panel, *, loadings: Float[np.ndarray, "F D"], w: Float[np.
     restricted = -0.5 * ((int(on.sum()) - t) * math.log(2 * math.pi) + logdet + quad)
     return _Posterior(active=active, theta=theta, theta_cov=(theta_cov + theta_cov.T) / 2, mean=mean,
                       cov=(cov + np.swapaxes(cov, 1, 2)) / 2, cross=cross, restricted=restricted)
+
+
+def _cho_inverse(chol: np.ndarray) -> np.ndarray:
+    """(L L')^-1 for a batch of lower Cholesky factors (..., D, D): the inverse of L, once, then its Gram."""
+    inv = np.linalg.inv(chol)
+    return np.asarray(np.swapaxes(inv, -1, -2) @ inv)
 
 
 def _cho_solve(chol: np.ndarray, b: np.ndarray) -> np.ndarray:
@@ -612,7 +622,7 @@ def _moments(post: _Posterior, *, loadings: np.ndarray) -> _Moments:
     a_mean, a_var, _ = _alpha(post, f)
     ca = _cross_alpha(post, f)
     mean = a_mean[:, None] + loadings @ post.mean.T
-    var = (a_var[:, None] + np.einsum("fd,nde,fe->fn", loadings, post.cov, loadings)
+    var = (a_var[:, None] + np.einsum("fd,nde,fe->fn", loadings, post.cov, loadings, optimize=True)
            + 2 * np.einsum("fd,fnd->fn", loadings, ca))
     return _Moments(mean=mean, variance=np.maximum(var, 0.0))
 
@@ -710,7 +720,7 @@ def _maximise_structure(state: _State, panel: Panel, post: _Posterior) -> tuple[
           - np.einsum("fn,fnd->fd", omega, ca))
     loadings = np.linalg.solve(mm, bb[:, :, None])[:, :, 0]
     res = panel.y - a_mean[:, None] - loadings @ post.mean.T
-    e2 = (res ** 2 + a_var[:, None] + np.einsum("fd,nde,fe->fn", loadings, post.cov, loadings)
+    e2 = (res ** 2 + a_var[:, None] + np.einsum("fd,nde,fe->fn", loadings, post.cov, loadings, optimize=True)
           + 2 * np.einsum("fnd,fd->fn", ca, loadings))
     clean = np.where(panel.observed, 1.0 - r, 0.0).sum(axis=1)
     noise = np.maximum(panel.resolution, (omega * e2).sum(axis=1) / clean)
@@ -775,9 +785,13 @@ def _change(a: _State, b: _State) -> float:
                float(np.abs(a.contamination.r - b.contamination.r).max(initial=0.0)))
 
 
-#: SQUAREM's step length starts bounded at this many (in |alpha|), is multiplied by it after each extrapolation kept
-#: and divided by it (to at least 1) after one refused: Varadhan and Roland's own adaptive bound (their `mstep`). It
-#: changes the path the EM takes, not the fixed point it stops at.
+#: SQUAREM's step length starts bounded at this many (in |alpha|), is multiplied by it after each extrapolation kept and
+#: divided by it (to at least 1) after one refused. It changes the path the EM takes, not the fixed point it stops at.
+#: Unlike Varadhan and Roland's own bound (their `mstep`), it does not grow when it holds a cycle to the plain double
+#: step, so once a jump is refused at the bound of 1 no more are tried: measured on WMT22 en-de, growing it as theirs
+#: does reaches the same fit in more EM steps (891 against 724 at rank 0: 180 jumps tried, 7 kept, each refused one
+#: an EM step spent), since the iteration's slow part there is bursts of a few items' difficulties and
+#: responsibilities tipping, which no extrapolation of the whole state follows.
 STEP_GROWTH = 4.0
 
 #: An extrapolated log noise variance or log difficulty is held within +-EXTRAPOLATION_BOUND: a jump past it is a jump
@@ -923,19 +937,19 @@ def _held_out_scores(train: Panel, state: _State, test: Panel, model: Model) -> 
 
     def marginal(st: _State) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         w = _precision(st, test)
-        lam_mat = np.eye(d)[None] + np.einsum("fd,fn,fe->nde", lmat, w, lmat)
+        lam_mat = np.eye(d)[None] + np.einsum("fd,fn,fe->nde", lmat, w, lmat, optimize=True)
         resid = np.where(test.observed, test.y - alpha[:, None] - shift, 0.0)
         b = np.einsum("fd,fn->nd", lmat, w * resid)
         chol = np.linalg.cholesky(lam_mat)
-        m = _cho_solve(chol, b[:, :, None])[:, :, 0]
-        cov = _cho_solve(chol, np.broadcast_to(np.eye(d), (n, d, d)))
+        cov = _cho_inverse(chol)
+        m = np.einsum("nde,ne->nd", cov, b)
         on = w > 0
         log_w = np.where(on, np.log(np.where(on, w, 1.0)), 0.0)
         score = -0.5 * (on.sum(axis=0) * math.log(2 * math.pi) - log_w.sum(axis=0)
                         + 2 * np.log(np.diagonal(chol, axis1=1, axis2=2)).sum(axis=1)
                         + (w * resid ** 2).sum(axis=0) - (b * m).sum(axis=1))
         mean = alpha[:, None] + shift + lmat @ m.T
-        var = np.einsum("fd,nde,fe->fn", lmat, cov, lmat)
+        var = np.einsum("fd,nde,fe->fn", lmat, cov, lmat, optimize=True)
         return score, mean, var
 
     for _ in range(HELD_OUT_STEPS):
@@ -1247,7 +1261,8 @@ class PanelFit:
         a_mean, _, _ = _alpha(self._post, panel.instruments)
         lf = st.loadings[instrument]
         mean = a_mean[instrument] + post.mean @ lf
-        var = np.einsum("d,nde,e->n", lf, post.cov, lf) + st.noise[instrument] * np.exp(st.difficulty.log_d)
+        var = np.einsum("d,nde,e->n", lf, post.cov, lf,
+                        optimize=True) + st.noise[instrument] * np.exp(st.difficulty.log_d)
         s = panel.scale[instrument]
         return LooPrediction(mean=panel.centre[instrument] + s * mean, variance=s ** 2 * var,
                              quality=post.mean[:, 0], quality_variance=post.cov[:, 0, 0])
@@ -1257,7 +1272,8 @@ def without(panel: Panel, instruments: Sequence[int]) -> Panel:
     """The panel with `instruments` removed, standardised as `panel` was (each kept instrument's centre and scale):
     what a refit without them reads, for checking a leave-one-out conditional against one."""
     keep = np.setdiff1d(np.arange(panel.instruments), np.asarray(instruments, dtype=np.int64))
-    return replace(panel, scores=panel.scores[keep], observed=panel.observed[keep], centre=panel.centre[keep], resolution=panel.resolution[keep],
+    return replace(panel, scores=panel.scores[keep], observed=panel.observed[keep], centre=panel.centre[keep],
+                   resolution=panel.resolution[keep],
                    scale=panel.scale[keep], y=panel.y[keep])
 
 
@@ -1399,7 +1415,8 @@ def _cells(layout: _Layout, prior: PanelPrior, panel: Panel, x: np.ndarray) -> d
     res = panel.y - eta
     clean = -0.5 * (math.log(2 * math.pi) + log_v + res ** 2 / var)
     if layout.contamination:
-        logit = (math.exp(float(v["log_sd_a"][0])) * v["a"][:, None] + math.exp(float(v["log_sd_b"][0])) * v["b"][None, :]
+        logit = (math.exp(float(v["log_sd_a"][0])) * v["a"][:,
+                                                            None] + math.exp(float(v["log_sd_b"][0])) * v["b"][None, :]
                  + float(v["c"][0]))
         log_p, log_q = -np.logaddexp(0.0, -logit), -np.logaddexp(0.0, logit)
         a_ = log_q + clean
@@ -1457,7 +1474,8 @@ def _log_density_at(layout: _Layout, prior: PanelPrior, panel: Panel, x: np.ndar
     grads["loadings"] = (g_l / spread[None, :]).ravel()
     g_z = g_eta.T @ lmat
     through_spread = -(g_l * lmat).sum(axis=0) / spread - f / spread        # d/ds_k of the loadings' and Jacobian's
-    grads["delta"] = (g_z - (lmat.T @ g_alpha)[None, :] / n + centred * (through_spread / (n * spread))[None, :]).ravel()
+    grads["delta"] = (g_z - (lmat.T @ g_alpha)[None, :] / n + centred * (through_spread / (n * spread))[None,
+                                                                                                        :]).ravel()
     grads["beta"] = panel.covariates.T @ g_z[:, 0]
     grads["log_sigma"] = 2 * g_logv.sum(axis=1)
     if layout.difficulty:
@@ -1517,7 +1535,8 @@ def _start_vector(layout: _Layout, fit_: PanelFit) -> np.ndarray:
     z[:, 0] -= fit_.panel.covariates @ fit_.covariate_effects
     sheared = _alpha(post, f)[0] + st.loadings @ z.mean(axis=0)
     spread = np.sqrt(((z - z.mean(axis=0)) ** 2).mean(axis=0))
-    parts = [z.ravel(), sheared, fit_.covariate_effects, (st.loadings * spread[None, :]).ravel(), 0.5 * np.log(st.noise)]
+    parts = [z.ravel(), sheared, fit_.covariate_effects, (st.loadings * spread[None, :]).ravel(),
+             0.5 * np.log(st.noise)]
     if layout.difficulty:
         sd = max(st.difficulty.sd, 0.1)
         parts += [st.difficulty.log_d / sd, np.array([math.log(sd)])]
@@ -1528,7 +1547,8 @@ def _start_vector(layout: _Layout, fit_: PanelFit) -> np.ndarray:
     return np.concatenate(parts)
 
 
-def sample(panel: Panel, *, model: Model, prior: PanelPrior, sampling: PanelSampling, orientation: Orientation, seed: int,
+def sample(panel: Panel, *, model: Model, prior: PanelPrior, sampling: PanelSampling, orientation: Orientation,
+           seed: int,
            start: PanelFit) -> PanelPosterior:
     """The full posterior by NUTS (`stats.nuts`), for panels small enough (a few dozen instruments, a few thousand
     items): every parameter and latent at once, the contamination marginalised per cell, every chain started at the
@@ -1552,7 +1572,8 @@ def sample(panel: Panel, *, model: Model, prior: PanelPrior, sampling: PanelSamp
                           divergences=sum(c.divergences for c in chains), seed=seed)
 
 
-def sample_gated(panel: Panel, *, model: Model, prior: PanelPrior, sampling: PanelSampling, orientation: Orientation, seed: int,
+def sample_gated(panel: Panel, *, model: Model, prior: PanelPrior, sampling: PanelSampling, orientation: Orientation,
+                 seed: int,
                  start: PanelFit, gate: MixingGate, attempts: int) -> PanelPosterior:
     """`sample`, and while the posterior fails `gate`, again at twice the warmup and draws (each run's seed its own,
     derived from `seed` and the attempt), up to `attempts` runs: the remedy for chains that mix slowly is longer

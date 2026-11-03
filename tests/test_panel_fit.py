@@ -161,7 +161,8 @@ def test_the_restricted_likelihood_and_posterior_are_the_exact_gaussian_strategy
     post = pf._posterior(panel, loadings=st.loadings, w=w)
     d, units, cells = _declared(panel, residual)
     model = ExactGaussian.of(design=Design.of(d, units), observed=np.arange(len(units)),
-                             y=panel.y[cells[:, 0], cells[:, 1]], noise=KnownVariance(values=1 / w[cells[:, 0], cells[:, 1]]),
+                             y=panel.y[cells[:, 0], cells[:, 1]], noise=KnownVariance(values=1 / w[cells[:, 0],
+                                                                                                   cells[:, 1]]),
                              folding=CarryAll())
     theta = _theta(st.loadings)
     assert model.restricted(theta) == pytest.approx(post.restricted, rel=1e-11)
@@ -237,7 +238,8 @@ def test_where_the_em_is_exact_its_objective_never_falls(residual: int) -> None:
     y, *_ = _simulate(rng, instruments=8, items=300, residual=np.repeat([0.6, -0.6], 4))
     y[rng.uniform(size=y.shape) < 0.1] = np.nan
     fit = pf.fit(pf.Panel.of(scores=y, covariates=rng.normal(size=(300, 1))),
-                 model=pf.Model(residual=residual, noise=pf.Clean(), difficulty=pf.Homogeneous()), orientation=SUM, identification=HELD,
+                 model=pf.Model(residual=residual, noise=pf.Clean(),
+                                difficulty=pf.Homogeneous()), orientation=SUM, identification=HELD,
                  max_iterations=200, tolerance=1e-9)
     assert np.all(np.diff(np.array(fit.record.objective)) >= -1e-8 * abs(fit.record.objective[-1]))
 
@@ -274,14 +276,18 @@ def test_the_em_s_mode_is_fit_reml_s() -> None:
 def test_the_fit_is_equivariant_to_each_instrument_s_scale_and_offset() -> None:
     rng = np.random.default_rng(12)
     y, *_ = _simulate(rng, instruments=6, items=200)
-    a = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((200, 0))), model=FULL, orientation=SUM, identification=HELD, max_iterations=400,
+    a = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((200, 0))), model=FULL, orientation=SUM,
+               identification=HELD, max_iterations=400,
                tolerance=1e-8)
     shift, stretch = rng.normal(size=(6, 1)), rng.uniform(0.1, 10, (6, 1))
-    b = pf.fit(pf.Panel.of(scores=y * stretch + shift, covariates=np.zeros((200, 0))), model=FULL, orientation=SUM, identification=HELD,
+    b = pf.fit(pf.Panel.of(scores=y * stretch + shift, covariates=np.zeros((200, 0))), model=FULL, orientation=SUM,
+               identification=HELD,
                max_iterations=400, tolerance=1e-8)
     va, vb = a.verdict(level=0.9), b.verdict(level=0.9)
-    assert np.allclose(va.score, vb.score, atol=1e-8)
-    assert np.allclose(va.reliability, vb.reliability, atol=1e-8)
+    # The same fit up to where the EM stops: a step's change below 1e-8 leaves it about 1e-8 / (1 - rate) from its
+    # fixed point, and the two paths, apart by rounding, stop at different points of that ball.
+    assert np.allclose(va.score, vb.score, atol=1e-6)
+    assert np.allclose(va.reliability, vb.reliability, atol=1e-6)
     assert np.allclose(b.loadings, a.loadings * stretch, rtol=1e-6)
     assert np.allclose(b.offsets, a.offsets * stretch[:, 0] + shift[:, 0], rtol=1e-6)
 
@@ -291,8 +297,10 @@ def test_the_orientation_is_the_caller_s() -> None:
     y, q, *_ = _simulate(rng, instruments=5, items=300)
     y[0] = -y[0]                                           # an error count: its scale runs against the quality
     panel = pf.Panel.of(scores=y, covariates=np.zeros((300, 0)))
-    up = pf.fit(panel, model=CLEAN, orientation=pf.PositiveOn(instrument=1), identification=HELD, max_iterations=300, tolerance=1e-8)
-    down = pf.fit(panel, model=CLEAN, orientation=pf.PositiveOn(instrument=0), identification=HELD, max_iterations=300, tolerance=1e-8)
+    up = pf.fit(panel, model=CLEAN, orientation=pf.PositiveOn(instrument=1), identification=HELD, max_iterations=300,
+                tolerance=1e-8)
+    down = pf.fit(panel, model=CLEAN, orientation=pf.PositiveOn(instrument=0), identification=HELD,
+                  max_iterations=300, tolerance=1e-8)
     assert np.corrcoef(up.verdict(level=0.9).score, q)[0, 1] > 0.95
     assert np.allclose(down.verdict(level=0.9).score, -up.verdict(level=0.9).score)
     assert up.loadings[0, 0] < 0 < up.loadings[1, 0]
@@ -303,7 +311,8 @@ def test_the_orientation_is_the_caller_s() -> None:
 def test_loadings_noise_and_the_quality_are_recovered() -> None:
     rng = np.random.default_rng(14)
     y, q, lam, sig, scale = _simulate(rng, instruments=12, items=3000)
-    fit = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((3000, 0))), model=FULL, orientation=SUM, identification=HELD,
+    fit = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((3000, 0))), model=FULL, orientation=SUM,
+                 identification=HELD,
                  max_iterations=1000, tolerance=1e-7)
     assert fit.record.converged
     assert np.allclose(fit.loadings[:, 0] / scale, lam, rtol=0.06)
@@ -322,7 +331,8 @@ def test_item_difficulty_is_recovered() -> None:
     lam, sig = rng.uniform(0.6, 1.2, f), rng.uniform(0.3, 0.6, f)
     q, log_d = rng.normal(size=n), rng.normal(0, 0.7, n)
     y = lam[:, None] * q + sig[:, None] * np.exp(log_d / 2) * rng.normal(size=(f, n))
-    fit = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((n, 0))), model=FULL, orientation=SUM, identification=HELD, max_iterations=1000,
+    fit = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((n, 0))), model=FULL, orientation=SUM,
+                 identification=HELD, max_iterations=1000,
                  tolerance=1e-7)
     assert fit.state.difficulty.sd == pytest.approx(0.7, rel=0.15)
     assert np.corrcoef(fit.state.difficulty.log_d, log_d)[0, 1] > 0.6
@@ -351,7 +361,8 @@ def test_the_contamination_s_propensities_are_recovered() -> None:
     f, n = 15, 2000
     a, b = rng.normal(0, 1.0, f), rng.normal(0, 1.0, n)
     y, broken, oracle = _contaminated(rng, a=a, b=b, c=-3.0, items=n)
-    fit = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((n, 0))), model=FULL, orientation=SUM, identification=HELD, max_iterations=1000,
+    fit = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((n, 0))), model=FULL, orientation=SUM,
+                 identification=HELD, max_iterations=1000,
                  tolerance=1e-7)
     con = fit.state.contamination
     assert np.corrcoef(con.a, a)[0, 1] > 0.9
@@ -373,7 +384,8 @@ def test_a_broken_instrument_is_charged_to_the_instrument() -> None:
     y, _, _ = _contaminated(rng, a=np.zeros(f), b=np.zeros(n), c=-30.0, items=n)
     broken = rng.uniform(size=n) < 0.4
     y[3, broken] = rng.normal(size=int(broken.sum())) * y[3].std()
-    fit = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((n, 0))), model=FULL, orientation=SUM, identification=HELD, max_iterations=1000,
+    fit = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((n, 0))), model=FULL, orientation=SUM,
+                 identification=HELD, max_iterations=1000,
                  tolerance=1e-7)
     v = fit.verdict(level=0.9)
     assert v.propensity[3] == pytest.approx(0.4, abs=0.08)
@@ -392,7 +404,8 @@ def test_an_instrument_broken_everywhere_has_no_reliability() -> None:
     f, n = 10, 1000
     y, _, _ = _contaminated(rng, a=np.zeros(f), b=np.zeros(n), c=-30.0, items=n)
     y[3] = rng.normal(size=n) * y[3].std()
-    v = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((n, 0))), model=FULL, orientation=SUM, identification=HELD, max_iterations=1000,
+    v = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((n, 0))), model=FULL, orientation=SUM, identification=HELD,
+               max_iterations=1000,
                tolerance=1e-7).verdict(level=0.9)
     assert v.reliability[3] < 0.02 < 0.5 < np.delete(v.reliability, 3).min()
     assert np.abs(v.item_propensity).max() < 0.1
@@ -407,11 +420,13 @@ def test_an_item_that_defeats_every_instrument_is_charged_to_the_item() -> None:
     y, _, _ = _contaminated(rng, a=np.zeros(f), b=np.zeros(n), c=-30.0, items=n)
     bad = np.arange(30)
     y[:, bad] = rng.normal(size=(f, len(bad))) * y.std(axis=1, keepdims=True)
-    fit = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((n, 0))), model=FULL, orientation=SUM, identification=HELD, max_iterations=1000,
+    fit = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((n, 0))), model=FULL, orientation=SUM,
+                 identification=HELD, max_iterations=1000,
                  tolerance=1e-7)
     v = fit.verdict(level=0.9)
     good = np.setdiff1d(np.arange(n), bad)
-    assert max(_auc(v.difficulty[bad], v.difficulty[good]), _auc(v.item_propensity[bad], v.item_propensity[good])) > 0.95
+    assert max(_auc(v.difficulty[bad], v.difficulty[good]), _auc(v.item_propensity[bad],
+                                                                 v.item_propensity[good])) > 0.95
     assert v.propensity.max() < 0.01
     assert np.median(v.confidence[bad]) < 0.6 * np.median(v.confidence[good])
 
@@ -434,7 +449,8 @@ def _camps_and_scatter(rng: np.random.Generator, *, camps: bool, items: int = 20
 def test_two_camps_are_conflict_and_a_scatter_is_difficulty() -> None:
     y, camp, scatter = _camps_and_scatter(np.random.default_rng(19), camps=True)
     n = y.shape[1]
-    fit = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((n, 0))), model=FULL_RESIDUAL, orientation=SUM, identification=HELD,
+    fit = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((n, 0))), model=FULL_RESIDUAL, orientation=SUM,
+                 identification=HELD,
                  max_iterations=2000, tolerance=1e-6)
     ident = fit.identification()
     assert ident is not None and ident.identified
@@ -451,7 +467,8 @@ def test_two_camps_are_conflict_and_a_scatter_is_difficulty() -> None:
 def test_a_panel_with_no_persistent_structure_reports_conflict_not_identified() -> None:
     y, _, scatter = _camps_and_scatter(np.random.default_rng(20), camps=False)
     n = y.shape[1]
-    fit = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((n, 0))), model=FULL_RESIDUAL, orientation=SUM, identification=HELD,
+    fit = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((n, 0))), model=FULL_RESIDUAL, orientation=SUM,
+                 identification=HELD,
                  max_iterations=2000, tolerance=1e-6)
     ident = fit.identification()
     assert ident is not None and not ident.identified
@@ -464,7 +481,8 @@ def test_a_panel_with_no_persistent_structure_reports_conflict_not_identified() 
 
 def test_a_one_factor_model_reports_conflict_not_identified() -> None:
     y, _, _ = _camps_and_scatter(np.random.default_rng(21), camps=True)
-    fit = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((y.shape[1], 0))), model=FULL, orientation=SUM, identification=HELD,
+    fit = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((y.shape[1], 0))), model=FULL, orientation=SUM,
+                 identification=HELD,
                  max_iterations=500, tolerance=1e-6)
     assert fit.identification() is None
     assert isinstance(fit.verdict(level=0.9).conflict, pf.NotIdentified)
@@ -562,12 +580,14 @@ def test_the_panel_and_the_fit_are_validated() -> None:
         pf.TwoWayContamination(start_rate=0.0, start_spread=1.0)
     panel = pf.Panel.of(scores=np.random.default_rng(0).normal(size=(3, 20)), covariates=np.zeros((20, 0)))
     with pytest.raises(ValueError, match="at least 4 instruments"):
-        pf.fit(panel, model=pf.Model(residual=3, noise=pf.Clean(), difficulty=pf.Homogeneous()), orientation=SUM, identification=HELD,
+        pf.fit(panel, model=pf.Model(residual=3, noise=pf.Clean(), difficulty=pf.Homogeneous()), orientation=SUM,
+               identification=HELD,
                max_iterations=10, tolerance=1e-6)
     with pytest.raises(ValueError, match="2 folds"):
         pf.HeldOutItems(folds=1, seed=0)
     with pytest.raises(ValueError, match="level"):
-        pf.fit(panel, model=CLEAN, orientation=SUM, identification=HELD, max_iterations=10, tolerance=1e-6).verdict(level=1.0)
+        pf.fit(panel, model=CLEAN, orientation=SUM, identification=HELD, max_iterations=10,
+               tolerance=1e-6).verdict(level=1.0)
 
 
 # -- the full posterior ---------------------------------------------------------------------------------------------------
