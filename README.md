@@ -183,11 +183,11 @@ monotone in lambda, so a stated lambda between is a legitimate setting. An estim
 dominated by a fixed one and is not offered (spec §8, decision 10).
 
 ```python
-from epistemetry.panel import POOLING, first_order_anomaly, lower_tail
+from epistemetry.panel import POOLING, TailFraction, first_order_anomaly, lower_tail
 
 r = first_order_anomaly(z, scope=POOLING)        # z: (F, N, C) scores on a common scale
 # r.reliability (F,N)  r.score (F,N,C) two_way_spike of |z - median of the others|  r.identification_gap (F,N)
-t = lower_tail(z, resamples=200, seed=0, threshold=0.0)
+t = lower_tail(z, resamples=200, seed=0, threshold=2.0, statistic=TailFraction())
 # t.suspicion (F,): how far each instrument's per-group reliability falls below its level and the group's, in its own
 # bootstrap sds -- a second instrument readout beside the weights: good on ceilings, weak on uniform breakage
 ```

@@ -16,8 +16,8 @@ relational one's:
   `noise_floor_incl`, scoped alike, and `identification_gap` is the width between them, as for the relational form.
 
 `lower_tail` is a second instrument readout beside the weights, for failures that show group by group: an
-instrument's per-group correlation with its reference, in Fisher z, against what its own level and the group predict,
-in units of its bootstrapped sampling sd. It is good on ceilings and weak on uniform breakage, which its level
+instrument's per-group correlation with its reference, in Fisher z, against what its own level and the group predict
+(a two-way random-effects decomposition, its variance components by EM), in units of its bootstrapped sampling sd. It is good on ceilings and weak on uniform breakage, which its level
 absorbs (GeoffChurch/a benchmark, `results/two_way.md`): it is beside the weights, not a replacement for them.
 
 numpy only.
@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from typing import Protocol, runtime_checkable
 
 import numpy as np
 
@@ -96,23 +97,53 @@ def first_order_anomaly(values: Float[np.ndarray, "F N C"], *, scope: Reliabilit
                              noise_floor_incl=_floors(v, incl, scope))
 
 
+@runtime_checkable
+class TailStatistic(Protocol):
+    """How an instrument's standardised deviations d (N,) become its suspicion, beyond the caller's threshold t."""
+
+    def suspicion(self, d: np.ndarray, *, threshold: float) -> np.ndarray: ...   # (F, N) -> (F,), NaN-aware
+
+
+@dataclass(frozen=True, kw_only=True)
+class SquaredExcess:
+    """The mean over groups of max(-d - t, 0)^2: how far below, weighted by how far. It reads a few very low groups
+    strongly, so it is the sharper statistic where an instrument's failing groups are few and deep (on the bench's
+    ceilings, SummEval 0.99 and WMT22 en-ru 0.83 at t = 0), and the less stable where a few cells have a small
+    bootstrap variance (en-de 0.49)."""
+
+    def suspicion(self, d: np.ndarray, *, threshold: float) -> np.ndarray:
+        return np.asarray(np.nanmean(np.maximum(-d - threshold, 0.0) ** 2, axis=1))
+
+
+@dataclass(frozen=True, kw_only=True)
+class TailFraction:
+    """The fraction of groups with d < -t: how often below, whatever the depth. The steadier statistic (on the bench's
+    ceilings at t = 2: en-de 0.79, en-ru 0.78, SummEval 0.93), and the coarser where failures are few."""
+
+    def suspicion(self, d: np.ndarray, *, threshold: float) -> np.ndarray:
+        return np.asarray(np.nanmean(np.where(np.isfinite(d), (d < -threshold).astype(float), np.nan), axis=1))
+
+
 @dataclass(frozen=True, eq=False, kw_only=True)
 class LowerTail:
     """`lower_tail`'s output. Not comparable with `==`: it holds arrays."""
 
-    suspicion: Float[np.ndarray, "F"]     #: the mean over groups of max(-deviation - threshold, 0)^2
+    suspicion: Float[np.ndarray, "F"]     #: the tail statistic of each instrument's deviations
     deviation: Float[np.ndarray, "F N"]   #: (z - level - group) / sqrt(variance); NaN where it is no information
     level: Float[np.ndarray, "F"]         #: each instrument's level, in Fisher z
-    group: Float[np.ndarray, "N"]         #: each group's effect, mean 0 over the groups with a defined cell
-    variance: Float[np.ndarray, "F N"]    #: the bootstrapped sampling variance of each per-group Fisher-z correlation
+    group: Float[np.ndarray, "N"]         #: each group's effect (its BLUP)
+    group_variance: float                 #: the group effects' variance s^2
+    heterogeneity: Float[np.ndarray, "F"]   #: each instrument's variance tau_f^2 across groups beyond sampling noise
+    variance: Float[np.ndarray, "F N"]    #: the bootstrapped sampling variance; NaN where undefined
     threshold: float
 
 
 def _bootstrap_variance(values: np.ndarray, reference: np.ndarray, *, resamples: int, seed: int) -> np.ndarray:
     """(F, N) the variance over `resamples` resamples of each group's candidates (with replacement) of each
-    instrument's Fisher-z correlation with its reference. The reference of a cell is the median of the other
-    instruments' scores of that cell, which no other candidate enters, so recomputing it in a resample is
-    re-indexing it."""
+    instrument's Fisher-z correlation with its reference; NaN where fewer than half the resamples define one (a
+    resample that scores every drawn candidate alike, on either side, has no correlation and is left out). The
+    reference of a cell is the median of the other instruments' scores of that cell, which no other candidate enters,
+    so recomputing it in a resample is re-indexing it."""
     F, N, C = values.shape
     idx = np.random.default_rng(seed).integers(0, C, (N, resamples, C))
     out = np.empty((F, N))
@@ -123,36 +154,75 @@ def _bootstrap_variance(values: np.ndarray, reference: np.ndarray, *, resamples:
         zz = values[:, g[:, None, None], sel]                            # (F, G, B, C)
         rr = reference[:, g[:, None, None], sel]
         rho = weighted_pearson_rows(zz[..., None, :], rr, np.ones_like(rr))[..., 0]
-        out[:, g] = np.var(np.arctanh(np.clip(rho, -FISHER_BOUND, FISHER_BOUND)), axis=-1, ddof=1)
+        undefined = (np.ptp(zz, axis=-1) == 0) | (np.ptp(rr, axis=-1) == 0)
+        zb = np.where(undefined, np.nan, np.arctanh(np.clip(rho, -FISHER_BOUND, FISHER_BOUND)))
+        enough = (~undefined).sum(axis=-1) >= max(2, resamples // 2)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            out[:, g] = np.where(enough, np.nanvar(np.where(enough[..., None], zb, 0.0), axis=-1, ddof=1), np.nan)
     return out
 
 
-def _two_way_fit(z: np.ndarray, w: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """The weighted least-squares fit of z (F, N) on an instrument level and a group effect, weights `w` (0 for a
-    cell with no data): the normal equations with the group effects eliminated, solved for the levels (the system is
-    singular along a common shift, so its minimum-norm solution), and the shift fixed by the group effects' mean 0."""
-    W_g = w.sum(axis=0)
-    has = W_g > 0
-    inv = np.where(has, 1.0 / np.where(has, W_g, 1.0), 0.0)
-    wz = w * z
-    A = np.diag(w.sum(axis=1)) - (w * inv) @ w.T
-    b = wz.sum(axis=1) - (w * inv) @ wz.sum(axis=0)
-    level = np.linalg.lstsq(A, b, rcond=None)[0]
-    group = np.where(has, (wz - w * level[:, None]).sum(axis=0) * inv, 0.0)
-    shift = group[has].mean() if has.any() else 0.0
-    return level + shift, np.where(has, group - shift, 0.0)
+#: The variance components' EM (`_two_way_fit`) stops when no variance moves by more than this, relative, in a step,
+#: or after `_EM_STEPS` steps. Numerical settings of an exact fixed point, not modelling choices.
+_EM_TOLERANCE = 1e-10
+_EM_STEPS = 10_000
 
 
-def lower_tail(values: Float[np.ndarray, "F N C"], *, resamples: int, seed: int, threshold: float) -> LowerTail:
+@dataclass(frozen=True, eq=False, kw_only=True)
+class _TwoWay:
+    level: np.ndarray     # (F,) mu_f, generalised least squares
+    group: np.ndarray     # (N,) the BLUP of gamma_g
+    group_var: float      # s^2
+    heterogeneity: np.ndarray   # (F,) tau_f^2
+
+
+def _two_way_fit(z: np.ndarray, v: np.ndarray, ok: np.ndarray) -> _TwoWay:
+    """z_fg = mu_f + gamma_g + delta_fg + e_fg, e ~ N(0, v_fg) known, gamma_g ~ N(0, s^2) a group effect common to every
+    instrument, delta_fg ~ N(0, tau_f^2) the instrument's own heterogeneity across groups, mu fixed: the variance
+    components by EM to their maximum-likelihood fixed point, mu by generalised least squares given them, gamma its
+    BLUP. Given the variances the groups are independent, each group's covariance diag(tau^2 + v) + s^2 11' inverted
+    by Sherman-Morrison. Cells not `ok` are missing."""
+    F, N = z.shape
+    zf = np.where(ok, z, 0.0)
+    vf = np.where(ok, v, 1.0)
+    s, tau2 = 0.1, np.full(F, 0.1)
+    for _ in range(_EM_STEPS):
+        w = np.where(ok, 1.0 / (tau2[:, None] + vf), 0.0)
+        sw = w.sum(axis=0)
+        c = s / (1.0 + s * sw)
+        A = np.diag(w.sum(axis=1)) - (w * c) @ w.T
+        b = (w * zf).sum(axis=1) - (w * c) @ (w * zf).sum(axis=0)
+        mu = np.linalg.lstsq(A, b, rcond=None)[0]
+        r = np.where(ok, zf - mu[:, None], 0.0)
+        wr = (w * r).sum(axis=0)
+        vinv_r = w * r - w * (c * wr)[None, :]                            # V_g^-1 r_g
+        gamma = s * vinv_r.sum(axis=0)
+        gamma_var = s / (1.0 + s * sw)
+        delta = tau2[:, None] * vinv_r
+        delta_var = tau2[:, None] - tau2[:, None] ** 2 * (w - c[None, :] * w ** 2)
+        s_new = float(np.mean(gamma ** 2 + gamma_var))
+        counts = ok.sum(axis=1)
+        tau_new = np.where(ok, delta ** 2 + delta_var, 0.0).sum(axis=1) / np.maximum(counts, 1)
+        moved = max(abs(s_new - s) / max(s, 1e-300), float(np.max(np.abs(tau_new - tau2) / np.maximum(tau2, 1e-300))))
+        s, tau2 = s_new, tau_new
+        if moved <= _EM_TOLERANCE:
+            break
+    return _TwoWay(level=mu, group=gamma, group_var=s, heterogeneity=tau2)
+
+
+def lower_tail(values: Float[np.ndarray, "F N C"], *, resamples: int, seed: int, threshold: float,
+               statistic: TailStatistic) -> LowerTail:
     """The standardised lower tail of each instrument's per-group reliability (this module's docstring).
 
     d_fg = (z_fg - level_f - group_g) / sqrt(v_fg): z_fg the Fisher-z correlation of instrument f with the median of
     the others over group g's candidates, v_fg its variance over `resamples` bootstrap resamples of those candidates
-    (from `seed`), and level_f and group_g the weighted least-squares fit of z on instrument and group with weights
-    1/v. An instrument's suspicion is the mean over groups of max(-d - `threshold`, 0)^2: how far, in its own sampling
-    units, it falls below what its level and the group predict, beyond `threshold` sds. A cell whose bootstrap
-    variance is at most `VARIANCE_FLOOR` (a group whose candidates every resample scores alike) is left out of the
-    fit and the mean."""
+    (from `seed`), and level_f and group_g the two-way random-effects decomposition of z (`_two_way_fit`: an
+    instrument level, a group effect common to every instrument, and the instrument's own heterogeneity across
+    groups, v the known sampling variance), the group effect its BLUP. An instrument's suspicion is `statistic` of its
+    deviations beyond `threshold` sds below what its level and the group predict (`SquaredExcess`, `TailFraction`;
+    neither dominates on the bench, so both are offered and the choice is the caller's). A cell whose bootstrap
+    variance is undefined or at most `VARIANCE_FLOOR` (a group the instrument, or its reference, scores alike) is left
+    out of the fit and the mean."""
     v = np.asarray(values, dtype=float)
     if v.ndim != 3:
         raise ValueError(f"values are (instruments, groups, candidates), got shape {v.shape}")
@@ -162,11 +232,11 @@ def lower_tail(values: Float[np.ndarray, "F N C"], *, resamples: int, seed: int,
         raise ValueError(f"the threshold must be finite, got {threshold}")
     reference = loo_median(v, axis=0)
     z = np.arctanh(np.clip(_group_correlation(v, reference), -FISHER_BOUND, FISHER_BOUND))
-    var = _bootstrap_variance(v, reference, resamples=resamples, seed=seed)
-    ok = var > VARIANCE_FLOOR
-    w = np.where(ok, 1.0 / np.where(ok, var, 1.0), 0.0)
-    level, group = _two_way_fit(np.where(ok, z, 0.0), w)
+    constant = (np.ptp(v, axis=-1) == 0) | (np.ptp(reference, axis=-1) == 0)   # no correlation to read
+    var = np.where(constant, np.nan, _bootstrap_variance(v, reference, resamples=resamples, seed=seed))
+    ok = np.isfinite(var) & (np.where(np.isfinite(var), var, 0.0) > VARIANCE_FLOOR)
+    fit = _two_way_fit(z, np.where(ok, var, 1.0), ok)
     with np.errstate(invalid="ignore", divide="ignore"):
-        d = np.where(ok, (z - level[:, None] - group[None, :]) / np.sqrt(var), np.nan)
-    suspicion = np.nanmean(np.maximum(-d - threshold, 0.0) ** 2, axis=1)
-    return LowerTail(suspicion=suspicion, deviation=d, level=level, group=group, variance=var, threshold=threshold)
+        d = np.where(ok, (z - fit.level[:, None] - fit.group[None, :]) / np.sqrt(np.where(ok, var, 1.0)), np.nan)
+    return LowerTail(suspicion=statistic.suspicion(d, threshold=threshold), deviation=d, level=fit.level, group=fit.group,
+                     group_variance=fit.group_var, heterogeneity=fit.heterogeneity, variance=var, threshold=threshold)

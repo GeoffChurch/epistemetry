@@ -23,7 +23,15 @@ from epistemetry.panel.aggregate import (
     moment_prior,
 )
 from epistemetry.panel.anchor import anchored_confirm, forward_accuracy
-from epistemetry.panel.first_order import FirstOrderAnomaly, LowerTail, first_order_anomaly, lower_tail
+from epistemetry.panel.first_order import (
+    FirstOrderAnomaly,
+    LowerTail,
+    SquaredExcess,
+    TailFraction,
+    TailStatistic,
+    first_order_anomaly,
+    lower_tail,
+)
 from epistemetry.panel.coherence import (
     CollisionFidelityEstimator,
     Fidelity,
@@ -88,6 +96,9 @@ __all__ = [
     # epistemetry.panel.first_order
     "FirstOrderAnomaly",
     "LowerTail",
+    "SquaredExcess",
+    "TailFraction",
+    "TailStatistic",
     "first_order_anomaly",
     "lower_tail",
     # epistemetry.panel.spectral

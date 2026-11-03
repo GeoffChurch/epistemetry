@@ -11,6 +11,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from epistemetry.panel import first_order as fo
 from epistemetry.panel import (
     AUDITING,
     POOLING,
@@ -20,6 +21,8 @@ from epistemetry.panel import (
     first_order_anomaly,
     frame_reliability,
     loo_median,
+    SquaredExcess,
+    TailFraction,
     lower_tail,
     relational_anomaly,
     row_discrepancy_loo,
@@ -169,7 +172,7 @@ def _ceiling(z: np.ndarray, f: int, fraction: float) -> np.ndarray:
 def test_lower_tail_finds_a_ceiling_instrument() -> None:
     for seed in range(4):
         z = _ceiling(_grouped_panel(seed, F=8, N=120, C=10), f=2, fraction=0.6)
-        lt = lower_tail(z, resamples=100, seed=0, threshold=0.0)
+        lt = lower_tail(z, resamples=100, seed=0, threshold=0.0, statistic=SquaredExcess())
         assert isinstance(lt, LowerTail)
         assert int(np.argmax(lt.suspicion)) == 2, (seed, lt.suspicion)
         assert np.all(np.isfinite(lt.suspicion)) and lt.suspicion.max() < 10.0
@@ -177,35 +180,48 @@ def test_lower_tail_finds_a_ceiling_instrument() -> None:
 
 def test_lower_tail_is_deterministic_in_its_seed_and_its_settings_are_required() -> None:
     z = _panel(10)
-    a = lower_tail(z, resamples=50, seed=3, threshold=0.0)
-    b = lower_tail(z, resamples=50, seed=3, threshold=0.0)
+    a = lower_tail(z, resamples=50, seed=3, threshold=0.0, statistic=SquaredExcess())
+    b = lower_tail(z, resamples=50, seed=3, threshold=0.0, statistic=SquaredExcess())
     np.testing.assert_array_equal(a.suspicion, b.suspicion)
     with pytest.raises(TypeError):
-        lower_tail(z, resamples=50, seed=3)  # type: ignore[call-arg]
+        lower_tail(z, resamples=50, seed=3, threshold=0.0)  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        lower_tail(z, resamples=50, seed=3, statistic=SquaredExcess())  # type: ignore[call-arg]
 
 
 def test_lower_tail_deviation_is_standardised_by_the_bootstrap_variance() -> None:
     z = _panel(11)
-    lt = lower_tail(z, resamples=80, seed=1, threshold=0.0)
-    F, N, C = z.shape
+    lt = lower_tail(z, resamples=80, seed=1, threshold=0.0, statistic=SquaredExcess())
     ref = loo_median(z, axis=0)
     rho = weighted_pearson_rows(z[..., None, :], ref, np.ones_like(ref))[..., 0]
     zhat = np.arctanh(np.clip(rho, -1 + 1e-6, 1 - 1e-6))
     expected = (zhat - lt.level[:, None] - lt.group[None, :]) / np.sqrt(lt.variance)
     np.testing.assert_allclose(lt.deviation, expected, rtol=0, atol=1e-12)
-    # The fixed effects are the weighted least-squares fit of zhat on instrument and group, weights 1 / v:
-    # at the solution the weighted residuals sum to zero along both margins.
-    w = 1.0 / lt.variance
-    resid = zhat - lt.level[:, None] - lt.group[None, :]
-    np.testing.assert_allclose((w * resid).sum(axis=1), 0.0, atol=1e-8)
-    np.testing.assert_allclose((w * resid).sum(axis=0), 0.0, atol=1e-8)
-    assert abs(lt.group.mean()) < 1e-12
+
+
+def test_the_two_way_fit_recovers_simulated_components() -> None:
+    rng = np.random.default_rng(13)
+    F, N = 10, 3000
+    tau = np.linspace(0.05, 0.6, F)
+    mu = rng.normal(1.0, 0.3, F)
+    v = rng.uniform(0.05, 0.3, (F, N))
+    z = (mu[:, None] + 0.4 * rng.normal(size=(1, N)) + tau[:, None] * rng.normal(size=(F, N))
+         + np.sqrt(v) * rng.normal(size=(F, N)))
+    fit = fo._two_way_fit(z, v, np.ones((F, N), dtype=bool))
+    assert abs(np.sqrt(fit.group_var) - 0.4) < 0.03
+    assert np.corrcoef(np.sqrt(fit.heterogeneity), tau)[0, 1] > 0.98
+    np.testing.assert_allclose(fit.level - fit.level.mean(), mu - mu.mean(), atol=0.03)
 
 
 def test_the_threshold_only_counts_deviations_beyond_it() -> None:
     z = _panel(12)
-    t0 = lower_tail(z, resamples=40, seed=0, threshold=0.0)
-    t2 = lower_tail(z, resamples=40, seed=0, threshold=2.0)
-    np.testing.assert_allclose(t0.suspicion, np.nanmean(np.maximum(-t0.deviation, 0.0) ** 2, axis=1))
-    np.testing.assert_allclose(t2.suspicion, np.nanmean(np.maximum(-t2.deviation - 2.0, 0.0) ** 2, axis=1))
-    assert np.all(t2.suspicion <= t0.suspicion)
+    for stat in (SquaredExcess(), TailFraction()):
+        t0 = lower_tail(z, resamples=40, seed=0, threshold=0.0, statistic=stat)
+        t2 = lower_tail(z, resamples=40, seed=0, threshold=2.0, statistic=stat)
+        np.testing.assert_array_equal(t0.deviation, t2.deviation)
+        assert np.all(t2.suspicion <= t0.suspicion)
+    d = t0.deviation
+    np.testing.assert_allclose(lower_tail(z, resamples=40, seed=0, threshold=1.0, statistic=SquaredExcess()).suspicion,
+                               np.nanmean(np.maximum(-d - 1.0, 0.0) ** 2, axis=1))
+    np.testing.assert_allclose(lower_tail(z, resamples=40, seed=0, threshold=1.0, statistic=TailFraction()).suspicion,
+                               np.nanmean(np.where(np.isfinite(d), (d < -1.0).astype(float), np.nan), axis=1))
