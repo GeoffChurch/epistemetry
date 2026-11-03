@@ -180,7 +180,7 @@ for pooling instruments into an aggregate, ties or beats the best baseline on ev
 length-biased instrument, at the cost of partial-breakage and ceiling detection; `AUDITING` (lambda = 0, the per-group
 floor), for auditing instruments, finds partial breakage and ceilings and is blind to length bias. The trade-off is
 monotone in lambda, so a stated lambda between is a legitimate setting. An estimated strength (empirical Bayes) was
-dominated by a fixed one and is not offered (spec §8, decision 10).
+dominated by a fixed one and is not offered (spec §8, decision 11).
 
 ```python
 from epistemetry.panel import POOLING, TailFraction, first_order_anomaly, lower_tail

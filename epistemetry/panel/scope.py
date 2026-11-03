@@ -32,7 +32,7 @@ An estimated strength was tried and dropped: the empirical-Bayes shrinkage of ea
 instrument's level (v/(v + tau^2) with v = 1/(C - 3); and corrected, with a bootstrapped v and a two-way random-effects
 decomposition that shrinks only the instrument-by-group effect) is dominated by a fixed lambda: the corrected one is
 significantly better than lambda = 0.5 on none of 54 measured cells, and lambda = 0.5 better on 13
-(a benchmark `results/eb_dominance/summary.csv`; the panel-evaluation spec, section 8, decision 10).
+(a benchmark `results/eb_dominance/summary.csv`; the panel-evaluation spec, section 8, decision 11).
 """
 from __future__ import annotations
 
