@@ -174,22 +174,54 @@ class NotCalibrated:
     reason: str
 
 
-def _canonical(loadings: np.ndarray, noise: np.ndarray, *, reference: np.ndarray | None) -> np.ndarray:
-    """The loadings rotated so that L' Psi^-1 L is diagonal and descending (Psi = diag noise), each column's sign the
-    one closer to `reference`'s column (the previous iterate's, so an eigenvector's arbitrary sign never flips a column
-    between iterations), or with no reference its largest entry positive. The likelihood is the same under any rotation
-    of the latents (their prior is N(0, I)), so the quality is identified only by a convention: this one, maximum
-    likelihood factor analysis's, makes it the common factor that explains the most, and each residual factor the
-    next, uncorrelated with it in the noise's metric. Which way the quality points is the `Orientation`'s."""
-    m = loadings.T @ (loadings / noise[:, None])
+@dataclass(frozen=True, kw_only=True)
+class Families:
+    """Declared families of instruments (the caller's: metrics of one family share errors, COMET's variants among
+    WMT22's metrics), each with a residual factor of its own that loads on its members only, beside the free residual
+    factors over every instrument (`Model.residual`). A family's shared errors then go into its factor rather than into
+    conflict, which reads only the free residual factors, and into the confidence's count of independent evidence. A
+    family needs three members (two members' shared error cannot be told from their own noise), and no instrument
+    belongs to two. `Families(members=())` declares none. Never inferred: which instruments share a family is a fact
+    about where they came from, which the panel's scores alone cannot be trusted to say."""
+
+    members: tuple[tuple[int, ...], ...]
+
+    def __post_init__(self) -> None:
+        seen: set[int] = set()
+        for family in self.members:
+            if len(set(family)) != len(family) or len(family) < 3:
+                raise ValueError(f"a family needs at least three distinct instruments, got {family}")
+            if seen & set(family):
+                raise ValueError(f"instruments {sorted(seen & set(family))} are in two families")
+            seen |= set(family)
+
+
+def _canonical(loadings: np.ndarray, noise: np.ndarray, *, free: Sequence[int],
+               reference: np.ndarray | None) -> tuple[np.ndarray, np.ndarray]:
+    """The loadings with their free columns (the quality's and the free residual factors'; a declared family's column
+    loads on its members only, so no rotation moves it) rotated so that L_free' Psi^-1 L_free is diagonal and descending
+    (Psi = diag noise), each free column's sign the one closer to `reference`'s column (the previous iterate's, so an
+    eigenvector's arbitrary sign never flips a column between iterations), or with no reference its largest entry
+    positive; and the orthogonal rotation R (D x D) applied, the new loadings L R. The likelihood is the same under any
+    rotation of the free latents (their prior is N(0, I)), so the quality is identified only by a convention: this one,
+    maximum likelihood factor analysis's, makes it the common factor that explains the most, and each free residual
+    factor the next, uncorrelated with it in the noise's metric. Which way the quality points is the `Orientation`'s."""
+    idx = np.asarray(free, dtype=np.int64)
+    block = loadings[:, idx]
+    m = block.T @ (block / noise[:, None])
     vals, vecs = np.linalg.eigh((m + m.T) / 2)
-    out = loadings @ vecs[:, ::-1]
+    turn = vecs[:, ::-1].copy()
+    out = block @ turn
     for k in range(out.shape[1]):
-        flip = (float(out[:, k] @ reference[:, k]) < 0 if reference is not None
+        flip = (float(out[:, k] @ reference[:, idx[k]]) < 0 if reference is not None
                 else out[int(np.argmax(np.abs(out[:, k]))), k] < 0)
         if flip:
-            out[:, k] = -out[:, k]
-    return np.asarray(out)
+            out[:, k], turn[:, k] = -out[:, k], -turn[:, k]
+    rotation = np.eye(loadings.shape[1])
+    rotation[np.ix_(idx, idx)] = turn
+    rotated = loadings.copy()
+    rotated[:, idx] = out
+    return rotated, rotation
 
 
 class _Laplace(NamedTuple):
@@ -487,17 +519,44 @@ class PositiveOn:
 
 @dataclass(frozen=True, kw_only=True)
 class Model:
-    """The model's structure: its residual rank K (the residual factors over every instrument; 0 for none), its noise
-    and its difficulty, each resolved here once. Conflict is the item's weight on the residual factors, so a model of
-    rank 0 cannot report it (the spec's "Contested is not hard")."""
+    """The model's structure: its residual rank K (the free residual factors over every instrument; 0 for none), its
+    declared families (each a residual factor on its members only), its noise and its difficulty, each resolved here
+    once. Conflict is the item's weight on the free residual factors, so a model of rank 0 cannot report it (the spec's
+    "Contested is not hard"), whatever families it declares."""
 
     residual: int
+    families: Families
     noise: Clean | TwoWayContamination
     difficulty: Homogeneous | ItemDifficulty
 
     def __post_init__(self) -> None:
         if self.residual < 0:
             raise ValueError(f"the residual rank is a number of factors, at least 0; got {self.residual}")
+
+    @property
+    def latents(self) -> int:
+        """D: the quality, each family's factor, then the free residual factors."""
+        return 1 + len(self.families.members) + self.residual
+
+    @property
+    def free(self) -> tuple[int, ...]:
+        """The latents' columns no declared pattern fixes: the quality's and the free residual factors'."""
+        return (0, *range(1 + len(self.families.members), self.latents))
+
+    @property
+    def conflicting(self) -> tuple[int, ...]:
+        """The free residual factors' columns, the ones conflict reads."""
+        return tuple(range(1 + len(self.families.members), self.latents))
+
+    def pattern(self, instruments: int) -> np.ndarray:
+        """(F, D) bool: which latents each instrument loads on (every free one; its family's, if it has one)."""
+        out = np.zeros((instruments, self.latents), dtype=bool)
+        out[:, list(self.free)] = True
+        for k, family in enumerate(self.families.members):
+            if min(family) < 0 or max(family) >= instruments:
+                raise ValueError(f"family {family} names an instrument outside 0..{instruments - 1}")
+            out[list(family), 1 + k] = True
+        return out
 
 
 # -- the exact posterior given the responsibilities ---------------------------------------------------------------------
@@ -539,8 +598,8 @@ def _posterior(panel: Panel, *, loadings: Float[np.ndarray, "F D"], w: Float[np.
     wl = np.einsum("fd,fn,f->nd", loadings, w, lam, optimize=True)                  # L' W_i lambda
     g[:, :, k:] = wl[:, :, None] * x[:, None, :]
     chol = np.linalg.cholesky(lam_mat)
-    # Lambda_i^-1 once per item (D is 1 + K, a handful), then products: two batched triangular-blind solves per use
-    # cost 18% of an EM step on WMT22 en-de.
+    # Lambda_i^-1 once per item (D is 1 + families + K, a handful), then products: two batched triangular-blind solves
+    # per use cost 18% of an EM step on WMT22 en-de.
     lam_inv = _cho_inverse(chol)
     h = lam_inv @ g                                                  # Lambda_i^-1 G_i
     # A' W A summed over items, then less G' Lambda^-1 G.
@@ -680,20 +739,28 @@ def _bound(state: _State, panel: Panel, *, noise: Noise) -> float:
 
 
 def _start(panel: Panel, model: Model) -> _State:
-    """Deterministic starts from the data: the loadings the first 1 + K principal directions of the standardised
-    scores' covariance (an unscored cell read as 0, the instrument's mean), each scaled by the root of its eigenvalue,
-    and the noise what is left of each instrument's variance (at least a tenth of it)."""
+    """Deterministic starts from the data: the free loadings the first 1 + K principal directions of the standardised
+    scores' covariance (an unscored cell read as 0, the instrument's mean), each scaled by the root of its eigenvalue;
+    each family's the first principal direction of what is left within the family; and the noise what is left of each
+    instrument's variance (at least a tenth of it)."""
     y = panel.y
     d = 1 + model.residual
     if d > panel.instruments:
         raise ValueError(f"{model.residual} residual factors and the quality need at least {d} instruments, "
                          f"the panel has {panel.instruments}")
+    pattern = model.pattern(panel.instruments)
     counts = np.maximum(panel.observed.astype(float) @ panel.observed.T.astype(float), 1.0)
     r = (y @ y.T) / counts
     vals, vecs = np.linalg.eigh(r)
-    loadings = vecs[:, ::-1][:, :d] * np.sqrt(np.maximum(vals[::-1][:d], 1e-6))[None, :]
+    loadings = np.zeros(pattern.shape)
+    loadings[:, list(model.free)] = vecs[:, ::-1][:, :d] * np.sqrt(np.maximum(vals[::-1][:d], 1e-6))[None, :]
+    rest = r - loadings @ loadings.T
+    for k, family in enumerate(model.families.members):
+        idx = list(family)
+        v, u = np.linalg.eigh(rest[np.ix_(idx, idx)])
+        loadings[idx, 1 + k] = u[:, -1] * math.sqrt(max(float(v[-1]), 1e-6))
     noise = np.maximum(np.diag(r) - (loadings ** 2).sum(axis=1), 0.1)
-    return _State(loadings=_canonical(loadings, noise, reference=None), noise=noise,
+    return _State(loadings=_canonical(loadings, noise, free=model.free, reference=None)[0], noise=noise,
                   difficulty=model.difficulty.start(panel),
                   contamination=model.noise.start(panel))
 
@@ -703,7 +770,8 @@ def _expected_square(panel: Panel, mom: _Moments) -> np.ndarray:
     return np.where(panel.observed, (panel.y - mom.mean) ** 2 + mom.variance, 0.0)
 
 
-def _maximise_structure(state: _State, panel: Panel, post: _Posterior) -> tuple[_State, np.ndarray]:
+def _maximise_structure(state: _State, panel: Panel, post: _Posterior, *, model: Model
+                        ) -> tuple[_State, np.ndarray]:
     """The loadings and noise variances: for each instrument, the regression of its scores on the latents, with its
     offset and the latents both integrated (the joint posterior's moments, the offset's covariance with each latent
     included), weighted by each cell's clean share over its difficulty. Also the rotation R the convention applied
@@ -718,7 +786,12 @@ def _maximise_structure(state: _State, panel: Panel, post: _Posterior) -> tuple[
     mm = np.einsum("fn,nde->fde", omega, second)
     bb = (np.einsum("fn,nd->fd", omega * (panel.y - a_mean[:, None]), post.mean)
           - np.einsum("fn,fnd->fd", omega, ca))
-    loadings = np.linalg.solve(mm, bb[:, :, None])[:, :, 0]
+    # Each instrument regresses on the latents its pattern lets it load on: off the pattern its row and column are the
+    # identity's and its right-hand side 0, so the solve leaves the loading there exactly 0.
+    pattern = model.pattern(f_count)
+    both = pattern[:, :, None] & pattern[:, None, :]
+    mm = np.where(both, mm, np.eye(mm.shape[1])[None])
+    loadings = np.linalg.solve(mm, np.where(pattern, bb, 0.0)[:, :, None])[:, :, 0]
     res = panel.y - a_mean[:, None] - loadings @ post.mean.T
     e2 = (res ** 2 + a_var[:, None] + np.einsum("fd,nde,fe->fn", loadings, post.cov, loadings, optimize=True)
           + 2 * np.einsum("fnd,fd->fn", ca, loadings))
@@ -728,9 +801,7 @@ def _maximise_structure(state: _State, panel: Panel, post: _Posterior) -> tuple[
     if panel.covariates.shape[1] == 0:
         # Without covariates every rotation of the latents is the same model: fix the conventional one. With them, the
         # covariates' effects on the quality's mean are what tell it from the residual factors.
-        rotated = _canonical(loadings, noise, reference=state.loadings)
-        rotation = np.linalg.lstsq(loadings, rotated, rcond=None)[0]
-        loadings = rotated
+        loadings, rotation = _canonical(loadings, noise, free=model.free, reference=state.loadings)
     return state._replace(loadings=loadings, noise=noise), rotation
 
 
@@ -760,7 +831,7 @@ def _step(state: _State, panel: Panel, model: Model) -> _State:
     log_clean = -0.5 * (np.log(2 * math.pi * v) + _expected_square(panel, mom) / v)
     r = model.noise.responsibilities(state.contamination, panel=panel, log_clean=log_clean)
     new = state._replace(contamination=state.contamination._replace(r=r))
-    new, rotation = _maximise_structure(new, panel, post)
+    new, rotation = _maximise_structure(new, panel, post, model=model)
     # The difficulties' residuals at the new loadings: the posterior's moments are the E-step's, rotated with them.
     mom = _moments(_rotated(post, rotation), loadings=new.loadings)
     e2 = _expected_square(panel, mom)
@@ -1095,8 +1166,8 @@ def fit(panel: Panel, *, model: Model, orientation: Orientation, identification:
 #: nominal: they hold the loadings at their mode, whose scale is known only to about 1/sqrt(2N), which moves every
 #: score by about |q| / sqrt(2N), and on some panels the mode is a degenerate one (an instrument's noise at its floor,
 #: the cells disagreeing with it charged to contamination) with intervals a tenth the width they need.
-MODE_INTERVALS = NotCalibrated(reason="the mode's intervals hold its hyperparameters fixed and covered below nominal at "
-                                      "every panel size measured (90%: 0.58-0.89); read intervals from a posterior "
+MODE_INTERVALS = NotCalibrated(reason="the mode's intervals hold its hyperparameters fixed and covered below nominal "
+                                      "at every panel size measured (90%: 0.58-0.89); read intervals from a posterior "
                                       "that passed its MixingGate (sample, sample_gated)")
 
 
@@ -1206,14 +1277,16 @@ class PanelFit:
         ident = self.identification()
         if ident is not None and not ident.identified and self.nested is not None:
             return self.nested._verdict(level=level, conflict=NotIdentified(
-                reason=f"by {ident.rule}, the residual factors gain {ident.gain:.3g}, not more than {ident.threshold:.3g}:"
+                reason=f"by {ident.rule}, the residual factors gain {ident.gain:.3g}, not more than "
+                       f"{ident.threshold:.3g}:"
                        " the disagreement has no persistent structure, so the rank-0 fit is read"))
         if ident is None:
             return self._verdict(level=level, conflict=NotIdentified(
                 reason="the model has no residual factor, so every disagreement is difficulty"))
         post = self._post
-        return self._verdict(level=level, conflict=(post.mean[:, 1:] ** 2
-                                                    + np.diagonal(post.cov, axis1=1, axis2=2)[:, 1:]).sum(axis=1))
+        cols = list(self.model.conflicting)
+        return self._verdict(level=level, conflict=(post.mean[:, cols] ** 2
+                                                    + np.diagonal(post.cov, axis1=1, axis2=2)[:, cols]).sum(axis=1))
 
     def _verdict(self, *, level: float, conflict: Float[np.ndarray, "N"] | NotIdentified) -> PanelVerdict:
         panel, st = self.panel, self.state
@@ -1241,7 +1314,8 @@ class PanelFit:
             return None
         rule, gain, threshold, se = self.decided
         post = self._post
-        e2 = (post.mean[:, 1:] ** 2 + np.diagonal(post.cov, axis1=1, axis2=2)[:, 1:]).sum(axis=1)
+        cols = list(self.model.conflicting)
+        e2 = (post.mean[:, cols] ** 2 + np.diagonal(post.cov, axis1=1, axis2=2)[:, cols]).sum(axis=1)
         log_d = self.state.difficulty.log_d
         corr = (float(np.corrcoef(e2, np.exp(log_d))[0, 1]) if isinstance(self.model.difficulty, ItemDifficulty)
                 and np.std(log_d) > 0 and np.std(e2) > 0 else math.nan)
@@ -1370,7 +1444,10 @@ class _Layout(NamedTuple):
 
     instruments: int
     items: int
-    latents: int                                 #: D = 1 + K
+    latents: int                                 #: D = 1 + families + K
+    free: tuple[int, ...]                        #: the quality's and the free residual factors' columns
+    conflicting: tuple[int, ...]                 #: the free residual factors' columns
+    pattern: np.ndarray                          #: (F, D) bool, which latents each instrument loads on
     covariates: int
     difficulty: bool
     contamination: bool
@@ -1405,7 +1482,7 @@ def _cells(layout: _Layout, prior: PanelPrior, panel: Panel, x: np.ndarray) -> d
     # The rescaled loadings and sheared offsets (`_log_density`): L = L~ / s(delta), alpha = alpha~ - L mean(delta).
     centred = delta - delta.mean(axis=0)
     spread = np.sqrt((centred ** 2).mean(axis=0))
-    lmat = v["loadings"].reshape(f, d) / spread[None, :]
+    lmat = np.where(layout.pattern, v["loadings"].reshape(f, d) / spread[None, :], 0.0)
     alpha = v["alpha"] - lmat @ delta.mean(axis=0)
     eta = alpha[:, None] + lmat @ z.T
     log_v = 2 * v["log_sigma"][:, None] + np.zeros((1, n))
@@ -1468,14 +1545,19 @@ def _log_density_at(layout: _Layout, prior: PanelPrior, panel: Panel, x: np.ndar
     g_alpha = g_eta.sum(axis=1) - alpha / prior.offset_sd ** 2
     lp += float(-0.5 * ((alpha / prior.offset_sd) ** 2).sum())
     lp += float(-0.5 * ((lmat / prior.loading_sd) ** 2).sum()) - f * float(np.log(spread).sum())
+    # An off-pattern entry of L~ reaches neither the likelihood nor the loadings' prior: a standard normal keeps the
+    # sampler's target proper there (it is drawn from that and read by nothing).
+    off = ~layout.pattern.ravel()
+    lp += float(-0.5 * (v["loadings"][off] ** 2).sum())
     mean_delta = v["delta"].reshape(n, d).mean(axis=0)
     g_l = g_eta @ z - np.outer(g_alpha, mean_delta) - lmat / prior.loading_sd ** 2
     grads["alpha"] = g_alpha
-    grads["loadings"] = (g_l / spread[None, :]).ravel()
+    grads["loadings"] = np.where(layout.pattern, g_l / spread[None, :], 0.0).ravel()
     g_z = g_eta.T @ lmat
     through_spread = -(g_l * lmat).sum(axis=0) / spread - f / spread        # d/ds_k of the loadings' and Jacobian's
     grads["delta"] = (g_z - (lmat.T @ g_alpha)[None, :] / n + centred * (through_spread / (n * spread))[None,
                                                                                                         :]).ravel()
+    grads["loadings"] = grads["loadings"] - np.where(layout.pattern.ravel(), 0.0, v["loadings"])
     grads["beta"] = panel.covariates.T @ g_z[:, 0]
     grads["log_sigma"] = 2 * g_logv.sum(axis=1)
     if layout.difficulty:
@@ -1521,7 +1603,8 @@ def _log_density_at(layout: _Layout, prior: PanelPrior, panel: Panel, x: np.ndar
 
 
 def _layout(panel: Panel, model: Model) -> _Layout:
-    return _Layout(instruments=panel.instruments, items=panel.items, latents=1 + model.residual,
+    return _Layout(instruments=panel.instruments, items=panel.items, latents=model.latents, free=model.free,
+                   conflicting=model.conflicting, pattern=model.pattern(panel.instruments),
                    covariates=panel.covariates.shape[1], difficulty=isinstance(model.difficulty, ItemDifficulty),
                    contamination=isinstance(model.noise, TwoWayContamination))
 
@@ -1641,10 +1724,8 @@ class PanelPosterior:
             lmat, z = cells["loadings"], cells["z"]
             noise = np.exp(2 * v["log_sigma"])
             if lay.covariates == 0:
-                rot = _canonical(lmat, noise, reference=None)
-                rotation = np.linalg.lstsq(lmat, rot, rcond=None)[0]
-                z = z @ np.linalg.inv(rotation).T
-                lmat = rot
+                lmat, rotation = _canonical(lmat, noise, free=lay.free, reference=None)
+                z = z @ rotation
             if self.orientation.flipped(lmat[:, 0]):
                 lmat, z = lmat.copy(), z.copy()
                 lmat[:, 0], z[:, 0] = -lmat[:, 0], -z[:, 0]
@@ -1662,9 +1743,9 @@ class PanelPosterior:
                 prop, item = np.zeros(f), np.zeros(n)
             if lay.difficulty:
                 spreads["difficulty"].append(math.exp(float(v["log_sd_d"][0])))
-            if d > 1:
-                spreads["residual"].append(math.sqrt(float(np.mean(lmat[:, 1:] ** 2))))
-            for k, val in (("q", z[:, 0]), ("e", (z[:, 1:] ** 2).sum(axis=1)), ("t", t), ("l", lmat),
+            if lay.conflicting:
+                spreads["residual"].append(math.sqrt(float(np.mean(lmat[:, list(lay.conflicting)] ** 2))))
+            for k, val in (("q", z[:, 0]), ("e", (z[:, list(lay.conflicting)] ** 2).sum(axis=1)), ("t", t), ("l", lmat),
                            ("ls", v["log_sigma"]), ("rel", rel), ("prop", prop), ("b", item),
                            ("anom", np.where(panel.observed, 1 - cells["share"], np.nan))):
                 out[k].append(val)
@@ -1689,7 +1770,7 @@ class PanelPosterior:
         propensities and every scored cell's anomaly."""
         dr, lay = self._drawn, self.layout
         out = {"quality": dr.quality, "reliability": dr.reliability}
-        if lay.latents > 1:
+        if lay.conflicting:
             out["conflict"] = dr.conflict
         if lay.difficulty:
             out["difficulty"] = dr.log_d
@@ -1728,19 +1809,21 @@ class PanelPosterior:
         return diagnose(quantities, self.divergences)
 
     def _prior_spreads(self) -> dict[str, np.ndarray]:
-        """Draws of each spread from its prior: the penalised-complexity exponentials directly, the residual factor's (the root mean square
-        of its canonical loadings) by simulating loadings and noise from their priors and canonicalising them."""
+        """Draws of each spread from its prior: the penalized-complexity exponentials directly, the residual factor's (the
+        root mean square of its canonical loadings) by simulating loadings and noise from their priors and canonicalising
+        them."""
         rng = np.random.default_rng(np.random.SeedSequence([self.seed, 1]))
         pr, lay = self.prior, self.layout
         out = {"difficulty": rng.exponential(1 / pr.difficulty.rate, PRIOR_DRAWS),
                "instrument propensity": rng.exponential(1 / pr.instrument_propensity.rate, PRIOR_DRAWS),
                "item propensity": rng.exponential(1 / pr.item_propensity.rate, PRIOR_DRAWS)}
-        if lay.latents > 1:
+        if lay.conflicting:
             rms = np.empty(PRIOR_DRAWS)
             for j in range(PRIOR_DRAWS):
-                lmat = rng.normal(0, pr.loading_sd, (lay.instruments, lay.latents))
+                lmat = np.where(lay.pattern, rng.normal(0, pr.loading_sd, (lay.instruments, lay.latents)), 0.0)
                 noise = np.exp(2 * rng.normal(pr.log_noise_mean, pr.log_noise_sd, lay.instruments))
-                rms[j] = math.sqrt(float(np.mean(_canonical(lmat, noise, reference=None)[:, 1:] ** 2)))
+                rotated = _canonical(lmat, noise, free=lay.free, reference=None)[0]
+                rms[j] = math.sqrt(float(np.mean(rotated[:, list(lay.conflicting)] ** 2)))
             out["residual"] = rms
         return out
 
@@ -1775,7 +1858,7 @@ class PanelPosterior:
         q = flat(dr.quality)
         lo, hi = np.quantile(q, [0.5 - level / 2, 0.5 + level / 2], axis=0)
         conflict: Float[np.ndarray, "N"] | NotIdentified = (
-            flat(dr.conflict).mean(axis=0) if self.layout.latents > 1
+            flat(dr.conflict).mean(axis=0) if self.layout.conflicting
             else NotIdentified(reason="the model has no residual factor, so every disagreement is difficulty"))
         return PanelVerdict(score=q.mean(axis=0), lower=lo, upper=hi, level=level, confidence=1 / q.var(axis=0),
                             conflict=conflict, difficulty=np.exp(flat(dr.log_d)).mean(axis=0),
@@ -1786,7 +1869,7 @@ class PanelPosterior:
     def conflict_difficulty_correlation(self) -> float:
         """The posterior correlation of |e_i|^2 with d_i, averaged over items (the spec's check of how far this panel
         tells conflict from difficulty: near 1, one readout); NaN for a model without both."""
-        if self.layout.latents == 1 or not self.layout.difficulty:
+        if not self.layout.conflicting or not self.layout.difficulty:
             return math.nan
         dr = self._drawn
         e = dr.conflict.reshape(-1, self.layout.items)

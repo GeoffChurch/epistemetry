@@ -27,10 +27,11 @@ from epistemetry.models.lgm import CarryAll, Design, ExactGaussian, fit_reml
 from epistemetry.models.likelihoods import Components, GaussianMixture, KnownVariance, VarianceFunction
 from epistemetry.stats.records import revive
 
-CLEAN = pf.Model(residual=0, noise=pf.Clean(), difficulty=pf.Homogeneous())
-FULL = pf.Model(residual=0, noise=pf.TwoWayContamination(start_rate=0.05, start_spread=1.0),
+NO_FAMILIES = pf.Families(members=())
+CLEAN = pf.Model(residual=0, families=NO_FAMILIES, noise=pf.Clean(), difficulty=pf.Homogeneous())
+FULL = pf.Model(residual=0, families=NO_FAMILIES, noise=pf.TwoWayContamination(start_rate=0.05, start_spread=1.0),
                 difficulty=pf.ItemDifficulty(start_spread=0.5))
-FULL_RESIDUAL = pf.Model(residual=1, noise=FULL.noise, difficulty=FULL.difficulty)
+FULL_RESIDUAL = pf.Model(residual=1, families=NO_FAMILIES, noise=FULL.noise, difficulty=FULL.difficulty)
 SUM = pf.LoadingsSumPositive()
 HELD = pf.HeldOutItems(folds=5, seed=0)
 
@@ -238,7 +239,7 @@ def test_where_the_em_is_exact_its_objective_never_falls(residual: int) -> None:
     y, *_ = _simulate(rng, instruments=8, items=300, residual=np.repeat([0.6, -0.6], 4))
     y[rng.uniform(size=y.shape) < 0.1] = np.nan
     fit = pf.fit(pf.Panel.of(scores=y, covariates=rng.normal(size=(300, 1))),
-                 model=pf.Model(residual=residual, noise=pf.Clean(),
+                 model=pf.Model(residual=residual, families=NO_FAMILIES, noise=pf.Clean(),
                                 difficulty=pf.Homogeneous()), orientation=SUM, identification=HELD,
                  max_iterations=200, tolerance=1e-9)
     assert np.all(np.diff(np.array(fit.record.objective)) >= -1e-8 * abs(fit.record.objective[-1]))
@@ -497,7 +498,7 @@ def test_a_held_out_item_s_score_is_its_exact_predictive_density_in_a_clean_mode
     y, *_ = _simulate(rng, instruments=6, items=80, residual=np.repeat([0.5, -0.5], 3))
     y[1, 70] = y[4, 75] = np.nan
     panel = pf.Panel.of(scores=y, covariates=rng.normal(size=(80, 1)))
-    model = pf.Model(residual=1, noise=pf.Clean(), difficulty=pf.Homogeneous())
+    model = pf.Model(residual=1, families=NO_FAMILIES, noise=pf.Clean(), difficulty=pf.Homogeneous())
     train, test = pf._items(panel, np.arange(60)), pf._items(panel, np.arange(60, 80))
     state, _ = pf._em(train, model=model, max_iterations=300, tolerance=1e-8)
     scores = pf._held_out_scores(train, state, test, model)
@@ -565,6 +566,75 @@ def test_the_difficulties_are_centred_so_the_noise_and_difficulty_scale_ridge_is
     assert abs(float(new.difficulty.log_d.mean())) < 1e-12
 
 
+FAMILIES = pf.Families(members=((0, 1, 2, 3), (4, 5, 6, 7)))
+
+
+def _families_panel(rng: np.random.Generator, *, camps: bool, items: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """12 instruments, two families of four sharing an error factor on every item (sd 0.5 a member, a metric family's
+    persistent shared error), four independent; on 200 items a fixed half of the instruments, chosen across the
+    families, reads high and the other half low (camps), and on 200 more every instrument scatters with the same total
+    variance."""
+    f, n = 12, items
+    lam, sig = rng.uniform(0.6, 1.2, f), rng.uniform(0.3, 0.6, f)
+    y = lam[:, None] * rng.normal(size=n) + sig[:, None] * rng.normal(size=(f, n))
+    for family in FAMILIES.members:
+        y[list(family)] += 0.5 * rng.normal(size=n)[None, :]
+    camp, scatter = np.arange(200), np.arange(200, 400)
+    if camps:
+        side = np.where(np.isin(np.arange(f), (0, 1, 4, 5, 8, 9)), 1.0, -1.0)
+        y[:, camp] += side[:, None] * rng.choice([-1.0, 1.0], len(camp))[None, :]
+    y[:, scatter] += rng.normal(size=(f, len(scatter)))
+    return y, camp, scatter
+
+
+FAMILY_RESIDUAL = pf.Model(residual=1, families=FAMILIES, noise=FULL.noise, difficulty=FULL.difficulty)
+
+
+def test_with_families_declared_conflict_recovers_camps_that_cross_them() -> None:
+    y, camp, scatter = _families_panel(np.random.default_rng(32), camps=True, items=2000)
+    fit = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((y.shape[1], 0))), model=FAMILY_RESIDUAL, orientation=SUM,
+                 identification=HELD, max_iterations=2000, tolerance=1e-6)
+    ident = fit.identification()
+    assert ident is not None and ident.identified
+    v = fit.verdict(level=0.9)
+    assert not isinstance(v.conflict, pf.NotIdentified)
+    rest = np.arange(400, y.shape[1])
+    assert _auc(v.conflict[camp], v.conflict[scatter]) > 0.99 and _auc(v.conflict[camp], v.conflict[rest]) > 0.99
+    assert _auc(v.difficulty[scatter], v.difficulty[camp]) > 0.95
+    # Each family's factor loads on its members only.
+    lf = fit.state.loadings
+    assert np.all(lf[4:, 1] == 0.0) and np.all(lf[:4, 2] == 0.0) and np.all(lf[8:, 1:3] == 0.0)
+
+
+def test_with_families_but_no_camps_conflict_is_not_identified_where_undeclared_families_take_the_residual() -> None:
+    y, _, _ = _families_panel(np.random.default_rng(33), camps=False, items=1000)
+    panel = pf.Panel.of(scores=y, covariates=np.zeros((y.shape[1], 0)))
+    # An unsupported residual factor converges slowly (it drifts toward one instrument's own noise); the rule's decision
+    # is what is read here, and 600 steps settle it.
+    declared = pf.fit(panel, model=FAMILY_RESIDUAL, orientation=SUM, identification=HELD, max_iterations=600,
+                      tolerance=1e-6)
+    ident = declared.identification()
+    assert ident is not None and not ident.identified
+    assert isinstance(declared.verdict(level=0.9).conflict, pf.NotIdentified)
+    # Undeclared, the families are persistent structure, and a free residual factor takes them: held-out items accept
+    # it, and conflict would read the families' shared errors (the harness's finding on WMT22, its metric families).
+    undeclared = pf.fit(panel, model=FULL_RESIDUAL, orientation=SUM, identification=HELD, max_iterations=600,
+                        tolerance=1e-6).identification()
+    assert undeclared is not None and undeclared.identified
+
+
+def test_families_are_validated() -> None:
+    with pytest.raises(ValueError, match="three distinct"):
+        pf.Families(members=((0, 1),))
+    with pytest.raises(ValueError, match="two families"):
+        pf.Families(members=((0, 1, 2), (2, 3, 4)))
+    panel = pf.Panel.of(scores=np.random.default_rng(0).normal(size=(4, 30)), covariates=np.zeros((30, 0)))
+    with pytest.raises(ValueError, match="outside"):
+        pf.fit(panel, model=pf.Model(residual=0, families=pf.Families(members=((1, 2, 7),)), noise=pf.Clean(),
+                                     difficulty=pf.Homogeneous()),
+               orientation=SUM, identification=HELD, max_iterations=10, tolerance=1e-6)
+
+
 # -- validation ----------------------------------------------------------------------------------------------------------
 
 def test_the_panel_and_the_fit_are_validated() -> None:
@@ -575,13 +645,13 @@ def test_the_panel_and_the_fit_are_validated() -> None:
     with pytest.raises(ValueError, match="linearly independent"):
         pf.Panel.of(scores=np.random.default_rng(0).normal(size=(3, 5)), covariates=np.ones((5, 1)))
     with pytest.raises(ValueError, match="residual rank"):
-        pf.Model(residual=-1, noise=pf.Clean(), difficulty=pf.Homogeneous())
+        pf.Model(residual=-1, families=NO_FAMILIES, noise=pf.Clean(), difficulty=pf.Homogeneous())
     with pytest.raises(ValueError, match="probability"):
         pf.TwoWayContamination(start_rate=0.0, start_spread=1.0)
     panel = pf.Panel.of(scores=np.random.default_rng(0).normal(size=(3, 20)), covariates=np.zeros((20, 0)))
     with pytest.raises(ValueError, match="at least 4 instruments"):
-        pf.fit(panel, model=pf.Model(residual=3, noise=pf.Clean(), difficulty=pf.Homogeneous()), orientation=SUM,
-               identification=HELD,
+        pf.fit(panel, model=pf.Model(residual=3, families=NO_FAMILIES, noise=pf.Clean(),
+                                     difficulty=pf.Homogeneous()), orientation=SUM, identification=HELD,
                max_iterations=10, tolerance=1e-6)
     with pytest.raises(ValueError, match="2 folds"):
         pf.HeldOutItems(folds=1, seed=0)
@@ -600,7 +670,10 @@ PRIOR = pf.PanelPrior(offset_sd=2.0, loading_sd=1.0, covariate_sd=1.0, log_noise
 
 
 @pytest.mark.parametrize("model", [CLEAN, FULL, FULL_RESIDUAL,
-                                   pf.Model(residual=1, noise=pf.Clean(), difficulty=FULL.difficulty)])
+                                   pf.Model(residual=1, families=NO_FAMILIES, noise=pf.Clean(),
+                                            difficulty=FULL.difficulty),
+                                   pf.Model(residual=1, families=pf.Families(members=((0, 1, 2),)), noise=FULL.noise,
+                                            difficulty=FULL.difficulty)])
 @pytest.mark.parametrize("covariates", [0, 2])
 def test_the_log_posterior_s_gradient_is_exact(model: pf.Model, covariates: int) -> None:
     panel = _small_panel(22, missing=True, covariates=covariates)

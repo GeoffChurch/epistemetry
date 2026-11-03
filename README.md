@@ -243,7 +243,9 @@ inference; and one instance with inference of its own, the fitted panel model (`
   with a negative weight). With every value positive it is the `GroupedSpread`, bit for bit.
 - `panel_fit`: the jointly fitted first-order panel model, `E-fit`. Instrument f's score of item i is
   alpha_f + lambda_f q_i + sum_k u_fk e_ki + eps_fi: the item's quality q_i (optionally shifted by item covariates), K
-  low-rank residual factors over the instruments (disagreement that persists across items), and a noise that is clean,
+  low-rank residual factors over the instruments (disagreement that persists across items), a factor per declared
+  family of instruments loading on its members only (`Families`, the caller's: a metric family's shared errors, which
+  would otherwise take the free residual), and a noise that is clean,
   N(0, sigma_f^2 d_i) with the item's difficulty d_i, or with probability sigmoid(a_f + b_i + c) the instrument's own
   marginal (a broken reading). It is a latent Gaussian model in this part's grammar (the quality and each residual
   factor an item factor with a `Loading` by instrument, the offsets flat, the noise a `GaussianMixture`), and the tests
@@ -259,7 +261,8 @@ inference; and one instance with inference of its own, the fitted panel model (`
   nominal at every panel size measured, so its `lower` and `upper` are `NotCalibrated`. `PanelFit.loo(g)` predicts
   instrument g from the others as an exact conditional of the one fit. **Conflict is not difficulty**: a fixed half of
   the instruments high and the other half low is conflict, a scatter of the same variance with no axis is difficulty
-  (AUC 0.999 each way on a simulated panel). Whether the panel supports a residual factor is the `identification`
+  (AUC 0.999 each way on a simulated panel), and conflict reads only the free residual factors, never a declared
+  family's. Whether the panel supports a residual factor is the `identification`
   rule `fit` is given: `HeldOutItems(folds=, seed=)` (the rank-K fit predicts held-out items' scores better than rank
   0) or `InformationCriterion()` (BIC against the rank-0 fit, cheaper); where it says no, conflict is `NotIdentified`
   and the verdict reads the rank-0 fit. The configuration the panel evaluation froze is rank 0 with contamination and
