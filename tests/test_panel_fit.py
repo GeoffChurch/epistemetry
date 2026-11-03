@@ -310,8 +310,8 @@ def test_loadings_noise_and_the_quality_are_recovered() -> None:
     assert np.allclose(fit.noise_sd / scale, sig, rtol=0.06)
     v = fit.verdict(level=0.95)
     assert np.corrcoef(v.score, q)[0, 1] > 0.98
-    # The intervals at the mode, at a panel this size: near nominal.
-    assert abs(float(np.mean((v.lower < q) & (q < v.upper))) - 0.95) < 0.015
+    # The mode gives no interval: its coverage was measured below nominal at every panel size tried.
+    assert v.lower is pf.MODE_INTERVALS and v.upper is pf.MODE_INTERVALS
     # No contamination and no difficulty in the data: both spreads at the floor, no cell charged.
     assert fit.state.difficulty.sd < 0.05 and np.nanmax(v.anomaly) < 0.01
 
@@ -508,6 +508,31 @@ def test_both_rules_identify_camps_and_neither_a_scatter() -> None:
                 assert abs(ident.gain) > 3 * ident.standard_error
 
 
+def test_an_instrument_s_noise_and_cells_are_held_at_its_resolution() -> None:
+    """An instrument whose scores sit on a grid (WMT22's MATESE: integer error counts, 74-88% of segments at zero) has
+    a clean component that can collapse onto its point mass, a density without bound: on WMT22 en-de the EM followed
+    it until a Cholesky failed. Its noise and every one of its cells' clean variances are held at its rounding
+    variance h^2 / 12, so a step from that collapse stays finite; a continuous instrument's floor is negligible."""
+    rng = np.random.default_rng(29)
+    f, n = 8, 400
+    y, q, *_ = _simulate(rng, instruments=f, items=n)
+    good = q > np.quantile(q, 0.22)
+    for k in (0, 1):
+        y[k] = np.where(good, 0.0, -np.minimum(rng.poisson(2.0, n) + 1, 25).astype(float))
+    panel = pf.Panel.of(scores=y, covariates=np.zeros((n, 0)))
+    h = 1.0 / panel.scale[:2]
+    assert np.allclose(panel.resolution[:2], h ** 2 / 12)
+    assert np.all(panel.resolution[2:] < 1e-6)
+    st = pf._start(panel, FULL)
+    collapsed = st._replace(noise=np.where(np.arange(f) < 2, 1e-12, st.noise),
+                            difficulty=st.difficulty._replace(log_d=np.full(n, -30.0)))
+    assert np.all(pf._cell_variance(collapsed, panel) >= panel.resolution[:, None])
+    new = pf._step(collapsed, panel, FULL)
+    assert np.all(new.noise >= panel.resolution) and np.all(np.isfinite(new.loadings))
+    fit = pf.fit(panel, model=FULL, orientation=SUM, identification=HELD, max_iterations=1000, tolerance=1e-6)
+    assert fit.record.converged and np.all(np.isfinite(fit.verdict(level=0.9).score))
+
+
 # -- validation ----------------------------------------------------------------------------------------------------------
 
 def test_the_panel_and_the_fit_are_validated() -> None:
@@ -568,6 +593,7 @@ def test_a_short_posterior_agrees_with_the_mode_and_reports_its_diagnostics() ->
     assert refused.value.failing == post.mixing(GATE)
     v = post.verdict(level=0.9, gate=pf.MixingGate(r_hat_max=math.inf, bulk_ess_min=0.0, max_divergences=10 ** 6))
     assert np.corrcoef(v.score, mode.verdict(level=0.9).score)[0, 1] > 0.95
+    assert not isinstance(v.lower, pf.NotCalibrated) and not isinstance(v.upper, pf.NotCalibrated)
     assert np.all(v.lower < v.score) and np.all(v.score < v.upper)
     assert not isinstance(v.conflict, pf.NotIdentified) and np.all(v.conflict >= 0)
     d = post.diagnostics()
@@ -618,7 +644,9 @@ def _from_prior(rng: np.random.Generator, *, instruments: int, items: int) -> tu
     pi = 1 / (1 + np.exp(-(s_a * rng.normal(size=f)[:, None] + s_b * rng.normal(size=n)[None, :] + c)))
     marginal = alpha[:, None] + rng.normal(size=(f, n)) * np.sqrt(lam ** 2 + sigma ** 2 * d.mean())[:, None]
     y = np.where(rng.uniform(size=(f, n)) < pi, marginal, y)
-    if lam.sum() < 0:                                     # the orientation the fit reports
+    # The orientation the fit reports: its loadings are on each instrument's standardised scale (each instrument one
+    # vote, whatever its units), so the truth is oriented by the standardised loadings' sum, not the raw loadings'.
+    if float((lam / y.std(axis=1)).sum()) < 0:
         q = -q
     return y, q
 
@@ -639,6 +667,7 @@ def test_the_posterior_s_intervals_cover_on_panels_drawn_from_the_prior() -> Non
                                attempts=2, sampling=pf.PanelSampling(chains=4, warmup=1000, draws=2000,
                                                                      target_accept=0.95, max_depth=10))
         v = post.verdict(level=0.9, gate=GATE)
+        assert not isinstance(v.lower, pf.NotCalibrated) and not isinstance(v.upper, pf.NotCalibrated)
         hits.append((v.lower < q) & (q < v.upper))
     coverage = float(np.mean(hits))
     assert 0.86 < coverage < 0.94

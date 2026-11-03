@@ -89,6 +89,19 @@ SPREAD_CAP = 10.0
 NEWTON_STEPS = 3
 
 
+def _rounding_variance(scores: np.ndarray) -> float:
+    """An instrument's scores read no finer than their own grid: h^2 / 12 for h the smallest gap between two of its
+    distinct scores (Sheppard's rounding variance), at least `NOISE_FLOOR`. Its noise variance is floored there (the
+    noise M-step), since a clean component that collapses onto a point mass of the scores (WMT22's MATESE scores 74-88%
+    of the en-de and en-ru segments at zero errors) has a density without bound as its variance falls, and the EM
+    follows it there until its precisions overflow. A continuous instrument's floor is negligible (1e-10 or below on
+    WMT22's other metrics); an integer-valued one's is its rounding (0.015 to 0.067 for MATESE, standardised)."""
+    distinct = np.unique(scores)
+    gaps = np.diff(distinct)
+    h = float(gaps.min()) if gaps.size else 0.0
+    return max(NOISE_FLOOR, h * h / 12.0)
+
+
 # -- the data -----------------------------------------------------------------------------------------------------------
 
 @dataclass(frozen=True, eq=False, kw_only=True)
@@ -102,6 +115,7 @@ class Panel:
     scale: Float[np.ndarray, "F"]                #: and its sd
     y: Float[np.ndarray, "F N"]                  #: standardised, 0 where not observed
     covariates: Float[np.ndarray, "N p"]         #: the items' covariates, centred (p = 0 for none)
+    resolution: Float[np.ndarray, "F"]           #: each instrument's rounding variance, standardised (`of`)
 
     @property
     def instruments(self) -> int:
@@ -138,7 +152,8 @@ class Panel:
         x = x - x.mean(axis=0, keepdims=True)
         if x.shape[1] and np.linalg.matrix_rank(x) < x.shape[1]:
             raise ValueError("the covariates, centred, are not linearly independent")
-        return cls(scores=s, observed=observed, centre=centre, scale=scale, y=y, covariates=x)
+        return cls(scores=s, observed=observed, centre=centre, scale=scale, y=y, covariates=x,
+                   resolution=np.array([_rounding_variance(y[f, observed[f]]) for f in range(len(s))]))
 
 
 # -- the model's choices, each a Strategy resolved where the caller is configured ----------------------------------------
@@ -147,6 +162,14 @@ class Panel:
 class NotIdentified:
     """A readout the fit cannot give on this panel, and why (never 0, never NaN by accident): conflict without a
     residual factor, or with one the panel's disagreement does not support."""
+
+    reason: str
+
+
+@dataclass(frozen=True, kw_only=True)
+class NotCalibrated:
+    """An interval the fit does not give, and why: the mode's intervals, which hold the hyperparameters at their mode,
+    measured below their nominal coverage at every panel size tried (`PanelFit.verdict`)."""
 
     reason: str
 
@@ -603,10 +626,18 @@ class _State(NamedTuple):
     contamination: _Contamination
 
 
+def _cell_variance(state: _State, panel: Panel) -> np.ndarray:
+    """Each cell's clean variance sigma_f^2 d_i, held at least the instrument's rounding variance (`Panel.resolution`):
+    an item whose only clean cells sit on a point mass of their instruments fits them exactly, and its difficulty then
+    falls without bound (to e^-28 on WMT22 en-de) unless the cell's variance is floored, not only the instrument's."""
+    v = state.noise[:, None] * np.exp(state.difficulty.log_d)[None, :]
+    return np.asarray(np.maximum(v, panel.resolution[:, None]))
+
+
 def _precision(state: _State, panel: Panel) -> np.ndarray:
     """Each cell's clean effective precision (1 - r_fi) / (sigma_f^2 d_i), 0 where not observed."""
     r = state.contamination.r
-    v = state.noise[:, None] * np.exp(state.difficulty.log_d)[None, :]
+    v = _cell_variance(state, panel)
     return np.where(panel.observed, (1.0 - r) / v, 0.0)
 
 
@@ -616,7 +647,7 @@ def _bound_cells(state: _State, panel: Panel, *, noise: Noise) -> np.ndarray:
     one untied): (F, N), 0 where not scored and everywhere for `Clean`."""
     o = panel.observed
     con = state.contamination
-    v = state.noise[:, None] * np.exp(state.difficulty.log_d)[None, :]
+    v = _cell_variance(state, panel)
     if not isinstance(noise, TwoWayContamination):
         return np.zeros(o.shape)
     r = con.r
@@ -682,7 +713,7 @@ def _maximise_structure(state: _State, panel: Panel, post: _Posterior) -> tuple[
     e2 = (res ** 2 + a_var[:, None] + np.einsum("fd,nde,fe->fn", loadings, post.cov, loadings)
           + 2 * np.einsum("fnd,fd->fn", ca, loadings))
     clean = np.where(panel.observed, 1.0 - r, 0.0).sum(axis=1)
-    noise = np.maximum(NOISE_FLOOR, (omega * e2).sum(axis=1) / clean)
+    noise = np.maximum(panel.resolution, (omega * e2).sum(axis=1) / clean)
     rotation = np.eye(loadings.shape[1])
     if panel.covariates.shape[1] == 0:
         # Without covariates every rotation of the latents is the same model: fix the conventional one. With them, the
@@ -701,6 +732,8 @@ class FitRecord(NamedTuple):
     iterations: int
     converged: bool
     objective: tuple[float, ...]
+    jumps_tried: int                             #: SQUAREM extrapolations attempted
+    jumps_kept: int                              #: and kept
 
 
 def _objective(state: _State, panel: Panel, model: Model) -> float:
@@ -713,7 +746,7 @@ def _step(state: _State, panel: Panel, model: Model) -> _State:
     responsibilities from it, then the loadings and noise, the difficulties and the propensities."""
     post = _posterior(panel, loadings=state.loadings, w=_precision(state, panel))
     mom = _moments(post, loadings=state.loadings)
-    v = state.noise[:, None] * np.exp(state.difficulty.log_d)[None, :]
+    v = _cell_variance(state, panel)
     log_clean = -0.5 * (np.log(2 * math.pi * v) + _expected_square(panel, mom) / v)
     r = model.noise.responsibilities(state.contamination, panel=panel, log_clean=log_clean)
     new = state._replace(contamination=state.contamination._replace(r=r))
@@ -765,7 +798,7 @@ def _unpack(x: np.ndarray, template: _State, panel: Panel, model: Model) -> _Sta
     b_ = EXTRAPOLATION_BOUND
     k = template.loadings.size
     loadings, x = x[:k].reshape(template.loadings.shape), x[k:]
-    noise, x = np.maximum(np.exp(np.clip(x[:f], -b_, b_)), NOISE_FLOOR), x[f:]
+    noise, x = np.maximum(np.exp(np.clip(x[:f], -b_, b_)), panel.resolution), x[f:]
     dif, con = template.difficulty, template.contamination
 
     def spread(v: float) -> float:
@@ -783,14 +816,21 @@ def _unpack(x: np.ndarray, template: _State, panel: Panel, model: Model) -> _Sta
 def _em(panel: Panel, *, model: Model, max_iterations: int, tolerance: float) -> tuple[_State, FitRecord]:
     """The EM, accelerated by SQUAREM (Varadhan and Roland 2008, the S3 step length): from a state, two EM steps give
     the residual r and its change v, the extrapolated state x0 - 2 alpha r + alpha^2 v (alpha = -|r| / |v|, at most
-    -1) is stabilised by one more EM step, and it is kept only where its objective is at least the two plain steps';
-    otherwise the two plain steps are. Where the EM is exact the objective so never falls. `max_iterations` counts EM
+    -1) is stabilised by one more EM step, and it is kept by the rule below; otherwise the two plain steps are. Where
+    the EM is exact the objective so never falls. `max_iterations` counts EM
     steps; the fit stops when one EM step moves nothing by more than `tolerance` (`_change`)."""
     state = _start(panel, model)
     trace: list[float] = []
     steps = 0
     converged = False
     longest = STEP_GROWTH
+    # Where the EM is exact (no mixture, no difficulty) its objective never falls, and a jump is kept only if it does
+    # not lower it. Elsewhere the objective holds Laplace and variational terms the steps do not climb exactly (on
+    # WMT22 en-de it falls along the plain EM path), and judged by it nearly every jump was refused (540 EM steps for
+    # 263 updates): there a jump is kept when one EM step from it moves the state less than the last plain step did,
+    # SQUAREM's fixed-point residual rule.
+    exact = isinstance(model.noise, Clean) and isinstance(model.difficulty, Homogeneous)
+    tried = kept = 0
     while steps < max_iterations:
         one = _step(state, panel, model)
         steps += 1
@@ -809,20 +849,25 @@ def _em(panel: Panel, *, model: Model, max_iterations: int, tolerance: float) ->
             alpha = max(min(-float(np.linalg.norm(r)) / nv, -1.0), -longest)
             if alpha < -1.0:
                 steps += 1
+                tried += 1
                 try:
                     with np.errstate(all="ignore"):
-                        jumped = _step(_unpack(x0 - 2 * alpha * r + alpha ** 2 * v, two, panel, model), panel, model)
+                        landed = _unpack(x0 - 2 * alpha * r + alpha ** 2 * v, two, panel, model)
+                        jumped = _step(landed, panel, model)
                         obj = _objective(jumped, panel, model)
+                        settled = _change(jumped, landed) <= _change(two, one)
                 except (np.linalg.LinAlgError, ValueError, FloatingPointError):
-                    obj = -math.inf
-                if math.isfinite(obj) and obj >= best_obj:
+                    obj, settled = -math.inf, False
+                if math.isfinite(obj) and (obj >= best_obj if exact else settled):
                     best, best_obj = jumped, obj
+                    kept += 1
                     longest *= STEP_GROWTH
                 else:
                     longest = max(1.0, longest / STEP_GROWTH)
         state = best
         trace.append(best_obj)
-    return state, FitRecord(iterations=steps, converged=converged, objective=tuple(trace))
+    return state, FitRecord(iterations=steps, converged=converged, objective=tuple(trace), jumps_tried=tried,
+                            jumps_kept=kept)
 
 
 def _rotated(post: _Posterior, rotation: np.ndarray) -> _Posterior:
@@ -887,7 +932,7 @@ def _held_out_scores(train: Panel, state: _State, test: Panel, model: Model) -> 
 
     for _ in range(HELD_OUT_STEPS):
         _, mean, var = marginal(st)
-        v = st.noise[:, None] * np.exp(st.difficulty.log_d)[None, :]
+        v = _cell_variance(st, test)
         e2 = np.where(test.observed, (test.y - mean) ** 2 + var, 0.0)
         log_clean = -0.5 * (np.log(2 * math.pi * v) + e2 / v)
         r = model.noise.responsibilities(st.contamination, panel=test, log_clean=log_clean)
@@ -1023,6 +1068,16 @@ def fit(panel: Panel, *, model: Model, orientation: Orientation, identification:
 
 # -- the readouts -------------------------------------------------------------------------------------------------------
 
+#: Why the mode gives no interval (measured 2026-11-02 on panels drawn from the prior: 6, 12 and 30 instruments by 30
+#: to 3000 items, 6 to 12 panels a cell). Its 90% intervals covered 0.58 to 0.89 and its 95% ones 0.62 to 0.93, never
+#: nominal: they hold the loadings at their mode, whose scale is known only to about 1/sqrt(2N), which moves every
+#: score by about |q| / sqrt(2N), and on some panels the mode is a degenerate one (an instrument's noise at its floor,
+#: the cells disagreeing with it charged to contamination) with intervals a tenth the width they need.
+MODE_INTERVALS = NotCalibrated(reason="the mode's intervals hold its hyperparameters fixed and covered below nominal at "
+                                      "every panel size measured (90%: 0.58-0.89); read intervals from a posterior "
+                                      "that passed its MixingGate (sample, sample_gated)")
+
+
 @dataclass(frozen=True, eq=False, kw_only=True)
 class PanelVerdict:
     """The panel's verdict on each item, and what it says of each instrument and cell: the arm `panel.Consensus` is
@@ -1037,8 +1092,8 @@ class PanelVerdict:
     scored). Not comparable with `==`: it holds arrays."""
 
     score: Float[np.ndarray, "N"]
-    lower: Float[np.ndarray, "N"]
-    upper: Float[np.ndarray, "N"]
+    lower: Float[np.ndarray, "N"] | NotCalibrated
+    upper: Float[np.ndarray, "N"] | NotCalibrated
     level: float
     confidence: Float[np.ndarray, "N"]
     conflict: Float[np.ndarray, "N"] | NotIdentified
@@ -1058,12 +1113,6 @@ class LooPrediction(NamedTuple):
     variance: Float[np.ndarray, "N"]
     quality: Float[np.ndarray, "N"]
     quality_variance: Float[np.ndarray, "N"]
-
-
-def _normal_quantile(p: float) -> float:
-    from scipy.stats import norm
-
-    return float(norm.ppf(p))
 
 
 @dataclass(frozen=True, eq=False, kw_only=True)
@@ -1124,8 +1173,10 @@ class PanelFit:
         return self.nested
 
     def verdict(self, *, level: float) -> PanelVerdict:
-        """Every readout at the mode of the selected fit (`selected`), the interval the central `level` one of q_i's
-        posterior (Gaussian given the responsibilities and the hyperparameters at their mode). Conflict is
+        """Every readout at the mode of the selected fit (`selected`). No interval (`MODE_INTERVALS`, `NotCalibrated`):
+        the mode's measured coverage is below nominal at every panel size tried; `confidence`, the posterior precision
+        of q_i at the mode, is a ranking of the items' certainty, not a calibrated variance. `level` is recorded with
+        the verdict and checked, so a caller states it for the verdict a posterior gives. Conflict is
         `NotIdentified` for a model with no residual factor, and for one whose residual factors the panel does not
         support (the scores then the rank-0 fit's)."""
         if not 0 < level < 1:
@@ -1146,7 +1197,6 @@ class PanelFit:
         panel, st = self.panel, self.state
         post = self._post
         sd = np.sqrt(post.cov[:, 0, 0])
-        z = _normal_quantile(0.5 + level / 2)
         score = post.mean[:, 0]
         con = st.contamination
         d = np.exp(st.difficulty.log_d)
@@ -1158,7 +1208,7 @@ class PanelFit:
         propensity = (_sigmoid(con.a + con.c) if isinstance(self.model.noise, TwoWayContamination)
                       else np.zeros(panel.instruments))
         return PanelVerdict(
-            score=score, lower=score - z * sd, upper=score + z * sd, level=level, confidence=1.0 / sd ** 2,
+            score=score, lower=MODE_INTERVALS, upper=MODE_INTERVALS, level=level, confidence=1.0 / sd ** 2,
             conflict=conflict, difficulty=d, item_propensity=con.b.copy(), reliability=reliability,
             propensity=propensity, anomaly=np.where(panel.observed, con.r, np.nan))
 
@@ -1199,7 +1249,7 @@ def without(panel: Panel, instruments: Sequence[int]) -> Panel:
     """The panel with `instruments` removed, standardised as `panel` was (each kept instrument's centre and scale):
     what a refit without them reads, for checking a leave-one-out conditional against one."""
     keep = np.setdiff1d(np.arange(panel.instruments), np.asarray(instruments, dtype=np.int64))
-    return replace(panel, scores=panel.scores[keep], observed=panel.observed[keep], centre=panel.centre[keep],
+    return replace(panel, scores=panel.scores[keep], observed=panel.observed[keep], centre=panel.centre[keep], resolution=panel.resolution[keep],
                    scale=panel.scale[keep], y=panel.y[keep])
 
 
