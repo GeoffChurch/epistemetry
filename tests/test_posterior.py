@@ -9,7 +9,8 @@ from scipy.special import expit
 
 from epistemetry.ratings.candidate import Candidate
 from epistemetry.ratings.pairwise import Comparison, ComparisonData, Estimate, fit
-from epistemetry.ratings.posterior import NotMixed, Posterior, Sampling, sample, sample_gated
+from epistemetry.models.posterior import Sampling
+from epistemetry.ratings.posterior import NotMixed, Posterior, sample, sample_gated
 from epistemetry.ratings.spread_priors import PENALIZED_COMPLEXITY
 from epistemetry.ratings.selection import PercentileVariance, Space
 from epistemetry.stats.diagnostics import Diagnostics, Gate

@@ -11,7 +11,8 @@ import pytest
 from scipy.special import expit
 
 import epistemetry.ratings.posterior as posterior
-from epistemetry.ratings.posterior import Posterior, Sampling, input_digest, sample_gated
+from epistemetry.models.posterior import Sampling
+from epistemetry.ratings.posterior import Posterior, input_digest, sample_gated
 from epistemetry.ratings.spread_priors import PENALIZED_COMPLEXITY
 from epistemetry.stats.diagnostics import Diagnostics, Gate, diagnose
 from tests.pairwise_sim import GATE, factor_store, reference_problem_factors, sampled

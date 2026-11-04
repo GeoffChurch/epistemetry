@@ -12,7 +12,8 @@ import pytest
 from scipy.special import expit, ndtr
 
 from epistemetry.ratings.pairwise import Z95, Comparison, ComparisonData, Design, PairwiseFit, fit
-from epistemetry.ratings.posterior import Posterior, Sampling
+from epistemetry.models.posterior import Sampling
+from epistemetry.ratings.posterior import Posterior
 from epistemetry.ratings.selection import (
     Candidate,
     Contrast,

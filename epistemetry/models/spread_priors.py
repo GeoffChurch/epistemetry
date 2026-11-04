@@ -89,6 +89,10 @@ class Treatment(Protocol):
         ...
 
 
+def _softplus(x: np.ndarray) -> np.ndarray:
+    return np.asarray(np.maximum(x, 0.0) + np.log1p(np.exp(-np.abs(x))))
+
+
 def mode_log_prior(t: Treatment, x: Float[np.ndarray, "c"],
                    g: Float[np.ndarray, "s"]) -> tuple[float, Float[np.ndarray, "c"]]:
     """The log prior a mode fit maximises: each spread's density on its own scale (`log_prior` less the log-scale
@@ -162,9 +166,19 @@ class JointDivision(Recordable, namespace="epistemetry.models"):
                              floor=self.floor, cap=self.cap, start_total=self.start_total)
 
     def log_spreads(self, x: Float[np.ndarray, "*b c"]) -> Float[np.ndarray, "*b s"]:
+        """In logs throughout (log rho = -softplus(-c), log(1 - rho) = -softplus(c), log pi by log-sum-exp), so a
+        coordinate far out, where a sampler's warmup may step, gives a finite log rather than the log of an
+        underflowed share."""
         x = np.asarray(x, dtype=np.float64)
-        res, fac = shares.spreads(x[..., 0], shares.divide(x[..., 1:], len(self.factors)))
-        return np.concatenate([np.log(res)[..., None], np.log(fac)], axis=-1)
+        k = len(self.factors)
+        log_w = x[..., :1]
+        if k == 0:
+            return log_w
+        c = x[..., 1:2]
+        y = np.concatenate([x[..., 2:], np.zeros((*x.shape[:-1], 1))], axis=-1)
+        top = y.max(axis=-1, keepdims=True)
+        log_pi = y - (top + np.log(np.sum(np.exp(y - top), axis=-1, keepdims=True)))
+        return np.concatenate([log_w - 0.5 * _softplus(-c), log_w + 0.5 * (-_softplus(c) + log_pi)], axis=-1)
 
     def log_prior(self, x: Float[np.ndarray, "c"],
                   g: Float[np.ndarray, "s"]) -> tuple[float, Float[np.ndarray, "c"]]:

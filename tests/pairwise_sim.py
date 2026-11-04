@@ -12,7 +12,8 @@ import numpy as np
 from scipy.special import expit
 
 from epistemetry.ratings.pairwise import BIAS_SD, QUALITY_SPREAD_MODE, Comparison, ComparisonData, Design, FactorDesign
-from epistemetry.ratings.posterior import Model, Posterior, Sampling, sample
+from epistemetry.models.posterior import Sampling
+from epistemetry.ratings.posterior import Model, Posterior, sample
 from epistemetry.ratings.spread_priors import PENALIZED_COMPLEXITY, SpreadPrior
 from epistemetry.stats import shares
 from epistemetry.stats.diagnostics import Gate

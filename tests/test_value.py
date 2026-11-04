@@ -10,7 +10,8 @@ import pytest
 
 from epistemetry.ratings.candidate import Candidate
 from epistemetry.ratings.pairwise import Comparison, ComparisonData
-from epistemetry.ratings.posterior import Posterior, Sampling
+from epistemetry.models.posterior import Sampling
+from epistemetry.ratings.posterior import Posterior
 from epistemetry.ratings.selection import (
     COLLAPSE,
     Contrast,

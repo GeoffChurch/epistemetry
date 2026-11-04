@@ -12,13 +12,13 @@ reparameterisation), and `epistemetry.ratings.pairwise`'s centred fit is the ref
     log Z = sum_i l(eta_i) - x^T Q x / 2 + log|Q| / 2 - log|H| / 2,
 normalised (no constant left out). Its gradient in the log of a spread s, P_s selecting the columns read at s:
     x^T Q P_s x - |s| + sum_{c in s} (H^-1 Q)_cc + 1/2 sum_i l'''_i h_i (J H^-1 (P_s Q x + Q P_s x))_i,
-the last term the weights' dependence on the mode, h_i = J_i H^-1 J_i^T the leverages (`ratings.pairwise._penalized_ml`'s
-gradient, generalised).
+the last term the weights' dependence on the mode, h_i = J_i H^-1 J_i^T the leverages
+(`ratings.pairwise._penalized_ml`'s gradient, generalised).
 
 **Block elimination is a Strategy** (`Elimination`): columns that group into small blocks no two of which share an
 observation are eliminated by Schur complement (`EliminateSmallBlocks`: Bradley-Terry's pair effects, as
-`ratings.pairwise.Curvature` eliminates each pair's two), and the rest is factorised densely; `Dense` eliminates nothing.
-Neither changes a number beyond rounding.
+`ratings.pairwise.Curvature` eliminates each pair's two), and the rest is factorised densely; `Dense` eliminates
+nothing. Neither changes a number beyond rounding.
 
 **Built for what step 3's consumer reads**: factors with identity kernels, each level read at one spread, no scale, no
 shift, no loading, and fixed effects under normal priors. Anything else is refused by name: kernel lengths as
@@ -271,11 +271,9 @@ class LatentModel:
     spread_of: Int[np.ndarray, "n"]                #: each column's spread in `spreads`, -1 for a fixed column
     precision: Float[np.ndarray, "n"]              #: Q's diagonal
     offsets: tuple[int, ...]                       #: where each factor's columns start
-    blocks: Blocks
 
     @classmethod
-    def of(cls, *, design: Design, likelihood: Likelihood, treatments: Treatments,
-           elimination: Elimination) -> LatentModel:
+    def of(cls, *, design: Design, likelihood: Likelihood, treatments: Treatments) -> LatentModel:
         if likelihood.size != design.units:
             raise ValueError(f"the likelihood covers {likelihood.size} observations, the design {design.units}")
         if likelihood.hyperparameters:
@@ -325,12 +323,15 @@ class LatentModel:
         sd = np.array([p_.sd for p_ in design.fixed.priors if isinstance(p_, Normal)], dtype=np.float64)
         precision = np.concatenate([1.0 / sd ** 2, np.ones(at - p)])
         return cls(design=design, likelihood=likelihood, treatments=t, spreads=spreads, unit=unit,
-                   spread_of=np.concatenate(spread_of), precision=precision, offsets=tuple(offsets),
-                   blocks=elimination.blocks(sp.csc_matrix(unit)))
+                   spread_of=np.concatenate(spread_of), precision=precision, offsets=tuple(offsets))
 
     @property
     def n(self) -> int:
         return self.unit.shape[1]
+
+    def blocks(self, elimination: Elimination) -> Blocks:
+        """What `elimination` eliminates in this model's Hessian, read off the design's pattern."""
+        return elimination.blocks(sp.csc_matrix(self.unit))
 
     def zeros(self) -> Float[np.ndarray, "n"]:
         """A latent start at the prior's mean."""
@@ -356,19 +357,21 @@ class LatentModel:
         w = -self.likelihood.derivatives(eta, theta={}).second
         return sp.csr_matrix(j.T @ sp.diags(w) @ j + sp.diags(self.precision))
 
-    def mode(self, sigma: Float[np.ndarray, "s"], *, start: Float[np.ndarray, "n"], newton: Newton) -> Mode:
-        """The latent field's mode at spreads `sigma` (this model's order), by Newton from `start`."""
+    def mode(self, sigma: Float[np.ndarray, "s"], *, start: Float[np.ndarray, "n"], newton: Newton,
+             blocks: Blocks) -> Mode:
+        """The latent field's mode at spreads `sigma` (this model's order), by Newton from `start`, its Hessian
+        factorised with `blocks` eliminated (`blocks`)."""
         j = sp.csr_matrix(self.unit @ sp.diags(self.scale(sigma)))
         x = np.array(start, dtype=np.float64)
         f, g, eta = self._objective(j, x)
         for it in range(1, newton.max_iterations + 1):
-            curv = Curvature.of(self._hessian(j, eta), self.blocks)
+            curv = Curvature.of(self._hessian(j, eta), blocks)
             step = curv.solve(g)
             decrement = float(g @ step)
             if decrement / 2.0 < newton.tolerance:
                 x = x - step
                 f, g, eta = self._objective(j, x)
-                return Mode(latent=x, eta=eta, curvature=Curvature.of(self._hessian(j, eta), self.blocks),
+                return Mode(latent=x, eta=eta, curvature=Curvature.of(self._hessian(j, eta), blocks),
                             iterations=it)
             t = 1.0
             while True:
@@ -429,19 +432,20 @@ class LaplaceFit:
 
 
 @one_blas_thread
-def fit(model: LatentModel, *, newton: Newton, optimiser: Optimiser,
+def fit(model: LatentModel, *, newton: Newton, optimiser: Optimiser, elimination: Elimination,
         start: Float[np.ndarray, "n"]) -> LaplaceFit:
     """The spreads maximising the Laplace evidence plus the treatments' mode prior (`mode_log_prior`), by L-BFGS-B
     from the treatments' start within their bounds, each evaluation's mode found from the last one's (from `start` at
     the first). Deterministic: a function of the model, the settings and `start`."""
     t = model.treatments
+    blocks = model.blocks(elimination)
     latent = np.array(start, dtype=np.float64)
     evaluations = 0
 
     def neg(c: np.ndarray) -> tuple[float, np.ndarray]:
         nonlocal latent, evaluations
         sigma = np.exp(t.log_spreads(c))
-        m = model.mode(sigma, start=latent, newton=newton)
+        m = model.mode(sigma, start=latent, newton=newton, blocks=blocks)
         latent = m.latent
         evaluations += 1
         value, g_log = model.evidence(sigma, m)
@@ -451,7 +455,7 @@ def fit(model: LatentModel, *, newton: Newton, optimiser: Optimiser,
     out = minimize(neg, t.start(), jac=True, method="L-BFGS-B", bounds=list(t.bounds()),
                    options={"maxiter": optimiser.max_iterations, "ftol": optimiser.ftol, "gtol": optimiser.gtol})
     sigma = np.exp(t.log_spreads(out.x))
-    m = model.mode(sigma, start=latent, newton=newton)
+    m = model.mode(sigma, start=latent, newton=newton, blocks=blocks)
     value, _ = model.evidence(sigma, m)
     return LaplaceFit(model=model, coordinates=np.asarray(out.x), spreads=dict(zip(model.spreads, sigma.tolist(),
                                                                                     strict=True)),

@@ -14,7 +14,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from epistemetry.ratings.posterior import Sampling
+from epistemetry.models.posterior import Sampling
 from tests.pairwise_sim import (
     data_of,
     sampled,

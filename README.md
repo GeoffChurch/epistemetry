@@ -350,7 +350,8 @@ draws), **divergences** (the sampler did not fall off a cliff in the geometry), 
 near 0.95 means the data did not move it). `Gate` holds the first three to thresholds.
 
 ```python
-from epistemetry.ratings.posterior import Posterior, Sampling, sample_gated
+from epistemetry.models.posterior import Sampling
+from epistemetry.ratings.posterior import Posterior, sample_gated
 from epistemetry.ratings.spread_priors import PENALIZED_COMPLEXITY
 from epistemetry.stats.diagnostics import Gate
 

@@ -28,12 +28,13 @@ import hashlib
 import math
 import multiprocessing as mp
 from collections.abc import Callable, Sequence
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict
 from typing import Generic
 
 import numpy as np
 from scipy.special import expit
 
+from epistemetry.models.posterior import Sampling
 from epistemetry.ratings.candidate import Candidate
 from epistemetry.ratings.pairwise import (
     BIAS_SD,
@@ -122,33 +123,6 @@ _PRIOR_DRAWS = 20000
 #: cells: (draws in the chunk) x (ordered pairs of the reference set). At 136 items that is 216
 #: draws per chunk and 32 MB per array; at 8 items the whole sample is one chunk.
 _CELLS = 4_000_000
-
-
-@dataclass(frozen=True, kw_only=True)
-class Sampling:
-    """How the posterior is sampled: chains, warmup and draws per chain, and NUTS's target acceptance and maximum tree
-    depth. Every field changes a fit, so every one is stated where the caller is configured (consumer's stored ratings:
-    4 chains of 1000 warmup and 1000 draws, at 0.9 and depth 10)."""
-
-    chains: int
-    warmup: int
-    draws: int
-    target_accept: float
-    max_depth: int
-
-    def __post_init__(self) -> None:
-        if self.chains < 1:
-            raise ValueError(f"chains must be at least 1, got {self.chains}")
-        if self.warmup < 20:
-            raise ValueError(f"warmup must be at least 20, got {self.warmup}")
-        if self.draws < 4:
-            raise ValueError(f"draws must be at least 4 (diagnostics split each chain), "
-                             f"got {self.draws}")
-
-    def longer(self) -> Sampling:
-        """The same, with twice the warmup and twice the draws: the retry of a fit that did not
-        mix."""
-        return replace(self, warmup=2 * self.warmup, draws=2 * self.draws)
 
 
 def input_digest(data: ComparisonData[Item, Instrument], sampling: Sampling,

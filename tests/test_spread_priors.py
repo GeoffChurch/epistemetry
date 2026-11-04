@@ -8,7 +8,8 @@ import numpy as np
 import pytest
 from scipy import stats
 
-from epistemetry.ratings.posterior import Sampling, sample
+from epistemetry.models.posterior import Sampling
+from epistemetry.ratings.posterior import sample
 from epistemetry.ratings.spread_priors import PENALIZED_COMPLEXITY, PenalizedComplexity, Pooled
 from epistemetry.stats.priors import PC_RATE
 from tests.pairwise_sim import data_of, sampled, simulate

@@ -470,10 +470,10 @@ def _compile_factor(f: Factor | Composed, declarations: Declarations,
 
 @dataclass(frozen=True, eq=False, kw_only=True)
 class Design:
-    """The compiled design over `units` observations: its factors (declaration order, less those the drop rule leaves out),
-    its fixed columns, the declared nestings, and the hyperparameters. A shifted part's offsets are declared by the
-    design, one per group among the units its factor applies to (a factor the drop rule leaves out included, as its
-    spread is). Not comparable with `==`: it holds arrays."""
+    """The compiled design over `units` observations: its factors (declaration order, less those the drop rule
+    leaves out), its fixed columns, the declared nestings, and the hyperparameters. A shifted part's offsets are
+    declared by the design, one per group among the units its factor applies to (a factor the drop rule leaves out
+    included, as its spread is). Not comparable with `==`: it holds arrays."""
 
     units: int
     factors: tuple[CompiledFactor, ...]
