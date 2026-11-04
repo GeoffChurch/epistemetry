@@ -59,6 +59,8 @@ files = [
     "tests/test_shares.py",
     "tests/test_models_membership.py",
     "tests/test_models_spread_priors.py",
+    "tests/test_models_laplace.py",
+    "tests/bradley_terry_toy.py",
     "tests/test_priors.py",
     "tests/test_checks.py",
     "tests/test_selection.py",
