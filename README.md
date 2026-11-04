@@ -284,7 +284,8 @@ inference; and one instance with inference of its own, the fitted panel model (`
   clean component onto that point mass; `ScoreScale(lower=None, upper=None, resolution=0.0)` reads every score as
   exact. `PanelFit.verdict` gives each item's score, its confidence (posterior precision at
   the mode, a ranking), its conflict (its weight on the residual factors), its difficulty, each instrument's
-  reliability and failure propensity, and each cell's anomaly, but no interval: the mode's intervals covered below
+  reliability on its clean readings, the expected reliability of one of its scores with its junk counted, and its
+  failure propensity, and each cell's anomaly, but no interval: the mode's intervals covered below
   nominal at every panel size measured, so its `lower` and `upper` are `NotCalibrated`. `PanelFit.loo(g)` predicts
   instrument g from the others as an exact conditional of the one fit. **Conflict is not difficulty**: a fixed half of
   the instruments high and the other half low is conflict, a scatter of the same variance with no axis is difficulty

@@ -424,6 +424,39 @@ def test_a_broken_instrument_is_charged_to_the_instrument() -> None:
     assert v.reliability[3] > 0.5
 
 
+def test_a_score_s_expected_reliability_counts_its_junk() -> None:
+    """Two instruments whose scores are replaced on 40% of the items by a permutation of their own: on their clean cells
+    each is as good as it is (`reliability`: how good it is when it works), and one score drawn from its scores, junk
+    included, is reliable in proportion to the share that is not junk (`expected_reliability`, (1 - pi_bar_f) times
+    the reliability, pi_bar_f its prior contamination probability averaged over the items it scored). By the second
+    they are the panel's two least reliable instruments; by the first they are not."""
+    rng = np.random.default_rng(45)
+    f, n = 8, 600
+    y, _, lam, sig, _ = _simulate(rng, instruments=f, items=n)
+    for k in (0, 1):
+        m = rng.random(n) < 0.4
+        y[k, m] = rng.permutation(y[k])[m]
+    panel = pf.Panel.of(scores=y, covariates=np.zeros((n, 0)), scales=_exact(f))
+    fit = pf.fit(panel, model=FULL, orientation=SUM, identification=HELD, max_iterations=3000, tolerance=1e-6)
+    assert fit.record.converged
+    v = fit.verdict(level=0.9)
+    con = fit.state.contamination
+    pbar = np.array([float(pf._sigmoid(con.a[k] + con.b[panel.observed[k]] + con.c).mean()) for k in range(f)])
+    assert np.allclose(v.expected_reliability, (1 - pbar) * v.reliability, rtol=1e-12, atol=0.0)
+    assert np.allclose(pbar[:2], 0.4, atol=0.1) and pbar[2:].max() < 0.02
+    assert np.allclose(v.reliability[:2], (lam ** 2 / (lam ** 2 + sig ** 2))[:2], atol=0.12)
+    assert set(np.argsort(v.expected_reliability)[:2]) == {0, 1}
+    assert set(np.argsort(v.reliability)[:2]) != {0, 1}
+
+
+def test_without_contamination_the_expected_reliability_is_the_reliability() -> None:
+    rng = np.random.default_rng(46)
+    y, *_ = _simulate(rng, instruments=6, items=200)
+    v = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((200, 0)), scales=_exact(6)), model=CLEAN, orientation=SUM,
+               identification=HELD, max_iterations=500, tolerance=1e-8).verdict(level=0.9)
+    assert np.array_equal(v.expected_reliability, v.reliability)
+
+
 def test_an_instrument_broken_everywhere_has_no_reliability() -> None:
     """Broken on every item, an instrument's scores are its marginal, which the clean component with no loading
     describes as exactly as the contaminated one: whichever the fit picks, its reliability is nil and the others'
@@ -919,8 +952,10 @@ def test_a_short_posterior_agrees_with_the_mode_and_reports_its_diagnostics() ->
     prior_record, sampling_record = record["prior"], record["sampling"]
     assert isinstance(prior_record, dict) and isinstance(sampling_record, dict)
     assert revive(prior_record) == PRIOR and revive(sampling_record) == post.sampling and record["seed"] == 5
-    assert set(post.reported()) == {"quality", "reliability", "conflict", "difficulty", "propensity", "item propensity",
-                                    "anomaly"}
+    assert set(post.reported()) == {"quality", "reliability", "expected reliability", "conflict", "difficulty",
+                                    "propensity", "item propensity", "anomaly"}
+    assert v.expected_reliability.shape == v.reliability.shape
+    assert np.all(v.expected_reliability <= v.reliability) and np.all(v.expected_reliability >= 0)
     with pytest.raises(ValueError, match="this panel and model"):
         pf.sample(panel, model=FULL, prior=PRIOR, orientation=SUM, seed=5, start=mode,
                   sampling=pf.PanelSampling(chains=1, warmup=20, draws=4, target_accept=0.9, max_depth=4))

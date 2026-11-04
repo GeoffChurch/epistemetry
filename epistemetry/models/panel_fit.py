@@ -1358,8 +1358,9 @@ class PanelVerdict:
     along an axis the panel shows on other items; 1 per factor on a typical item), or `NotIdentified` where the model
     has no residual factor or the panel's disagreement does not support one, and `difficulty` d_i (the instruments
     scatter with no axis). Per
-    instrument, `reliability` is its R^2 against the quality and `propensity` its prior probability of failing on a
-    typical item, sigmoid(a_f + c). Per cell, `anomaly` is its posterior probability of contamination (NaN where not
+    instrument, `reliability` is its R^2 against the quality on its clean readings (how good it is when it works),
+    `expected_reliability` the reliability of one of its scores with its junk counted, (1 - pi_bar_f) times that
+    (`_junk_share`), and `propensity` its prior probability of failing on a typical item, sigmoid(a_f + c). Per cell, `anomaly` is its posterior probability of contamination (NaN where not
     scored). Not comparable with `==`: it holds arrays."""
 
     score: Float[np.ndarray, "N"]
@@ -1371,8 +1372,20 @@ class PanelVerdict:
     difficulty: Float[np.ndarray, "N"]
     item_propensity: Float[np.ndarray, "N"]      #: b_i, the item's logit shift toward defeating instruments
     reliability: Float[np.ndarray, "F"]
+    expected_reliability: Float[np.ndarray, "F"]
     propensity: Float[np.ndarray, "F"]
     anomaly: Float[np.ndarray, "F N"]
+
+
+def _junk_share(logit: Float[np.ndarray, "F N"], observed: np.ndarray) -> Float[np.ndarray, "F"]:
+    """pi_bar_f: each instrument's prior contamination probability sigmoid(a_f + b_i + c) averaged over the items it
+    scored, its item effects at theirs: the share of its scores on this panel the model expects to be junk. The
+    empirical average over the items it scored rather than over the items' prior N(0, s_b^2), since the readout is of
+    this panel's scores; the prior rather than the cells' posterior responsibilities, which it tracks (the propensities'
+    M-step matches the two up to the a_f prior's shrinkage), since it is the instrument's parameter rather than a
+    count of its cells. 0 for an instrument with no scored item."""
+    p = np.where(observed, _sigmoid(logit), 0.0)
+    return np.asarray(p.sum(axis=1) / np.maximum(observed.sum(axis=1), 1))
 
 
 class LooPrediction(NamedTuple):
@@ -1479,12 +1492,15 @@ class PanelFit:
         var_q = 1.0 + float(np.var(panel.covariates @ beta)) if len(beta) else 1.0
         shared = lam ** 2 * var_q
         reliability = shared / (shared + (st.loadings[:, 1:] ** 2).sum(axis=1) + st.noise * float(d.mean()))
-        propensity = (_sigmoid(con.a + con.c) if isinstance(self.model.noise, TwoWayContamination)
-                      else np.zeros(panel.instruments))
+        contaminated = isinstance(self.model.noise, TwoWayContamination)
+        propensity = _sigmoid(con.a + con.c) if contaminated else np.zeros(panel.instruments)
+        junk = (_junk_share(con.a[:, None] + con.b[None, :] + con.c, panel.observed) if contaminated
+                else np.zeros(panel.instruments))
         return PanelVerdict(
             score=score, lower=MODE_INTERVALS, upper=MODE_INTERVALS, level=level, confidence=1.0 / sd ** 2,
             conflict=conflict, difficulty=d, item_propensity=con.b.copy(), reliability=reliability,
-            propensity=propensity, anomaly=np.where(panel.observed, con.r, np.nan))
+            expected_reliability=(1.0 - junk) * reliability, propensity=propensity,
+            anomaly=np.where(panel.observed, con.r, np.nan))
 
     def identification(self) -> Identification | None:
         """Whether this panel identifies conflict apart from difficulty (`Identification`), as the fit's rule decided;
@@ -1879,6 +1895,7 @@ class _Drawn(NamedTuple):
     loadings: np.ndarray                         #: (c, s, F, D)
     log_sigma: np.ndarray                        #: (c, s, F)
     reliability: np.ndarray                      #: (c, s, F)
+    expected_reliability: np.ndarray             #: (c, s, F)
     propensity: np.ndarray                       #: (c, s, F)
     item_propensity: np.ndarray                  #: (c, s, N), b_i
     anomaly: np.ndarray                          #: (c, s, F, N)
@@ -1910,7 +1927,8 @@ class PanelPosterior:
         lay, panel = self.layout, self.panel
         c_, s_, _ = self.draws.shape
         f, n, d = lay.instruments, lay.items, lay.latents
-        out: dict[str, list[np.ndarray]] = {k: [] for k in ("q", "e", "t", "l", "ls", "rel", "prop", "b", "anom")}
+        out: dict[str, list[np.ndarray]] = {k: [] for k in ("q", "e", "t", "l", "ls", "rel", "erel", "prop", "b",
+                                                             "anom")}
         spreads: dict[str, list[float]] = {"difficulty": [], "instrument propensity": [], "item propensity": [],
                                            "residual": []}
         for x in self.draws.reshape(c_ * s_, -1):
@@ -1932,16 +1950,18 @@ class PanelPosterior:
                 sa, sb = math.exp(float(v["log_sd_a"][0])), math.exp(float(v["log_sd_b"][0]))
                 prop = _sigmoid(sa * v["a"] + float(v["c"][0]))
                 item = sb * v["b"]
+                junk = _junk_share(sa * v["a"][:, None] + item[None, :] + float(v["c"][0]), panel.observed)
                 spreads["instrument propensity"].append(sa)
                 spreads["item propensity"].append(sb)
             else:
-                prop, item = np.zeros(f), np.zeros(n)
+                prop, item, junk = np.zeros(f), np.zeros(n), np.zeros(f)
             if lay.difficulty:
                 spreads["difficulty"].append(math.exp(float(v["log_sd_d"][0])))
             if lay.conflicting:
                 spreads["residual"].append(math.sqrt(float(np.mean(lmat[:, list(lay.conflicting)] ** 2))))
             for k, val in (("q", z[:, 0]), ("e", (z[:, list(lay.conflicting)] ** 2).sum(axis=1)), ("t", t), ("l", lmat),
-                           ("ls", v["log_sigma"]), ("rel", rel), ("prop", prop), ("b", item),
+                           ("ls", v["log_sigma"]), ("rel", rel), ("erel", (1.0 - junk) * rel), ("prop", prop),
+                           ("b", item),
                            ("anom", np.where(panel.observed, 1 - cells["share"], np.nan))):
                 out[k].append(val)
 
@@ -1950,7 +1970,8 @@ class PanelPosterior:
             return a.reshape(c_, s_, *a.shape[1:])
 
         return _Drawn(quality=shaped("q"), conflict=shaped("e"), log_d=shaped("t"), loadings=shaped("l"),
-                      log_sigma=shaped("ls"), reliability=shaped("rel"), propensity=shaped("prop"),
+                      log_sigma=shaped("ls"), reliability=shaped("rel"), expected_reliability=shaped("erel"),
+                      propensity=shaped("prop"),
                       item_propensity=shaped("b"), anomaly=shaped("anom"),
                       spreads={k: np.array(val).reshape(c_, s_) for k, val in spreads.items() if val})
 
@@ -1961,10 +1982,10 @@ class PanelPosterior:
 
     def reported(self) -> dict[str, np.ndarray]:
         """Every quantity the verdict reports, each (chains, draws, components): the qualities; the conflicts with
-        residual factors; the difficulties with them; the reliabilities; with contamination the instruments' and items'
+        residual factors; the difficulties with them; the reliabilities, clean and expected; with contamination the instruments' and items'
         propensities and every scored cell's anomaly."""
         dr, lay = self._drawn, self.layout
-        out = {"quality": dr.quality, "reliability": dr.reliability}
+        out = {"quality": dr.quality, "reliability": dr.reliability, "expected reliability": dr.expected_reliability}
         if lay.conflicting:
             out["conflict"] = dr.conflict
         if lay.difficulty:
@@ -2059,6 +2080,7 @@ class PanelPosterior:
                             conflict=conflict, difficulty=np.exp(flat(dr.log_d)).mean(axis=0),
                             item_propensity=flat(dr.item_propensity).mean(axis=0),
                             reliability=flat(dr.reliability).mean(axis=0),
+                            expected_reliability=flat(dr.expected_reliability).mean(axis=0),
                             propensity=flat(dr.propensity).mean(axis=0), anomaly=flat(dr.anomaly).mean(axis=0))
 
     def conflict_difficulty_correlation(self) -> float:
