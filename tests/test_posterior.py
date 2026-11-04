@@ -1,6 +1,7 @@
 """`sample` and `Posterior`, on simulated stores."""
 from __future__ import annotations
 
+import math
 from typing import assert_type
 
 import numpy as np
@@ -48,10 +49,16 @@ def test_it_agrees_with_the_fit_at_the_mode_where_the_data_are_plentiful(rich) -
 
 
 def test_one_judgment_leaves_the_pair_undetermined() -> None:
+    """One judgment under one instrument: the design leaves out all four instrument terms (u reads the residual's rows;
+    v, w and z sit at one level, the order advantage's), and every readout still answers, each spread's prior mass
+    NaN and the diagnostics over what the model kept."""
     post = sampled(data_of([Comparison(0, 0, 1, 1.0, 0.0, 0.0)], 2, 1), SMALL)
+    assert post.model.left_out == frozenset(range(4))
     for e in post.percentiles(0).values():
         assert 0.0 < e.lo < e.value < e.hi < 1.0
         assert e.hi - e.lo > 0.5
+    assert all(math.isnan(m) for m in post.spread_prior_mass(0))
+    assert math.isfinite(post.diagnostics().r_hat_max)
 
 
 def test_an_instrument_that_never_compared_across_affinity_has_no_bonus() -> None:

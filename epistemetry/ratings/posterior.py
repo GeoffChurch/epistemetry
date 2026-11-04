@@ -20,6 +20,7 @@ it that no comparison read), and in `win_draws` every effect a candidate names t
 from __future__ import annotations
 
 import hashlib
+import math
 from collections.abc import Callable, Sequence
 from dataclasses import asdict
 from typing import Generic
@@ -282,9 +283,11 @@ class Posterior(Generic[Item, Instrument]):
     def spread_prior_mass(self, i: int) -> tuple[float, ...]:
         """For each spread, the prior probability of its posterior's central 95% interval. Near
         0.95 the data have not moved it (an equal-tailed interval of an unmoved posterior is the
-        prior's); small, they have. The readout marks the first "not identified"."""
+        prior's); small, they have. The readout marks the first "not identified". A term the design left out has
+        no spread, so no mass: NaN."""
         prior = self._prior()
-        return tuple(_prior_mass(self._sig[:, k, i], prior[:, self.model.spread_index(instrument_spread(k, i))])
+        return tuple(math.nan if k in self.model.left_out
+                     else _prior_mass(self._sig[:, k, i], prior[:, self.model.spread_index(instrument_spread(k, i))])
                      for k in range(len(TERMS)))
 
     # --- the quality's decomposition ---------------------------------------------------------
@@ -396,8 +399,9 @@ class Posterior(Generic[Item, Instrument]):
             m, (C, D) = self.model, self._shape
             kept = [g for g in range(len(TERMS)) if g not in m.left_out]
             q = {"total_spread": self._w.reshape(C, D),
-                 "sigma": self._sig[:, kept].reshape(C, D, -1),
                  "alpha": self._eff[:, m.alpha].reshape(C, D, -1)}
+            if kept:                                # the drop rule can leave out all four (one judgment)
+                q["sigma"] = self._sig[:, kept].reshape(C, D, -1)
             if m.factors:
                 q["shares"] = self.share_draws().reshape(C, D, -1)
                 q["beta"] = self._eff[:, [c for f in m.factors for c in sorted(m.levels[f].values())]
