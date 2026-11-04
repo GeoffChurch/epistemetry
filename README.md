@@ -286,7 +286,12 @@ inference; and one instance with inference of its own, the fitted panel model (`
   the mode, a ranking), its conflict (its weight on the residual factors), its difficulty, each instrument's
   reliability on its clean readings, the expected reliability of one of its scores with its junk counted, and its
   failure propensity, and each cell's anomaly, but no interval: the mode's intervals covered below
-  nominal at every panel size measured, so its `lower` and `upper` are `NotCalibrated`. `PanelFit.loo(g)` predicts
+  nominal at every panel size measured, so its `lower` and `upper` are `NotCalibrated`. A declared bound gives the
+  likelihood a ridge on which an instrument's components swap roles (its clean part past the bound with the top marks,
+  every other reading charged to contamination); `fit(support=CleanSupport(clean_share=))` names such an instrument,
+  stops the EM once the rest has settled, and the verdict reports it in `not_identified` with its instrument readouts
+  NaN. `fit(starts=)` takes one or more `Start`s (`DataStart()`, `UndeclaredStart()`, the fit with every scale
+  dropped continued) and keeps the end with the highest objective. `PanelFit.loo(g)` predicts
   instrument g from the others as an exact conditional of the one fit. **Conflict is not difficulty**: a fixed half of
   the instruments high and the other half low is conflict, a scatter of the same variance with no axis is difficulty
   (AUC 0.999 each way on a simulated panel), and conflict reads only the free residual factors, never a declared

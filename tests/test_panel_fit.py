@@ -13,6 +13,7 @@ Three kinds of check:
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 from collections.abc import Mapping
 
 import numpy as np
@@ -35,6 +36,8 @@ FULL = pf.Model(residual=0, families=NO_FAMILIES, noise=pf.TwoWayContamination(s
 FULL_RESIDUAL = pf.Model(residual=1, families=NO_FAMILIES, noise=FULL.noise, difficulty=FULL.difficulty)
 SUM = pf.LoadingsSumPositive()
 HELD = pf.HeldOutItems(folds=5, seed=0)
+ONE_START = (pf.DataStart(),)
+SUPPORT = pf.CleanSupport(clean_share=0.05)
 
 
 def _auc(pos: np.ndarray, neg: np.ndarray) -> float:
@@ -237,7 +240,7 @@ def test_the_leave_one_out_conditional_is_the_posterior_without_the_instrument()
     y, *_ = _simulate(rng, instruments=6, items=40, residual=np.array([0.5, 0.5, 0.5, -0.5, -0.5, -0.5]))
     y[0, :5] = np.nan
     panel = pf.Panel.of(scores=y, covariates=np.zeros((40, 0)), scales=_exact(len(y)))
-    fit = pf.fit(panel, model=FULL_RESIDUAL, orientation=SUM, identification=HELD, max_iterations=300, tolerance=1e-7)
+    fit = pf.fit(panel, model=FULL_RESIDUAL, orientation=SUM, identification=HELD, starts=ONE_START, support=SUPPORT, max_iterations=300, tolerance=1e-7)
     g = 2
     loo = fit.loo(g)
     st = fit.state
@@ -268,7 +271,7 @@ def test_where_the_em_is_exact_its_objective_never_falls(residual: int) -> None:
     fit = pf.fit(pf.Panel.of(scores=y, covariates=rng.normal(size=(300, 1)), scales=_exact(len(y))),
                  model=pf.Model(residual=residual, families=NO_FAMILIES, noise=pf.Clean(),
                                 difficulty=pf.Homogeneous()), orientation=SUM, identification=HELD,
-                 max_iterations=200, tolerance=1e-9)
+                 starts=ONE_START, support=SUPPORT, max_iterations=200, tolerance=1e-9)
     assert np.all(np.diff(np.array(fit.record.objective)) >= -1e-8 * abs(fit.record.objective[-1]))
 
 
@@ -279,7 +282,7 @@ def test_the_em_s_mode_is_fit_reml_s() -> None:
     rng = np.random.default_rng(11)
     y, *_ = _simulate(rng, instruments=4, items=60)
     panel = pf.Panel.of(scores=y, covariates=np.zeros((60, 0)), scales=_exact(len(y)))
-    fit = pf.fit(panel, model=CLEAN, orientation=SUM, identification=HELD, max_iterations=5000, tolerance=1e-10)
+    fit = pf.fit(panel, model=CLEAN, orientation=SUM, identification=HELD, starts=ONE_START, support=SUPPORT, max_iterations=5000, tolerance=1e-10)
     assert fit.record.converged
     d, units, cells = _declared(panel, 0)
     code = cells[:, 0].astype(float)
@@ -305,12 +308,12 @@ def test_the_fit_is_equivariant_to_each_instrument_s_scale_and_offset() -> None:
     rng = np.random.default_rng(12)
     y, *_ = _simulate(rng, instruments=6, items=200)
     a = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((200, 0)), scales=_exact(len(y))), model=FULL, orientation=SUM,
-               identification=HELD, max_iterations=400,
+               identification=HELD, starts=ONE_START, support=SUPPORT, max_iterations=400,
                tolerance=1e-8)
     shift, stretch = rng.normal(size=(6, 1)), rng.uniform(0.1, 10, (6, 1))
     b = pf.fit(pf.Panel.of(scores=y * stretch + shift, covariates=np.zeros((200, 0)), scales=_exact(len(y))), model=FULL, orientation=SUM,
                identification=HELD,
-               max_iterations=400, tolerance=1e-8)
+               starts=ONE_START, support=SUPPORT, max_iterations=400, tolerance=1e-8)
     va, vb = a.verdict(level=0.9), b.verdict(level=0.9)
     # The same fit up to where the EM stops: a step's change below 1e-8 leaves it about 1e-8 / (1 - rate) from its
     # fixed point, and the two paths, apart by rounding, stop at different points of that ball.
@@ -325,10 +328,10 @@ def test_the_orientation_is_the_caller_s() -> None:
     y, q, *_ = _simulate(rng, instruments=5, items=300)
     y[0] = -y[0]                                           # an error count: its scale runs against the quality
     panel = pf.Panel.of(scores=y, covariates=np.zeros((300, 0)), scales=_exact(len(y)))
-    up = pf.fit(panel, model=CLEAN, orientation=pf.PositiveOn(instrument=1), identification=HELD, max_iterations=300,
+    up = pf.fit(panel, model=CLEAN, orientation=pf.PositiveOn(instrument=1), identification=HELD, starts=ONE_START, support=SUPPORT, max_iterations=300,
                 tolerance=1e-8)
     down = pf.fit(panel, model=CLEAN, orientation=pf.PositiveOn(instrument=0), identification=HELD,
-                  max_iterations=300, tolerance=1e-8)
+                  starts=ONE_START, support=SUPPORT, max_iterations=300, tolerance=1e-8)
     assert np.corrcoef(up.verdict(level=0.9).score, q)[0, 1] > 0.95
     assert np.allclose(down.verdict(level=0.9).score, -up.verdict(level=0.9).score)
     assert up.loadings[0, 0] < 0 < up.loadings[1, 0]
@@ -341,7 +344,7 @@ def test_loadings_noise_and_the_quality_are_recovered() -> None:
     y, q, lam, sig, scale = _simulate(rng, instruments=12, items=3000)
     fit = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((3000, 0)), scales=_exact(len(y))), model=FULL, orientation=SUM,
                  identification=HELD,
-                 max_iterations=1000, tolerance=1e-7)
+                 starts=ONE_START, support=SUPPORT, max_iterations=1000, tolerance=1e-7)
     assert fit.record.converged
     assert np.allclose(fit.loadings[:, 0] / scale, lam, rtol=0.06)
     assert np.allclose(fit.noise_sd / scale, sig, rtol=0.06)
@@ -360,7 +363,7 @@ def test_item_difficulty_is_recovered() -> None:
     q, log_d = rng.normal(size=n), rng.normal(0, 0.7, n)
     y = lam[:, None] * q + sig[:, None] * np.exp(log_d / 2) * rng.normal(size=(f, n))
     fit = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((n, 0)), scales=_exact(len(y))), model=FULL, orientation=SUM,
-                 identification=HELD, max_iterations=1000,
+                 identification=HELD, starts=ONE_START, support=SUPPORT, max_iterations=1000,
                  tolerance=1e-7)
     assert fit.state.difficulty.sd == pytest.approx(0.7, rel=0.15)
     assert np.corrcoef(fit.state.difficulty.log_d, log_d)[0, 1] > 0.6
@@ -390,7 +393,7 @@ def test_the_contamination_s_propensities_are_recovered() -> None:
     a, b = rng.normal(0, 1.0, f), rng.normal(0, 1.0, n)
     y, broken, oracle = _contaminated(rng, a=a, b=b, c=-3.0, items=n)
     fit = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((n, 0)), scales=_exact(len(y))), model=FULL, orientation=SUM,
-                 identification=HELD, max_iterations=1000,
+                 identification=HELD, starts=ONE_START, support=SUPPORT, max_iterations=1000,
                  tolerance=1e-7)
     con = fit.state.contamination
     assert np.corrcoef(con.a, a)[0, 1] > 0.9
@@ -413,7 +416,7 @@ def test_a_broken_instrument_is_charged_to_the_instrument() -> None:
     broken = rng.uniform(size=n) < 0.4
     y[3, broken] = rng.normal(size=int(broken.sum())) * y[3].std()
     fit = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((n, 0)), scales=_exact(len(y))), model=FULL, orientation=SUM,
-                 identification=HELD, max_iterations=1000,
+                 identification=HELD, starts=ONE_START, support=SUPPORT, max_iterations=1000,
                  tolerance=1e-7)
     v = fit.verdict(level=0.9)
     assert v.propensity[3] == pytest.approx(0.4, abs=0.08)
@@ -437,7 +440,7 @@ def test_a_score_s_expected_reliability_counts_its_junk() -> None:
         m = rng.random(n) < 0.4
         y[k, m] = rng.permutation(y[k])[m]
     panel = pf.Panel.of(scores=y, covariates=np.zeros((n, 0)), scales=_exact(f))
-    fit = pf.fit(panel, model=FULL, orientation=SUM, identification=HELD, max_iterations=3000, tolerance=1e-6)
+    fit = pf.fit(panel, model=FULL, orientation=SUM, identification=HELD, starts=ONE_START, support=SUPPORT, max_iterations=3000, tolerance=1e-6)
     assert fit.record.converged
     v = fit.verdict(level=0.9)
     con = fit.state.contamination
@@ -453,7 +456,7 @@ def test_without_contamination_the_expected_reliability_is_the_reliability() -> 
     rng = np.random.default_rng(46)
     y, *_ = _simulate(rng, instruments=6, items=200)
     v = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((200, 0)), scales=_exact(6)), model=CLEAN, orientation=SUM,
-               identification=HELD, max_iterations=500, tolerance=1e-8).verdict(level=0.9)
+               identification=HELD, starts=ONE_START, support=SUPPORT, max_iterations=500, tolerance=1e-8).verdict(level=0.9)
     assert np.array_equal(v.expected_reliability, v.reliability)
 
 
@@ -466,10 +469,126 @@ def test_an_instrument_broken_everywhere_has_no_reliability() -> None:
     y, _, _ = _contaminated(rng, a=np.zeros(f), b=np.zeros(n), c=-30.0, items=n)
     y[3] = rng.normal(size=n) * y[3].std()
     v = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((n, 0)), scales=_exact(len(y))), model=FULL, orientation=SUM, identification=HELD,
-               max_iterations=1000,
+               starts=ONE_START, support=SUPPORT, max_iterations=1000,
                tolerance=1e-7).verdict(level=0.9)
     assert v.reliability[3] < 0.02 < 0.5 < np.delete(v.reliability, 3).min()
     assert np.abs(v.item_propensity).max() < 0.1
+
+
+def _sycophant(seed: int, *, share: float, instruments: int = 8, items: int = 1000) -> pf.Panel:
+    """The traced degenerate panels' shape (spec §8, decisions 13 and 15): instrument 0 a sound one whose scale tops out
+    at a declared ceiling (its 99th percentile), giving the top mark on a random `share` of the items whatever they
+    are, as WMT22's injected sycophants did on 20% and 50% of segments; the others exact."""
+    rng = np.random.default_rng(seed)
+    q = rng.normal(size=items)
+    lam, sig = rng.uniform(0.5, 1.5, instruments), rng.uniform(0.3, 0.9, instruments)
+    lam[0] = 0.8
+    y = lam[:, None] * q + sig[:, None] * rng.normal(size=(instruments, items))
+    top = float(np.quantile(y[0], 0.99))
+    y[0] = np.where(rng.random(items) < share, top, np.minimum(y[0], top))
+    return pf.Panel.of(scores=y, covariates=np.zeros((items, 0)),
+                       scales=(pf.ScoreScale(lower=None, upper=top, resolution=0.0),) + _exact(instruments - 1))
+
+
+def _swapped(panel: pf.Panel) -> pf._State:
+    """Instrument 0 in the state the EM reached on 11 of 63 WMT22 panels: no loading, its interior scores all read as
+    contamination at a propensity of 0.8, its top marks read clean far past the ceiling."""
+    st = pf._start(panel, FULL)
+    interior = np.isfinite(panel.upper[0])
+    loadings, noise = st.loadings.copy(), st.noise.copy()
+    loadings[0], noise[0] = 0.0, 0.25
+    con = st.contamination
+    a, r, mean = con.a.copy(), con.r.copy(), st.readings.mean.copy()
+    a[0] = 1.4 - con.c
+    r[0] = np.where(interior, 0.99, 0.01)
+    mean[0] = np.where(interior, mean[0], 4.0)
+    return st._replace(loadings=loadings, noise=noise, contamination=con._replace(a=a, r=r),
+                       readings=st.readings._replace(mean=mean))
+
+
+@dataclass(frozen=True)
+class _At:
+    """A start at a given state, to reach the swapped one without the WMT22 panels that led the EM there."""
+
+    at: pf._State
+
+    def state(self, panel: pf.Panel, model: pf.Model, *, fitted: object) -> pf._State:
+        return self.at
+
+
+@pytest.mark.parametrize("share", [0.2, 0.5])
+def test_a_swapped_instrument_is_reported_not_identified_and_the_em_stops_there(share: float) -> None:
+    """From the swapped state the EM stays on its ridge (the clean offset drifting past the ceiling: measured 3.8 to
+    9.1 in 2,000 steps, never converging). `CleanSupport` names the instrument, the fit stops once everything else has
+    settled, and the verdict reports it not identified rather than a reliability of a component that is not the
+    instrument's; the other instruments' readouts are those of a fit that never had it swapped."""
+    panel = _sycophant(41, share=share)
+    swapped = pf.fit(panel, model=FULL, orientation=SUM, identification=HELD, starts=(_At(_swapped(panel)),),
+                     support=SUPPORT, max_iterations=3000, tolerance=1e-5)
+    assert swapped.record.converged
+    assert swapped.record.not_identified == (0,)
+    v = swapped.verdict(level=0.9)
+    assert set(v.not_identified) == {0} and isinstance(v.not_identified[0], pf.NotIdentified)
+    for readout in (v.reliability, v.expected_reliability, v.propensity):
+        assert np.isnan(readout[0]) and np.all(np.isfinite(readout[1:]))
+    assert np.all(np.isnan(v.anomaly[0])) and not np.isnan(v.anomaly[1:]).any()
+    sane = pf.fit(panel, model=FULL, orientation=SUM, identification=HELD, starts=ONE_START, support=SUPPORT,
+                  max_iterations=3000, tolerance=1e-5)
+    assert sane.record.converged and sane.record.not_identified == ()
+    assert np.isfinite(sane.verdict(level=0.9).reliability[0])
+    # Without the rule (a clean share of 0 flags nothing) the same start runs to the same cap. (The rest settles
+    # slowly, from either start: with one instrument far from the others' propensities the contamination's intercept
+    # creeps, -3 to -6.4 over 3,000 steps, which a tolerance of 1e-6 does not meet in them.)
+    unflagged = pf.fit(panel, model=FULL, orientation=SUM, identification=HELD, starts=(_At(_swapped(panel)),),
+                       support=pf.CleanSupport(clean_share=0.0), max_iterations=3000, tolerance=1e-5)
+    assert not unflagged.record.converged and unflagged.record.not_identified == ()
+
+
+def test_the_start_with_the_highest_objective_is_kept() -> None:
+    """From the swapped state and from the data's start, the fit keeps whichever end has the higher objective (here
+    the data's, which the instrument is identified at), records each start's, and reads it."""
+    panel = _sycophant(42, share=0.5)
+    fit = pf.fit(panel, model=FULL, orientation=SUM, identification=HELD,
+                 starts=(_At(_swapped(panel)), pf.DataStart()), support=SUPPORT, max_iterations=3000, tolerance=1e-5)
+    rec = fit.record
+    assert len(rec.start_objectives) == 2 and rec.start == 1
+    assert rec.start_objectives[1] > rec.start_objectives[0] and rec.objective[-1] == rec.start_objectives[1]
+    assert rec.not_identified == () and np.isfinite(fit.verdict(level=0.9).reliability[0])
+
+
+def test_the_undeclared_start_is_the_exact_fit_continued_and_on_an_uncensored_panel_the_data_s() -> None:
+    """`UndeclaredStart` begins where the fit of the same scores read as exact ended, each censored cell's reading its
+    E-step there; on a panel with nothing censored it is the data's start, which a fit from both runs once."""
+    panel = _sycophant(43, share=0.2)
+    exact = pf.Panel.of(scores=panel.scores, covariates=panel.covariates, scales=_exact(panel.instruments))
+    ends: list[pf._State] = []
+
+    def fitted(p: pf.Panel, st: pf._State) -> pf._State:
+        end, _ = pf._em(p, model=FULL, start=st, support=SUPPORT, max_iterations=3000, tolerance=1e-6)
+        ends.append(end)
+        return end
+
+    begin = pf.UndeclaredStart().state(panel, FULL, fitted=fitted)
+    assert len(ends) == 1 and np.array_equal(begin.loadings, ends[0].loadings)
+    assert np.array_equal(begin.readings.mean[~panel.censored], panel.y[~panel.censored])
+    assert np.all(begin.readings.mean[panel.censored] >= panel.lower[panel.censored])
+    assert pf.UndeclaredStart().state(exact, FULL, fitted=fitted) is not None and len(ends) == 1
+    calls: list[int] = []
+    real = pf._em
+
+    def counted(*args: object, **kwargs: object) -> tuple[pf._State, pf.FitRecord]:
+        calls.append(1)
+        return real(*args, **kwargs)  # type: ignore[arg-type]
+
+    pf._em = counted
+    try:
+        both = pf.fit(exact, model=FULL, orientation=SUM, identification=HELD,
+                      starts=(pf.DataStart(), pf.UndeclaredStart()), support=SUPPORT, max_iterations=3000,
+                      tolerance=1e-6)
+    finally:
+        pf._em = real
+    assert len(calls) == 1
+    assert both.record.start == 0 and both.record.start_objectives[0] == both.record.start_objectives[1]
 
 
 def test_an_item_that_defeats_every_instrument_is_charged_to_the_item() -> None:
@@ -482,7 +601,7 @@ def test_an_item_that_defeats_every_instrument_is_charged_to_the_item() -> None:
     bad = np.arange(30)
     y[:, bad] = rng.normal(size=(f, len(bad))) * y.std(axis=1, keepdims=True)
     fit = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((n, 0)), scales=_exact(len(y))), model=FULL, orientation=SUM,
-                 identification=HELD, max_iterations=1000,
+                 identification=HELD, starts=ONE_START, support=SUPPORT, max_iterations=1000,
                  tolerance=1e-7)
     v = fit.verdict(level=0.9)
     good = np.setdiff1d(np.arange(n), bad)
@@ -512,7 +631,7 @@ def test_two_camps_are_conflict_and_a_scatter_is_difficulty() -> None:
     n = y.shape[1]
     fit = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((n, 0)), scales=_exact(len(y))), model=FULL_RESIDUAL, orientation=SUM,
                  identification=HELD,
-                 max_iterations=2000, tolerance=1e-6)
+                 starts=ONE_START, support=SUPPORT, max_iterations=2000, tolerance=1e-6)
     ident = fit.identification()
     assert ident is not None and ident.identified
     v = fit.verdict(level=0.9)
@@ -530,7 +649,7 @@ def test_a_panel_with_no_persistent_structure_reports_conflict_not_identified() 
     n = y.shape[1]
     fit = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((n, 0)), scales=_exact(len(y))), model=FULL_RESIDUAL, orientation=SUM,
                  identification=HELD,
-                 max_iterations=2000, tolerance=1e-6)
+                 starts=ONE_START, support=SUPPORT, max_iterations=2000, tolerance=1e-6)
     ident = fit.identification()
     assert ident is not None and not ident.identified
     v = fit.verdict(level=0.9)
@@ -544,7 +663,7 @@ def test_a_one_factor_model_reports_conflict_not_identified() -> None:
     y, _, _ = _camps_and_scatter(np.random.default_rng(21), camps=True)
     fit = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((y.shape[1], 0)), scales=_exact(len(y))), model=FULL, orientation=SUM,
                  identification=HELD,
-                 max_iterations=500, tolerance=1e-6)
+                 starts=ONE_START, support=SUPPORT, max_iterations=500, tolerance=1e-6)
     assert fit.identification() is None
     assert isinstance(fit.verdict(level=0.9).conflict, pf.NotIdentified)
 
@@ -560,7 +679,8 @@ def test_a_held_out_item_s_score_is_its_exact_predictive_density_in_a_clean_mode
     panel = pf.Panel.of(scores=y, covariates=rng.normal(size=(80, 1)), scales=_exact(len(y)))
     model = pf.Model(residual=1, families=NO_FAMILIES, noise=pf.Clean(), difficulty=pf.Homogeneous())
     train, test = pf._items(panel, np.arange(60)), pf._items(panel, np.arange(60, 80))
-    state, _ = pf._em(train, model=model, max_iterations=300, tolerance=1e-8)
+    state, _ = pf._em(train, model=model, start=pf._start(train, model), support=SUPPORT, max_iterations=300,
+                      tolerance=1e-8)
     scores = pf._held_out_scores(train, state, test, model)
     post = pf._posterior(train, y=train.y, loadings=state.loadings, w=pf._precision(state, train))
     alpha, beta = pf._alpha(post, 6)[0], post.theta[len(post.active):]
@@ -579,7 +699,7 @@ def test_both_rules_identify_camps_and_neither_a_scatter() -> None:
         y, _, _ = _camps_and_scatter(np.random.default_rng(27), camps=camps, items=1000)
         panel = pf.Panel.of(scores=y, covariates=np.zeros((1000, 0)), scales=_exact(len(y)))
         for rule in (HELD, pf.InformationCriterion()):
-            ident = pf.fit(panel, model=FULL_RESIDUAL, orientation=SUM, identification=rule, max_iterations=2000,
+            ident = pf.fit(panel, model=FULL_RESIDUAL, orientation=SUM, identification=rule, starts=ONE_START, support=SUPPORT, max_iterations=2000,
                            tolerance=1e-6).identification()
             assert ident is not None and ident.identified is expected, (camps, rule, ident)
             if isinstance(rule, pf.HeldOutItems):
@@ -623,7 +743,7 @@ def test_a_point_mass_at_a_declared_bound_is_an_interval_and_the_fit_cannot_coll
                             difficulty=st.difficulty._replace(log_d=np.full(400, -10.0)))
     new = pf._step(collapsed, panel, FULL)
     assert np.all(np.isfinite(new.loadings)) and np.all(np.isfinite(new.noise))
-    fit = pf.fit(panel, model=FULL, orientation=SUM, identification=HELD, max_iterations=1000, tolerance=1e-6)
+    fit = pf.fit(panel, model=FULL, orientation=SUM, identification=HELD, starts=ONE_START, support=SUPPORT, max_iterations=1000, tolerance=1e-6)
     assert fit.record.converged and np.all(np.isfinite(fit.verdict(level=0.9).score))
 
 
@@ -684,7 +804,7 @@ def test_a_ceiling_s_loading_is_recovered_declared_and_attenuated_read_as_exact(
         y[k] = np.minimum(y[k], c)
     declared = tuple(pf.ScoreScale(lower=None, upper=c, resolution=0.0) for c in ceilings) + _exact(6)
     fits = [pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((1500, 0)), scales=sc), model=CLEAN, orientation=SUM,
-                   identification=HELD, max_iterations=3000, tolerance=1e-8) for sc in (declared, _exact(8))]
+                   identification=HELD, starts=ONE_START, support=SUPPORT, max_iterations=3000, tolerance=1e-8) for sc in (declared, _exact(8))]
     assert all(f.record.converged for f in fits)
     # Each loading against its truth, beside the unclipped instruments' (0.89 to 1.01 of theirs: the sample's own error).
     censored, exact = (np.abs(f.loadings[:, 0]) / (lam * scale) for f in fits)
@@ -784,7 +904,7 @@ FAMILY_RESIDUAL = pf.Model(residual=1, families=FAMILIES, noise=FULL.noise, diff
 def test_with_families_declared_conflict_recovers_camps_that_cross_them() -> None:
     y, camp, scatter = _families_panel(np.random.default_rng(32), camps=True, items=2000)
     fit = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((y.shape[1], 0)), scales=_exact(len(y))), model=FAMILY_RESIDUAL, orientation=SUM,
-                 identification=HELD, max_iterations=2000, tolerance=1e-6)
+                 identification=HELD, starts=ONE_START, support=SUPPORT, max_iterations=2000, tolerance=1e-6)
     ident = fit.identification()
     assert ident is not None and ident.identified
     v = fit.verdict(level=0.9)
@@ -802,14 +922,14 @@ def test_with_families_but_no_camps_conflict_is_not_identified_where_undeclared_
     panel = pf.Panel.of(scores=y, covariates=np.zeros((y.shape[1], 0)), scales=_exact(len(y)))
     # An unsupported residual factor converges slowly (it drifts toward one instrument's own noise); the rule's decision
     # is what is read here, and 600 steps settle it.
-    declared = pf.fit(panel, model=FAMILY_RESIDUAL, orientation=SUM, identification=HELD, max_iterations=600,
+    declared = pf.fit(panel, model=FAMILY_RESIDUAL, orientation=SUM, identification=HELD, starts=ONE_START, support=SUPPORT, max_iterations=600,
                       tolerance=1e-6)
     ident = declared.identification()
     assert ident is not None and not ident.identified
     assert isinstance(declared.verdict(level=0.9).conflict, pf.NotIdentified)
     # Undeclared, the families are persistent structure, and a free residual factor takes them: held-out items accept
     # it, and conflict would read the families' shared errors (the harness's finding on WMT22, its metric families).
-    undeclared = pf.fit(panel, model=FULL_RESIDUAL, orientation=SUM, identification=HELD, max_iterations=600,
+    undeclared = pf.fit(panel, model=FULL_RESIDUAL, orientation=SUM, identification=HELD, starts=ONE_START, support=SUPPORT, max_iterations=600,
                         tolerance=1e-6).identification()
     assert undeclared is not None and undeclared.identified
 
@@ -823,7 +943,7 @@ def test_families_are_validated() -> None:
     with pytest.raises(ValueError, match="outside"):
         pf.fit(panel, model=pf.Model(residual=0, families=pf.Families(members=((1, 2, 7),)), noise=pf.Clean(),
                                      difficulty=pf.Homogeneous()),
-               orientation=SUM, identification=HELD, max_iterations=10, tolerance=1e-6)
+               orientation=SUM, identification=HELD, starts=ONE_START, support=SUPPORT, max_iterations=10, tolerance=1e-6)
 
 
 def _difficulty_mode(weight: np.ndarray, residual: np.ndarray, sd: float) -> np.ndarray:
@@ -890,11 +1010,17 @@ def test_the_panel_and_the_fit_are_validated() -> None:
     with pytest.raises(ValueError, match="at least 4 instruments"):
         pf.fit(panel, model=pf.Model(residual=3, families=NO_FAMILIES, noise=pf.Clean(),
                                      difficulty=pf.Homogeneous()), orientation=SUM, identification=HELD,
-               max_iterations=10, tolerance=1e-6)
+               starts=ONE_START, support=SUPPORT, max_iterations=10, tolerance=1e-6)
     with pytest.raises(ValueError, match="2 folds"):
         pf.HeldOutItems(folds=1, seed=0)
+    for share in (-0.1, 1.0, math.nan):
+        with pytest.raises(ValueError, match="clean share"):
+            pf.CleanSupport(clean_share=share)
+    with pytest.raises(ValueError, match="at least one start"):
+        pf.fit(panel, model=CLEAN, orientation=SUM, identification=HELD, starts=(), support=SUPPORT,
+               max_iterations=10, tolerance=1e-6)
     with pytest.raises(ValueError, match="level"):
-        pf.fit(panel, model=CLEAN, orientation=SUM, identification=HELD, max_iterations=10,
+        pf.fit(panel, model=CLEAN, orientation=SUM, identification=HELD, starts=ONE_START, support=SUPPORT, max_iterations=10,
                tolerance=1e-6).verdict(level=1.0)
 
 
@@ -930,7 +1056,7 @@ def test_a_short_posterior_agrees_with_the_mode_and_reports_its_diagnostics() ->
     rng = np.random.default_rng(24)
     y, q, *_ = _simulate(rng, instruments=5, items=40, residual=np.array([0.5, 0.5, 0.0, -0.5, -0.5]))
     panel = pf.Panel.of(scores=y, covariates=np.zeros((40, 0)), scales=_exact(len(y)))
-    mode = pf.fit(panel, model=FULL_RESIDUAL, orientation=SUM, identification=HELD, max_iterations=500, tolerance=1e-7)
+    mode = pf.fit(panel, model=FULL_RESIDUAL, orientation=SUM, identification=HELD, starts=ONE_START, support=SUPPORT, max_iterations=500, tolerance=1e-7)
     post = pf.sample(panel, model=FULL_RESIDUAL, prior=PRIOR, orientation=SUM, seed=5, start=mode,
                      sampling=pf.PanelSampling(chains=2, warmup=60, draws=60, target_accept=0.8, max_depth=5))
     # Chains this short do not mix: no interval is read from them, and the refusal names what failed.
@@ -965,7 +1091,7 @@ def test_the_gated_sampler_doubles_its_chains_until_they_mix_and_refuses_when_th
     rng = np.random.default_rng(28)
     y, *_ = _simulate(rng, instruments=4, items=15)
     panel = pf.Panel.of(scores=y, covariates=np.zeros((15, 0)), scales=_exact(len(y)))
-    mode = pf.fit(panel, model=CLEAN, orientation=SUM, identification=HELD, max_iterations=300, tolerance=1e-7)
+    mode = pf.fit(panel, model=CLEAN, orientation=SUM, identification=HELD, starts=ONE_START, support=SUPPORT, max_iterations=300, tolerance=1e-7)
     short = pf.PanelSampling(chains=2, warmup=20, draws=10, target_accept=0.8, max_depth=4)
     loose = pf.MixingGate(r_hat_max=math.inf, bulk_ess_min=0.0, max_divergences=10 ** 6)
     post = pf.sample_gated(panel, model=CLEAN, prior=PRIOR, sampling=short, orientation=SUM, seed=1, start=mode,
@@ -1010,7 +1136,7 @@ def test_the_posterior_s_intervals_cover_on_panels_drawn_from_the_prior() -> Non
     for p in range(24):
         y, q = _from_prior(rng, instruments=6, items=30)
         panel = pf.Panel.of(scores=y, covariates=np.zeros((30, 0)), scales=_exact(len(y)))
-        mode = pf.fit(panel, model=FULL, orientation=SUM, identification=HELD, max_iterations=500, tolerance=1e-7)
+        mode = pf.fit(panel, model=FULL, orientation=SUM, identification=HELD, starts=ONE_START, support=SUPPORT, max_iterations=500, tolerance=1e-7)
         post = pf.sample_gated(panel, model=FULL, prior=PRIOR, orientation=SUM, seed=p, start=mode, gate=GATE,
                                attempts=2, sampling=pf.PanelSampling(chains=4, warmup=1000, draws=2000,
                                                                      target_accept=0.95, max_depth=10))

@@ -62,7 +62,7 @@ most 1 where its density was without bound, and the clean component cannot colla
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import cached_property
 from typing import NamedTuple, Protocol, runtime_checkable
@@ -974,16 +974,89 @@ def _maximise_structure(state: _State, panel: Panel, post: _Posterior, *, model:
     return state._replace(loadings=loadings, noise=noise), rotation
 
 
+@dataclass(frozen=True, kw_only=True)
+class CleanSupport(Recordable, namespace="epistemetry"):
+    """When an instrument's clean component is identified: where it explains at least `clean_share` of the instrument's
+    interior cells (the observed cells whose interval is bounded on both sides: every exact score, and every binned
+    score off a declared bound), counted as their mean clean responsibility 1 - r_fi. Below it the instrument is not
+    identified (`flagged`): its clean component sits where its interior scores are not, and those are all read as
+    contamination, so its loading, noise and propensity describe the roles of its two components swapped, not the
+    instrument. The state it names is a ridge, not a point (spec §8, decision 15): on a declared bound the clean offset
+    drifts past it without limit, the top marks' interval probability tending to 1, and the EM ran to its step cap on
+    11 of 63 WMT22 panels. It also names an instrument all of whose readings are read as junk (REUSE broken on every
+    cell, at a share of 0.013): with no clean reading it has no clean parameters to report either. On those panels the
+    swapped instruments' shares were 0 to 0.008 and every sound instrument's at least 0.168. An instrument with no
+    interior cell is never flagged (its share is undefined, not small); `clean_share=0.0` flags nothing."""
+
+    clean_share: float
+
+    def __post_init__(self) -> None:
+        if not 0.0 <= self.clean_share < 1.0:
+            raise ValueError(f"the clean share is a proportion in [0, 1), got {self.clean_share}")
+
+    def flagged(self, state: _State, panel: Panel) -> np.ndarray:
+        """(F,) bool: the instruments whose clean component explains less than `clean_share` of their interior cells."""
+        interior = panel.observed & np.isfinite(panel.lower) & np.isfinite(panel.upper)
+        count = interior.sum(axis=1)
+        clean = np.where(interior, 1.0 - state.contamination.r, 0.0).sum(axis=1)
+        return np.asarray((count > 0) & (clean < self.clean_share * count))
+
+
+@runtime_checkable
+class Start(Protocol):
+    """Where the EM starts (`fit`'s `starts`). `fitted` runs the same EM, rule and settings from a state on a panel,
+    for a start that is itself the end of a fit."""
+
+    def state(self, panel: Panel, model: Model, *, fitted: Callable[[Panel, _State], _State]) -> _State: ...
+
+
+@dataclass(frozen=True, kw_only=True)
+class DataStart(Recordable, namespace="epistemetry"):
+    """The data's deterministic start (`_start`): principal directions, every cell clean at the prior rate."""
+
+    def state(self, panel: Panel, model: Model, *, fitted: Callable[[Panel, _State], _State]) -> _State:
+        return _start(panel, model)
+
+
+@dataclass(frozen=True, kw_only=True)
+class UndeclaredStart(Recordable, namespace="epistemetry"):
+    """The end of the fit of the same scores read as exact, every declared bound and resolution dropped, from the data's
+    start; each censored cell's reading then its E-step under that fit's clean predictor. Read as exact, a bound's
+    ties are a cluster of equal scores a finite normal must hold (or contamination), so the clean component cannot
+    leave the scale there; declaring the bound then lets it reach past it from inside. A continuation from the model
+    without censoring, not a random restart. On a panel with nothing censored it is the data's start (`fit` runs
+    identical starts once). What it finds on WMT22 (spec §8, decision 15) is mostly not the data's start's mode with
+    a swap undone but a different one, contamination absorbing more of the neural metrics' cells: at a higher
+    objective on 43 of 63 panels, and a worse held-out score on 4 of the 7 checked where the two ends differ."""
+
+    def state(self, panel: Panel, model: Model, *, fitted: Callable[[Panel, _State], _State]) -> _State:
+        if not panel.censored.any():
+            return _start(panel, model)
+        exact = Panel.of(scores=panel.scores, covariates=panel.covariates,
+                         scales=(ScoreScale(lower=None, upper=None, resolution=0.0),) * panel.instruments)
+        end = fitted(exact, _start(exact, model))
+        post = _posterior(exact, y=end.readings.mean, loadings=end.loadings, w=_precision(end, exact))
+        readings, _ = _readings(panel, mean=_moments(post, loadings=end.loadings).mean,
+                                variance=_cell_variance(end, panel))
+        return end._replace(readings=readings)
+
+
 class FitRecord(NamedTuple):
     """How the EM went: its EM steps, whether it met the tolerance, and its objective after each accepted update (the
     restricted log-likelihood at the effective precisions plus the mixture's bound and the random effects' log
-    priors, standardised units)."""
+    priors, standardised units). The tolerance is met on what is identified: an instrument `CleanSupport` flags is
+    left out of the change while the flagged set holds still (`_em`). For a fit from several starts, the chosen
+    start's, and each start's end."""
 
     iterations: int
     converged: bool
     objective: tuple[float, ...]
     jumps_tried: int                             #: SQUAREM extrapolations attempted
     jumps_kept: int                              #: and kept
+    not_identified: tuple[int, ...]              #: the instruments `CleanSupport` flagged at the end
+    start: int                                   #: which of `fit`'s starts this is
+    start_objectives: tuple[float, ...]          #: each start's final objective, in the order given
+    start_iterations: tuple[int, ...]            #: and its EM steps (an identical start's shared, counted again)
 
 
 def _objective(state: _State, panel: Panel, model: Model) -> float:
@@ -1020,13 +1093,14 @@ def _step(state: _State, panel: Panel, model: Model) -> _State:
     return new._replace(contamination=model.noise.maximised(new.contamination, panel=panel, r=r))
 
 
-def _change(a: _State, b: _State) -> float:
+def _change(a: _State, b: _State, *, held: np.ndarray) -> float:
     """The largest move of a loading, a noise variance, a log difficulty, a responsibility or a censored cell's mean
-    reading between two states."""
-    return max(float(np.abs(a.loadings - b.loadings).max()), float(np.abs(a.noise - b.noise).max()),
+    reading between two states, over the instruments `held` (F bool) and every item."""
+    return max(float(np.abs(a.loadings - b.loadings)[held].max(initial=0.0)),
+               float(np.abs(a.noise - b.noise)[held].max(initial=0.0)),
                float(np.abs(a.difficulty.log_d - b.difficulty.log_d).max(initial=0.0)),
-               float(np.abs(a.contamination.r - b.contamination.r).max(initial=0.0)),
-               float(np.abs(a.readings.mean - b.readings.mean).max(initial=0.0)))
+               float(np.abs(a.contamination.r - b.contamination.r)[held].max(initial=0.0)),
+               float(np.abs(a.readings.mean - b.readings.mean)[held].max(initial=0.0)))
 
 
 #: SQUAREM's step length starts bounded at this many (in |alpha|), is multiplied by it after each extrapolation kept and
@@ -1079,13 +1153,18 @@ def _unpack(x: np.ndarray, template: _State, panel: Panel, model: Model) -> _Sta
     return _State(loadings=loadings, noise=noise, difficulty=dif, contamination=con, readings=template.readings)
 
 
-def _em(panel: Panel, *, model: Model, max_iterations: int, tolerance: float) -> tuple[_State, FitRecord]:
-    """The EM, accelerated by SQUAREM (Varadhan and Roland 2008, the S3 step length): from a state, two EM steps give
-    the residual r and its change v, the extrapolated state x0 - 2 alpha r + alpha^2 v (alpha = -|r| / |v|, at most
-    -1) is stabilised by one more EM step, and it is kept by the rule below; otherwise the two plain steps are. Where
-    the EM is exact the objective so never falls. `max_iterations` counts EM
-    steps; the fit stops when one EM step moves nothing by more than `tolerance` (`_change`)."""
-    state = _start(panel, model)
+def _em(panel: Panel, *, model: Model, start: _State, support: CleanSupport, max_iterations: int, tolerance: float
+        ) -> tuple[_State, FitRecord]:
+    """The EM from `start`, accelerated by SQUAREM (Varadhan and Roland 2008, the S3 step length): from a state, two EM
+    steps give the residual r and its change v, the extrapolated state x0 - 2 alpha r + alpha^2 v (alpha = -|r| / |v|,
+    at most -1) is stabilised by one more EM step, and it is kept by the rule below; otherwise the two plain steps are.
+    Where the EM is exact the objective so never falls. `max_iterations` counts EM steps; the fit stops when one EM step
+    moves nothing identified by more than `tolerance` (`_change`) and leaves the instruments `support` flags as they
+    were. A flagged instrument's own parameters are left out of the change: they lie on a ridge whose supremum is at
+    infinity (`CleanSupport`), where they move every step without end, while everything else, which no longer reads
+    them (its loading is 0), settles; the fit stops once it has, and reports the instrument (`FitRecord`)."""
+    state = start
+    flags = support.flagged(state, panel)
     trace: list[float] = []
     steps = 0
     converged = False
@@ -1100,8 +1179,12 @@ def _em(panel: Panel, *, model: Model, max_iterations: int, tolerance: float) ->
     while steps < max_iterations:
         one = _step(state, panel, model)
         steps += 1
-        if _change(one, state) < tolerance or steps >= max_iterations:
-            converged = _change(one, state) < tolerance
+        now = support.flagged(one, panel)
+        held = ~now
+        done = bool(np.array_equal(now, flags)) and _change(one, state, held=held) < tolerance
+        flags = now
+        if done or steps >= max_iterations:
+            converged = done
             state = one
             trace.append(_objective(state, panel, model))
             break
@@ -1121,7 +1204,7 @@ def _em(panel: Panel, *, model: Model, max_iterations: int, tolerance: float) ->
                         landed = _unpack(x0 - 2 * alpha * r + alpha ** 2 * v, two, panel, model)
                         jumped = _step(landed, panel, model)
                         obj = _objective(jumped, panel, model)
-                        settled = _change(jumped, landed) <= _change(two, one)
+                        settled = _change(jumped, landed, held=held) <= _change(two, one, held=held)
                 except (np.linalg.LinAlgError, ValueError, FloatingPointError):
                     obj, settled = -math.inf, False
                 if math.isfinite(obj) and (obj >= best_obj if exact else settled):
@@ -1131,9 +1214,11 @@ def _em(panel: Panel, *, model: Model, max_iterations: int, tolerance: float) ->
                 else:
                     longest = max(1.0, longest / STEP_GROWTH)
         state = best
+        flags = support.flagged(state, panel)
         trace.append(best_obj)
     return state, FitRecord(iterations=steps, converged=converged, objective=tuple(trace), jumps_tried=tried,
-                            jumps_kept=kept)
+                            jumps_kept=kept, not_identified=tuple(int(f) for f in np.flatnonzero(flags)), start=0,
+                            start_objectives=(trace[-1],), start_iterations=(steps,))
 
 
 def _rotated(post: _Posterior, rotation: np.ndarray) -> _Posterior:
@@ -1304,29 +1389,63 @@ class InformationCriterion(Recordable, namespace="epistemetry"):
                 0.5 * (f * k - k * (k + 1) / 2) * math.log(n), None)
 
 
+def _same_start(a: _State, b: _State, model: Model) -> bool:
+    """Whether two starting states are one: every parameter, responsibility and reading equal."""
+    return (np.array_equal(_pack(a, model), _pack(b, model)) and np.array_equal(a.contamination.r, b.contamination.r)
+            and np.array_equal(a.readings.mean, b.readings.mean))
+
+
+def _from_starts(panel: Panel, model: Model, *, starts: Sequence[Start], support: CleanSupport, max_iterations: int,
+                 tolerance: float) -> tuple[_State, FitRecord]:
+    """The EM from each of `starts`, the end with the highest objective kept (the first on a tie); a start identical to
+    an earlier one shares its run. Each start's own fits (`UndeclaredStart`'s) run from the data's start alone."""
+    def fitted(p: Panel, st: _State) -> _State:
+        return _em(p, model=model, start=st, support=support, max_iterations=max_iterations, tolerance=tolerance)[0]
+
+    runs: list[tuple[_State, _State, FitRecord]] = []
+    for start in starts:
+        begin = start.state(panel, model, fitted=fitted)
+        same = next((run for run in runs if _same_start(run[0], begin, model)), None)
+        runs.append((begin, *same[1:]) if same is not None else
+                    (begin, *_em(panel, model=model, start=begin, support=support, max_iterations=max_iterations,
+                                 tolerance=tolerance)))
+    objectives = tuple(rec.objective[-1] for _, _, rec in runs)
+    best = int(np.argmax(objectives))
+    _, state, record = runs[best]
+    return state, record._replace(start=best, start_objectives=objectives,
+                                  start_iterations=tuple(rec.iterations for _, _, rec in runs))
+
+
 def fit(panel: Panel, *, model: Model, orientation: Orientation, identification: HeldOutItems | InformationCriterion,
-        max_iterations: int, tolerance: float) -> PanelFit:
+        starts: Sequence[Start], support: CleanSupport, max_iterations: int, tolerance: float) -> PanelFit:
     """The mode, by variational EM: each iteration the latent posterior given the responsibilities (exact), the
     responsibilities from it (the E-step), then the loadings and noise, the difficulties and the propensities (their
-    M-steps). It stops when no loading, noise variance, log difficulty or responsibility moves by more than
-    `tolerance` in an iteration (standardised units), or after `max_iterations`.
+    M-steps). It stops when no identified loading, noise variance, log difficulty or responsibility moves by more than
+    `tolerance` in an iteration (standardised units) and the instruments `support` finds not identified hold still
+    (`_em`), or after `max_iterations`. It runs from each of `starts` and keeps the end with the highest objective
+    (`FitRecord.start`); the likelihood has more than one mode where a bound is declared (spec §8, decision 15), and
+    which is higher varies by panel.
 
-    A model with residual factors is also fitted without them (rank 0, the same noise and difficulty), and the
-    `identification` rule says whether the panel's disagreement has the persistent structure conflict needs
-    (`PanelFit.identification`); where it has not, the verdict reads the rank-0 fit: a residual factor the panel does
-    not support is fitted anyway, to whatever it can absorb (one instrument's own noise, a Heywood case), and the
-    scores read through it are worse. The rule is unused at rank 0."""
+    A model with residual factors is also fitted without them (rank 0, the same noise and difficulty, starts and
+    support), and the `identification` rule says whether the panel's disagreement has the persistent structure
+    conflict needs (`PanelFit.identification`); where it has not, the verdict reads the rank-0 fit: a residual factor
+    the panel does not support is fitted anyway, to whatever it can absorb (one instrument's own noise, a Heywood
+    case), and the scores read through it are worse. The rule is unused at rank 0; its refits run every start too."""
     if not max_iterations > 0:
         raise ValueError(f"max_iterations must be positive, got {max_iterations}")
     if not (math.isfinite(tolerance) and tolerance > 0):
         raise ValueError(f"the tolerance must be positive and finite, got {tolerance}")
+    starts = tuple(starts)
+    if not starts:
+        raise ValueError("a fit needs at least one start")
 
     def refit(p: Panel, m: Model) -> tuple[_State, FitRecord]:
-        return _em(p, model=m, max_iterations=max_iterations, tolerance=tolerance)
+        return _from_starts(p, m, starts=starts, support=support, max_iterations=max_iterations, tolerance=tolerance)
 
     state, record = refit(panel, model)
     nested = (fit(panel, model=replace(model, residual=0), orientation=orientation, identification=identification,
-                  max_iterations=max_iterations, tolerance=tolerance) if model.residual else None)
+                  starts=starts, support=support, max_iterations=max_iterations, tolerance=tolerance)
+              if model.residual else None)
     decided = (identification.identify(_Fitted(panel=panel, model=model, state=state, record=record,
                                                nested=nested.record, refit=refit))
                if nested is not None else None)
@@ -1360,8 +1479,11 @@ class PanelVerdict:
     scatter with no axis). Per
     instrument, `reliability` is its R^2 against the quality on its clean readings (how good it is when it works),
     `expected_reliability` the reliability of one of its scores with its junk counted, (1 - pi_bar_f) times that
-    (`_junk_share`), and `propensity` its prior probability of failing on a typical item, sigmoid(a_f + c). Per cell, `anomaly` is its posterior probability of contamination (NaN where not
-    scored). Not comparable with `==`: it holds arrays."""
+    (`_junk_share`), and `propensity` its prior probability of failing on a typical item, sigmoid(a_f + c). Per cell,
+    `anomaly` is its posterior probability of contamination (NaN where not scored). `not_identified` names each
+    instrument the fit's `CleanSupport` found not identified, and why: its reliability, expected reliability and
+    propensity are NaN, and its cells' anomaly too, since each reads its two components with their roles swapped (the
+    items' scores do not read it: its loading is 0). Not comparable with `==`: it holds arrays."""
 
     score: Float[np.ndarray, "N"]
     lower: Float[np.ndarray, "N"] | NotCalibrated
@@ -1375,6 +1497,7 @@ class PanelVerdict:
     expected_reliability: Float[np.ndarray, "F"]
     propensity: Float[np.ndarray, "F"]
     anomaly: Float[np.ndarray, "F N"]
+    not_identified: Mapping[int, NotIdentified]
 
 
 def _junk_share(logit: Float[np.ndarray, "F N"], observed: np.ndarray) -> Float[np.ndarray, "F"]:
@@ -1496,11 +1619,18 @@ class PanelFit:
         propensity = _sigmoid(con.a + con.c) if contaminated else np.zeros(panel.instruments)
         junk = (_junk_share(con.a[:, None] + con.b[None, :] + con.c, panel.observed) if contaminated
                 else np.zeros(panel.instruments))
+        swapped = np.zeros(panel.instruments, dtype=bool)
+        swapped[list(self.record.not_identified)] = True
+        reason = NotIdentified(reason="its clean component explains almost none of its scores off its declared bounds "
+                                      "(CleanSupport): its components' roles are swapped")
         return PanelVerdict(
             score=score, lower=MODE_INTERVALS, upper=MODE_INTERVALS, level=level, confidence=1.0 / sd ** 2,
-            conflict=conflict, difficulty=d, item_propensity=con.b.copy(), reliability=reliability,
-            expected_reliability=(1.0 - junk) * reliability, propensity=propensity,
-            anomaly=np.where(panel.observed, con.r, np.nan))
+            conflict=conflict, difficulty=d, item_propensity=con.b.copy(),
+            reliability=np.where(swapped, np.nan, reliability),
+            expected_reliability=np.where(swapped, np.nan, (1.0 - junk) * reliability),
+            propensity=np.where(swapped, np.nan, propensity),
+            anomaly=np.where(panel.observed & ~swapped[:, None], con.r, np.nan),
+            not_identified={f: reason for f in self.record.not_identified})
 
     def identification(self) -> Identification | None:
         """Whether this panel identifies conflict apart from difficulty (`Identification`), as the fit's rule decided;
@@ -2081,7 +2211,11 @@ class PanelPosterior:
                             item_propensity=flat(dr.item_propensity).mean(axis=0),
                             reliability=flat(dr.reliability).mean(axis=0),
                             expected_reliability=flat(dr.expected_reliability).mean(axis=0),
-                            propensity=flat(dr.propensity).mean(axis=0), anomaly=flat(dr.anomaly).mean(axis=0))
+                            propensity=flat(dr.propensity).mean(axis=0), anomaly=flat(dr.anomaly).mean(axis=0),
+                            # The posterior averages over both roles of a swapped instrument's components, each draw
+                            # a state of the model; the flag is the mode's (`CleanSupport`), and its chains' mixing
+                            # gate is what says whether they found more than one.
+                            not_identified={})
 
     def conflict_difficulty_correlation(self) -> float:
         """The posterior correlation of |e_i|^2 with d_i, averaged over items (the spec's check of how far this panel
