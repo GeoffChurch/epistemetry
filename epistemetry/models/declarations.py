@@ -17,6 +17,11 @@ a level) and generalised:
   panel-evaluation spec's instruments, each with its loading on the items' quality). An ordered part may be shifted: each group of units reads its coordinate moved by the group's own offset,
   a hyperparameter under a normal prior (consumer's venues along shared size curves).
 - **Fixed effects** are design columns with a required prior (§2.6).
+- **Reads**: an observation may read several units (a Bradley-Terry verdict reads its two items, with weights +1 and
+  -1), declared per factor as which rows it reads and with what weight (brms's `mm()`). A plain `Factor` reads its
+  observation's own row with weight 1; a `Composed` one reads the rows it names, each a member's levels joined with the
+  observation's own (`Member`) or the observation's own (`Itself`), each weighted by a constant or by a covariate of
+  the observation. A `Composite` observation carries its members' levels by name.
 
 Nothing here knows a item, a run or a word: attribute names and levels are the caller's labels. The design these
 compile to over a caller's units, and its aliasing readout, are `epistemetry.models.lgm`'s.
@@ -566,6 +571,124 @@ class Factor:
         named per group the design holds)."""
         return tuple(dict.fromkeys((*self.spread.hyperparameters, *(h for p in self.parts for h in p.hyperparameters))))
 
+    @property
+    def reads(self) -> tuple[Read, ...]:
+        """What a plain factor reads: its observation's own row, with weight 1."""
+        return (Read(of=Itself(), weight=Constant(value=1.0)),)
+
+
+# -- reads: an observation of several units ---------------------------------------------------------------------------
+
+@dataclass(frozen=True, kw_only=True)
+class Itself:
+    """The observation's own row: its own levels, none of its members'."""
+
+
+@dataclass(frozen=True, kw_only=True)
+class Member:
+    """The row of the observation's member `name` (a verdict's `first` or `second` item): the member's levels joined
+    with the observation's own, so a factor may read a member's attribute and the observation's together (an item's
+    offset under one instrument)."""
+
+    name: str
+
+    def __post_init__(self) -> None:
+        if not self.name:
+            raise ValueError("a member needs a name")
+
+
+@runtime_checkable
+class Weight(Protocol):
+    @property
+    def covariates(self) -> tuple[str, ...]:
+        """The observation's covariates it reads."""
+        ...
+
+    def at(self, covariates: Mapping[str, float]) -> float:
+        """The weight for an observation with these covariates."""
+        ...
+
+
+@dataclass(frozen=True, kw_only=True)
+class Constant:
+    """The same weight for every observation (+1 for the first item, -1 for the second)."""
+
+    value: float
+
+    def __post_init__(self) -> None:
+        if not (math.isfinite(self.value) and self.value != 0):
+            raise ValueError(f"a constant weight must be finite and non-zero, got {self.value}")
+
+    @property
+    def covariates(self) -> tuple[str, ...]:
+        return ()
+
+    def at(self, covariates: Mapping[str, float]) -> float:
+        return self.value
+
+
+@dataclass(frozen=True, kw_only=True)
+class ByCovariate:
+    """The observation's covariate `name` as the weight (a pair's intransitivity, read with the sign of the order the
+    pair was shown in)."""
+
+    name: str
+
+    @property
+    def covariates(self) -> tuple[str, ...]:
+        return (self.name,)
+
+    def at(self, covariates: Mapping[str, float]) -> float:
+        return float(covariates[self.name])
+
+
+@dataclass(frozen=True, kw_only=True)
+class Read:
+    """One row a factor reads for an observation, and its weight there."""
+
+    of: Itself | Member
+    weight: Constant | ByCovariate
+
+
+@dataclass(frozen=True, kw_only=True)
+class Composed:
+    """`factor` read at the rows `reads` names, each weighted: an observation's reading of it is the sum over its reads
+    of the weight times the factor's effect at that row's level (spec §1; brms's `mm()`, lme4's multi-membership).
+    Bradley-Terry's item quality reads `Member("first")` at +1 and `Member("second")` at -1. A row the factor does not
+    apply to (an attribute absent under `NotApplicable`) contributes nothing, as for a plain factor."""
+
+    factor: Factor
+    reads: tuple[Read, ...]
+
+    def __post_init__(self) -> None:
+        if not self.reads:
+            raise ValueError(f"composed factor {self.factor.name!r} needs at least one read")
+        rows = [r.of for r in self.reads]
+        twice = sorted({repr(o) for o in rows if rows.count(o) > 1})
+        if twice:
+            raise ValueError(f"composed factor {self.factor.name!r} reads {twice} twice: one read per row, its weight "
+                             "the sum")
+
+    @property
+    def name(self) -> str:
+        return self.factor.name
+
+    @property
+    def parts(self) -> tuple[Part | ShiftedPart, ...]:
+        return self.factor.parts
+
+    @property
+    def spread(self) -> Spread | GroupedSpread | ScaledSpread | Loading:
+        return self.factor.spread
+
+    @property
+    def main(self) -> bool:
+        return self.factor.main
+
+    @property
+    def hyperparameters(self) -> tuple[str, ...]:
+        return self.factor.hyperparameters
+
 
 # -- fixed effects (§2.6) ---------------------------------------------------------------------------------------------
 
@@ -706,6 +829,31 @@ class Observation:
     covariates: Mapping[str, float]
 
 
+@dataclass(frozen=True, kw_only=True)
+class Composite:
+    """An observation of several units (a verdict between two items): its own recorded levels and covariates, and each
+    member's recorded levels by name. A member's row is its levels joined with the observation's own, so an attribute
+    both record is refused when the row is joined; a member carries no covariates (a weight reads the observation's)."""
+
+    levels: Mapping[str, str]
+    covariates: Mapping[str, float]
+    members: Mapping[str, Mapping[str, str]]
+
+    def own(self) -> Observation:
+        """The observation's own row."""
+        return Observation(levels=self.levels, covariates=self.covariates)
+
+    def member(self, name: str) -> Observation:
+        """Member `name`'s row: its levels joined with the observation's own."""
+        if name not in self.members:
+            raise ValueError(f"the observation has no member {name!r}, only {sorted(self.members)}")
+        mine = self.members[name]
+        both = sorted(set(mine) & set(self.levels))
+        if both:
+            raise ValueError(f"member {name!r} and its observation both record {both}")
+        return Observation(levels={**self.levels, **mine}, covariates=self.covariates)
+
+
 def _ordered_implications(implications: Sequence[Implication],
                           implied_by: Mapping[str, Implication]) -> tuple[Implication, ...]:
     """The implications, each after every one it reads from; a cycle is refused."""
@@ -738,7 +886,7 @@ class Declarations:
     attributes: tuple[Categorical | Ordered, ...]
     implications: tuple[Implied | Tree, ...]
     nestings: tuple[Nesting, ...]
-    factors: tuple[Factor, ...]
+    factors: tuple[Factor | Composed, ...]
     fixed: tuple[FixedEffect, ...]
     covariates: tuple[str, ...]
     _attribute: Mapping[str, Attribute] = field(init=False, repr=False, compare=False)
@@ -809,6 +957,12 @@ class Declarations:
                              "non-negative, a loading signed")
         if len(set(self.covariates)) != len(self.covariates):
             raise ValueError(f"covariates are declared twice: {self.covariates}")
+        for f in self.factors:
+            for r in f.reads:
+                for c in r.weight.covariates:
+                    if c not in self.covariates:
+                        raise ValueError(f"factor {f.name!r} weights a read by covariate {c!r}, which is not "
+                                         "declared")
         effects = [e.name for e in self.fixed]
         twice = sorted({n for n in effects if effects.count(n) > 1})
         if twice:

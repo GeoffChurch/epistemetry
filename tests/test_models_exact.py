@@ -321,9 +321,11 @@ def _grouped() -> tuple[ExactGaussian, dict[str, float]]:
     base = _declarations(draw=True, normal=False)
     by_arm = GroupedSpread(by="arm", names=tuple((a, f"venue_sd_{a}") for a in "abcd"))
     by_size = GroupedSpread(by="size", names=tuple((z, f"arm_sd_{z}") for z in ("2", "8", "16", "32")))
+    plain = [f for f in base.factors if isinstance(f, Factor)]
+    assert len(plain) == len(base.factors)
     factors = tuple(dataclasses.replace(f, spread=by_arm) if f.name == "venue"
                     else dataclasses.replace(f, spread=by_size) if f.name == "arm" else f
-                    for f in base.factors)
+                    for f in plain)
     declarations = dataclasses.replace(base, factors=factors)
     rows = OBSERVED_ROWS + TARGET_ROWS
     design = Design.of(declarations, _units(rows, normal=False))

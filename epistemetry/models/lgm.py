@@ -1,10 +1,12 @@
 """The design declarations compile to over a caller's units, and its aliasing readout (the latent-model spec, §1,
 §2.3, §2.4, §2.6).
 
-A unit is one observation's attributes (a run, an item): it reads each factor at one level, scaled by the spread its
-group names, or not at all where the factor does not apply (an attribute absent under `NotApplicable`). Observations
-that read several units with weights (a Bradley-Terry verdict: two items, +1 and -1) are composed from unit rows by
-their likelihood, as `ratings.pairwise` composes items into verdicts today.
+A unit is one observation (a run, a verdict). A factor reads rows: a plain factor its observation's own row, a
+composed one (`declarations.Composed`) the rows it names, each a member's levels joined with the observation's own or
+the observation's own, each weighted (a Bradley-Terry verdict reads its two items at +1 and -1). A row reads the
+factor at one level, scaled by the spread its group names, or not at all where the factor does not apply (an attribute
+absent under `NotApplicable`); the observation's reading is its rows' readings summed with their weights
+(`CompiledFactor.observed`). The exact Gaussian Strategy reads plain factors only.
 
 **The drop rule** (§2.3), applied once per compilation:
 - an ordered part at one level among the units the factor applies to drops out of the factor's tuple, not the
@@ -40,10 +42,12 @@ from types import MappingProxyType
 from typing import Any, NamedTuple, Protocol, cast, runtime_checkable
 
 import numpy as np
+import scipy.sparse as sp
 
 from epistemetry._shape import Float, Int
 from epistemetry.models.declarations import (
-    ABSENT, Declarations, Factor, Flat, Loading, Nesting, Normal, Observation, Part, Scale, ScaledSpread, ShiftedPart,
+    ABSENT, Composed, Composite, Declarations, Factor, Flat, Itself, Loading, Member, Nesting, Normal, Observation,
+    Part, Scale, ScaledSpread, ShiftedPart,
 )
 from epistemetry.models._threads import one_blas_thread
 from epistemetry.models.kernels import Identity, Kernel
@@ -135,9 +139,53 @@ class Shifted:
         return tuple(self.offsets[int(self.offset_of[k])] for k in levels)
 
 
+@runtime_checkable
+class Composition(Protocol):
+    """How a compiled factor's rows make its observations' readings."""
+
+    def matrix(self, rows: int) -> sp.csr_matrix:
+        """The observations-by-rows weights: an observation's reading is this times its rows' readings."""
+        ...
+
+    def key(self) -> Hashable:
+        """What it reads, for telling two factors' structures apart."""
+        ...
+
+
+@dataclass(frozen=True, kw_only=True)
+class Own:
+    """A plain factor's: its rows are the observations' own, each at weight 1."""
+
+    def matrix(self, rows: int) -> sp.csr_matrix:
+        return sp.identity(rows, format="csr", dtype=np.float64)
+
+    def key(self) -> Hashable:
+        return ()
+
+
+@dataclass(frozen=True, eq=False, kw_only=True)
+class Readings:
+    """A composed factor's: its row r is a reading of observation `observation_of[r]`, weighted `weight[r]` (its
+    reads in turn, each over every observation). Not comparable with `==`: it holds arrays."""
+
+    units: int
+    observation_of: Int[np.ndarray, "rows"]
+    weight: Float[np.ndarray, "rows"]
+    reads: tuple[str, ...]                       #: each read's row and weight, as declared
+
+    def matrix(self, rows: int) -> sp.csr_matrix:
+        if rows != len(self.observation_of):
+            raise ValueError(f"the factor has {len(self.observation_of)} rows, not {rows}")
+        return sp.csr_matrix((self.weight, (self.observation_of, np.arange(rows))), shape=(self.units, rows))
+
+    def key(self) -> Hashable:
+        return self.reads, tuple(self.weight.tolist())
+
+
 @dataclass(frozen=True, eq=False, kw_only=True)
 class CompiledFactor:
-    """One factor over the units. Not comparable with `==`: it holds arrays."""
+    """One factor over its rows: the units' own for a plain factor, its reads' for a composed one (`composition`).
+    Not comparable with `==`: it holds arrays."""
 
     name: str
     main: bool                                   #: declared as a tuple of one
@@ -147,13 +195,14 @@ class CompiledFactor:
     levels: tuple[tuple[str, ...], ...]          #: each level's part labels, then `by=group` per group not a part
     values: tuple[Float[np.ndarray, "L"], ...]   #: per part, its coordinate or code at each level
     shifts: tuple[Shift, ...]                    #: per part, how its levels move what its kernel reads
-    level_of: Int[np.ndarray, "n"]               #: each unit's level, -1 where the factor does not apply
+    level_of: Int[np.ndarray, "n"]               #: each row's level, -1 where the factor does not apply
     spreads: tuple[str, ...]                     #: the spreads its units are scaled by
-    spread_of: Int[np.ndarray, "n"]              #: each unit's spread in `spreads`, -1 where it does not apply
+    spread_of: Int[np.ndarray, "n"]              #: each row's spread in `spreads`, -1 where it does not apply
     signed: bool                                 #: its spreads are loadings (`declarations.Loading`), of either sign
     scale: Scale | Unscaled                      #: the spread's weight per unit (spec §1)
     scale_at: Float[np.ndarray, "S"]             #: the distinct coordinates the scale reads
-    scale_of: Int[np.ndarray, "n"]               #: each unit's in `scale_at`, -1 where it does not apply
+    scale_of: Int[np.ndarray, "n"]               #: each row's in `scale_at`, -1 where it does not apply
+    composition: Own | Readings                  #: how its rows make the observations' readings
 
     def label(self, level: int) -> str:
         return LEVEL_JOIN.join(self.levels[level])
@@ -209,6 +258,16 @@ class CompiledFactor:
         on = self.level_of >= 0
         a[np.flatnonzero(on), self.level_of[on]] = self.readings(theta)[on]
         return a
+
+    def observed(self, theta: Mapping[str, float]) -> sp.csr_matrix:
+        """J_F, the observations by the levels: each observation's rows' readings summed with their weights, a level
+        two of its rows read with opposite weights cancelling (an attribute level both items of a verdict share)."""
+        on = np.flatnonzero(self.level_of >= 0)
+        a = sp.csr_matrix((self.readings(theta)[on], (on, self.level_of[on])),
+                          shape=(len(self.level_of), len(self.levels)))
+        out = sp.csr_matrix(self.composition.matrix(len(self.level_of)) @ a)
+        out.eliminate_zeros()
+        return out
 
     def variance(self, theta: Mapping[str, float]) -> Float[np.ndarray, "n"]:
         """Each unit's variance of this factor's effect (every kernel is a correlation, its diagonal 1)."""
@@ -318,7 +377,7 @@ def _structure(f: CompiledFactor) -> Hashable:
             parts.append((kernel, reads))
     return (_canonical([int(k) for k in f.level_of]), frozenset(parts),
             _canonical([int(s) for s in f.spread_of]), f.scale,
-            tuple(None if k < 0 else float(f.scale_at[k]) for k in f.scale_of))
+            tuple(None if k < 0 else float(f.scale_at[k]) for k in f.scale_of), f.composition.key())
 
 
 def _shift(p: Part | ShiftedPart, rows: Sequence[Mapping[str, str]]) -> Shift:
@@ -332,7 +391,22 @@ def _shift(p: Part | ShiftedPart, rows: Sequence[Mapping[str, str]]) -> Shift:
                    prior=p.prior)
 
 
-def _compile_factor(f: Factor, declarations: Declarations, rows: Sequence[Mapping[str, str]]) -> CompiledFactor:
+def _row(of: Itself | Member) -> str:
+    return "itself" if isinstance(of, Itself) else f"member {of.name!r}"
+
+
+def _compile_factor(f: Factor | Composed, declarations: Declarations,
+                    resolved: Mapping[Itself | Member, Sequence[Mapping[str, str]]],
+                    covariates: Sequence[Mapping[str, float]]) -> CompiledFactor:
+    """`f` over its rows: its reads in turn, each over every observation (`resolved`, by the row it is)."""
+    n = len(covariates)
+    rows = [r for read in f.reads for r in resolved[read.of]]
+    composition: Own | Readings = Own()
+    if isinstance(f, Composed):
+        composition = Readings(
+            units=n, observation_of=np.tile(np.arange(n, dtype=np.int64), len(f.reads)),
+            weight=np.array([read.weight.at(c) for read in f.reads for c in covariates], dtype=np.float64),
+            reads=tuple(f"{_row(read.of)} by {read.weight!r}" for read in f.reads))
     attributes = [declarations.attribute(p.attribute) for p in f.parts]
     applies = [all(r[a.name] != ABSENT or a.absent.applies for a in attributes) for r in rows]
     for u, (r, ok) in enumerate(zip(rows, applies, strict=True)):
@@ -390,12 +464,13 @@ def _compile_factor(f: Factor, declarations: Declarations, rows: Sequence[Mappin
         ordered=tuple(a.coordinate is not None for a in kept),
         levels=tuple(levels), values=tuple(a.values([lv[k] for lv in levels]) for k, a in enumerate(kept)),
         shifts=shifts, level_of=level_of, spreads=tuple(spreads), spread_of=np.array(spread_of, dtype=np.int64),
-        signed=isinstance(f.spread, Loading), scale=scale, scale_at=np.array(list(at), dtype=np.float64), scale_of=np.array(scale_of, dtype=np.int64))
+        signed=isinstance(f.spread, Loading), scale=scale, scale_at=np.array(list(at), dtype=np.float64),
+        scale_of=np.array(scale_of, dtype=np.int64), composition=composition)
 
 
 @dataclass(frozen=True, eq=False, kw_only=True)
 class Design:
-    """The compiled design over `units` units: its factors (declaration order, less those the drop rule leaves out),
+    """The compiled design over `units` observations: its factors (declaration order, less those the drop rule leaves out),
     its fixed columns, the declared nestings, and the hyperparameters. A shifted part's offsets are declared by the
     design, one per group among the units its factor applies to (a factor the drop rule leaves out included, as its
     spread is). Not comparable with `==`: it holds arrays."""
@@ -413,10 +488,28 @@ class Design:
         return tuple(f.name for f in self.factors)
 
     @classmethod
-    def of(cls, declarations: Declarations, observations: Sequence[Observation]) -> Design:
-        rows = declarations.resolve(observations)
-        n = len(rows)
-        compiled = [_compile_factor(f, declarations, rows) for f in declarations.factors]
+    def of(cls, declarations: Declarations, observations: Sequence[Observation | Composite]) -> Design:
+        """Every row the factors read is resolved once per observation, the own rows first and then each member's
+        in order of name, the nestings checked over them all; the fixed effects read the own rows."""
+        n = len(observations)
+        members = sorted({r.of.name for f in declarations.factors for r in f.reads if isinstance(r.of, Member)})
+        own = [o.own() if isinstance(o, Composite) else o for o in observations]
+        joined: list[Observation] = list(own)
+        for m in members:
+            for k, o in enumerate(observations):
+                if not isinstance(o, Composite):
+                    raise ValueError(f"a factor reads member {m!r}, and observation {k} has no members")
+                try:
+                    joined.append(o.member(m))
+                except ValueError as unjoined:
+                    raise ValueError(f"observation {k}: {unjoined}") from None
+        every = declarations.resolve(joined)
+        resolved: dict[Itself | Member, Sequence[Mapping[str, str]]] = {Itself(): every[:n]}
+        for j, m in enumerate(members):
+            resolved[Member(name=m)] = every[n * (j + 1): n * (j + 2)]
+        rows = every[:n]
+        covariates = [o.covariates for o in observations]
+        compiled = [_compile_factor(f, declarations, resolved, covariates) for f in declarations.factors]
         separating = [c for c in compiled if len(set(_canonical([int(k) for k in c.level_of]))) >= 2]
         of_mains = {_structure(c) for c in separating if c.main}
         of_joints: set[Hashable] = set()
@@ -432,7 +525,7 @@ class Design:
         columns: list[np.ndarray] = []
         priors: list[Flat | Normal] = []
         for e in declarations.fixed:
-            names, x = e.columns.build(rows, [o.covariates for o in observations],
+            names, x = e.columns.build(rows, covariates,
                                        {a: declarations.attribute(a) for a in e.columns.attributes})
             labels.extend(f"{e.name}[{name}]" for name in names)
             columns.append(x)
@@ -490,9 +583,10 @@ class Design:
         """The latent field's covariance over the units, the sum over factors of A_F K_F A_F^T."""
         theta = self._theta(theta)
         out = np.zeros((self.units, self.units))
-        every = np.arange(self.units)
         for f in self.factors:
-            out += f.cross(theta, every, every)
+            rows = np.arange(len(f.level_of))
+            m = f.composition.matrix(len(rows))
+            out += np.asarray(m @ (m @ f.cross(theta, rows, rows)).T)
         return out
 
     def aliasing(self, *, threshold: float) -> Aliasing:
@@ -504,6 +598,10 @@ class Design:
         if not 0 < threshold < 1:
             raise ValueError(f"the partial-alias threshold is a correlation in (0, 1), got {threshold}")
         mains = [f for f in self.factors if f.main and f.ordered == (False,)]
+        composed = sorted(f.name for f in mains if not isinstance(f.composition, Own))
+        if composed:
+            raise ValueError(f"the aliasing readout reads each observation's own row, and {composed} are composed "
+                             "from several")
         cols, labels = [np.ones(self.units)], ["(intercept)"]
         all_cols: list[np.ndarray] = []
         all_labels: list[str] = []
@@ -796,6 +894,10 @@ class ExactGaussian:
     @classmethod
     def of(cls, *, design: Design, observed: Int[np.ndarray, "_"], y: Float[np.ndarray, "_"], noise: NoiseVariance,
            folding: Folding) -> ExactGaussian:
+        composed = sorted(f.name for f in design.factors if not isinstance(f.composition, Own))
+        if composed:
+            raise ValueError(f"the exact Gaussian Strategy reads each observation's own row, and factors {composed} "
+                             "are composed from several")
         observed = np.asarray(observed, dtype=np.int64)
         y = np.asarray(y, dtype=np.float64)
         if observed.ndim != 1 or len(set(observed.tolist())) != len(observed):

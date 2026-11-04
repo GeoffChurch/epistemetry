@@ -57,6 +57,7 @@ files = [
     "tests/test_pairwise_fit.py",
     "tests/test_pairwise_factors.py",
     "tests/test_shares.py",
+    "tests/test_models_membership.py",
     "tests/test_priors.py",
     "tests/test_checks.py",
     "tests/test_selection.py",
