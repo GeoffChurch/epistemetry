@@ -16,7 +16,13 @@ Built so far, for the exact Gaussian path (§5, §10 step 2):
 
 Every noise also gives the density of observations whose latent predictor has a stated Gaussian distribution
 (`log_predictive`), exactly, and the CDF of their mean (`mean_cdf`): what a held-out check scores. The binomial,
-Poisson-binomial and Bernoulli-contrast Strategies are later steps' (§10).
+Poisson-binomial Strategies are later steps' (§10).
+
+For the non-Gaussian paths (step 3: mode plus Laplace, NUTS), a `Likelihood` gives each observation's log density
+given its linear predictor eta, and its first three derivatives in eta: Newton reads the first two, the Laplace
+evidence's exact gradient the third (the weights' dependence on the mode). Built: the Bernoulli contrast (a
+Bradley-Terry verdict, logistic, y in {0, 1}). A link's own parameters (a learned ceiling) are step 4's: the Protocol
+names them as hyperparameters, read from theta, with their own partials then.
 """
 from __future__ import annotations
 
@@ -24,9 +30,10 @@ import itertools
 import math
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
-from typing import Protocol, runtime_checkable
+from typing import NamedTuple, Protocol, runtime_checkable
 
 import numpy as np
+from scipy.special import expit
 
 from epistemetry._shape import Float
 
@@ -363,3 +370,76 @@ class GaussianMixture:
             out += math.exp(float(c.log_weight[rows, cols].sum())) * float(norm.cdf(float(y.mean()),
                                                                                   float(centre.mean()), sd))
         return out
+
+
+# -- likelihoods for the non-Gaussian paths (step 3) ------------------------------------------------------------------
+
+class Derivatives(NamedTuple):
+    """Each observation's log density's derivatives in its linear predictor."""
+
+    first: Float[np.ndarray, "m"]
+    second: Float[np.ndarray, "m"]
+    third: Float[np.ndarray, "m"]
+
+
+@runtime_checkable
+class Likelihood(Protocol):
+    """Each observation's sampling distribution given its linear predictor eta."""
+
+    @property
+    def size(self) -> int:
+        """The number of observations."""
+        ...
+
+    @property
+    def hyperparameters(self) -> tuple[str, ...]:
+        """The link's own parameters, read from theta (none for a fixed link)."""
+        ...
+
+    def log_density(self, eta: Float[np.ndarray, "m"], *, theta: Mapping[str, float]) -> Float[np.ndarray, "m"]:
+        """Each observation's log density at `eta`, normalised."""
+        ...
+
+    def derivatives(self, eta: Float[np.ndarray, "m"], *, theta: Mapping[str, float]) -> Derivatives:
+        """The log density's first three derivatives in eta, per observation."""
+        ...
+
+
+@dataclass(frozen=True, eq=False, kw_only=True)
+class BernoulliContrast:
+    """A verdict y in {0, 1} with P(y = 1) = logistic(eta): a Bradley-Terry comparison, eta the first item's quality
+    less the second's plus the instrument's terms (`declarations.Composed`). Not comparable with `==`: it holds an
+    array."""
+
+    y: Float[np.ndarray, "m"]
+
+    def __post_init__(self) -> None:
+        y = np.asarray(self.y, dtype=np.float64)
+        if y.ndim != 1:
+            raise ValueError(f"one verdict per observation, got shape {y.shape}")
+        if not np.all((y == 0.0) | (y == 1.0)):
+            raise ValueError("a Bernoulli verdict is 0 or 1")
+        object.__setattr__(self, "y", y)
+
+    @property
+    def size(self) -> int:
+        return len(self.y)
+
+    @property
+    def hyperparameters(self) -> tuple[str, ...]:
+        return ()
+
+    def _eta(self, eta: Float[np.ndarray, "m"]) -> np.ndarray:
+        eta = np.asarray(eta, dtype=np.float64)
+        if eta.shape != self.y.shape:
+            raise ValueError(f"one linear predictor per verdict: {len(self.y)} verdicts, eta of shape {eta.shape}")
+        return eta
+
+    def log_density(self, eta: Float[np.ndarray, "m"], *, theta: Mapping[str, float]) -> Float[np.ndarray, "m"]:
+        eta = self._eta(eta)
+        return np.asarray(self.y * eta - np.logaddexp(0.0, eta))
+
+    def derivatives(self, eta: Float[np.ndarray, "m"], *, theta: Mapping[str, float]) -> Derivatives:
+        p = expit(self._eta(eta))
+        w = p * (1.0 - p)
+        return Derivatives(first=np.asarray(self.y - p), second=np.asarray(-w), third=np.asarray(-w * (1.0 - 2.0 * p)))

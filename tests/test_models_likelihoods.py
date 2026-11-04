@@ -8,7 +8,7 @@ from collections.abc import Mapping
 import numpy as np
 import pytest
 
-from epistemetry.models.likelihoods import KnownVariance, VarianceFunction
+from epistemetry.models.likelihoods import BernoulliContrast, KnownVariance, VarianceFunction
 
 
 def test_a_known_variance_is_its_values_whatever_theta() -> None:
@@ -82,3 +82,30 @@ def test_a_variance_function_needs_covariates_of_one_length() -> None:
     with pytest.raises(ValueError, match="twice"):
         VarianceFunction(hyperparameters=("s", "s"), covariates={"a": np.zeros(2)},
                          function=lambda theta, cov: np.ones(2))
+
+
+# -- the Bernoulli contrast (step 3, D2) -------------------------------------------------------------------------------
+
+def test_the_bernoulli_contrast_s_derivatives_are_its_log_density_s() -> None:
+    """Each derivative by central differences of the one below, and the density normalised (the two verdicts'
+    probabilities sum to one)."""
+    rng = np.random.default_rng(0)
+    eta = 3.0 * rng.standard_normal(50)
+    lik = BernoulliContrast(y=rng.integers(0, 2, 50).astype(float))
+    d = lik.derivatives(eta, theta={})
+    h = 1e-5
+    up, down = lik.derivatives(eta + h, theta={}), lik.derivatives(eta - h, theta={})
+    fd1 = (lik.log_density(eta + h, theta={}) - lik.log_density(eta - h, theta={})) / (2 * h)
+    assert np.allclose(d.first, fd1, rtol=1e-7, atol=1e-9)
+    assert np.allclose(d.second, (up.first - down.first) / (2 * h), rtol=1e-7, atol=1e-9)
+    assert np.allclose(d.third, (up.second - down.second) / (2 * h), rtol=1e-6, atol=1e-9)
+    ones = BernoulliContrast(y=np.ones(50)).log_density(eta, theta={})
+    zeros = BernoulliContrast(y=np.zeros(50)).log_density(eta, theta={})
+    assert np.allclose(np.exp(ones) + np.exp(zeros), 1.0, rtol=1e-14)
+
+
+def test_the_bernoulli_contrast_refuses_a_tie_and_a_mismatched_predictor() -> None:
+    with pytest.raises(ValueError, match="0 or 1"):
+        BernoulliContrast(y=np.array([0.0, 0.5]))
+    with pytest.raises(ValueError, match="one linear predictor per verdict"):
+        BernoulliContrast(y=np.array([0.0, 1.0])).log_density(np.zeros(3), theta={})
