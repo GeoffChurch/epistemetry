@@ -11,15 +11,10 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from epistemetry.models.laplace import LatentModel
-from epistemetry.models.lgm import Design
-from epistemetry.models.likelihoods import BernoulliContrast
 from epistemetry.models.posterior import Sampling, sample
-from epistemetry.models.spread_priors import JointDivision, PenalizedComplexity, Treatments
 from epistemetry.ratings import pairwise
 from epistemetry.stats.diagnostics import bulk_effective_sample_size
-from epistemetry.stats.priors import PC_RATE
-from tests.bradley_terry_toy import bradley_terry, observations
+from tests.bradley_terry_toy import model_over
 
 HERE = Path(__file__).parent / "data" / "stan_bradley_terry"
 MAX_GAP_SES = 4.0
@@ -43,17 +38,8 @@ def _summary(draws: np.ndarray) -> tuple[float, float]:
 @pytest.mark.slow
 def test_nuts_agrees_with_stan() -> None:
     data = _store()
-    n_inst = len(data.instruments)
-    design = Design.of(bradley_terry(n_inst), observations(data))
-    treatments = Treatments(treatments=(
-        JointDivision(total="W", residual="residual", factors=("topic_sd",), total_mode=pairwise.QUALITY_SPREAD_MODE,
-                      floor=pairwise.SPREAD_FLOOR, cap=pairwise.SPREAD_CAP, start_total=pairwise.QUALITY_SPREAD_START),
-        PenalizedComplexity(spreads=tuple(f"{term}[{s}]" for term in "uvwz" for s in range(n_inst)), rate=PC_RATE,
-                            floor=pairwise.SPREAD_FLOOR, cap=pairwise.SPREAD_CAP,
-                            start_spread=pairwise.SPREAD_START)))
-    model = LatentModel.of(design=design, likelihood=BernoulliContrast(y=np.array([c.first_won for c in
-                                                                                 data.comparisons])),
-                           treatments=treatments)
+    model = model_over(data)
+    design = model.design
     sampling = Sampling(chains=4, warmup=1000, draws=2000, target_accept=0.95, max_depth=10)
     draws = sample(model, sampling=sampling, seed=np.random.SeedSequence(20261104), parallel=True)
     assert draws.divergences == 0

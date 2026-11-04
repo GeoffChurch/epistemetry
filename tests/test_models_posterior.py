@@ -1,6 +1,6 @@
 """The posterior by NUTS over the general model (step 3's plan, D5; `epistemetry.models.posterior`): its log density
-and gradient are `ratings.posterior.Model`'s at mapped positions on toy Bradley-Terry stores, its gradient is its
-derivative, and (slow) it is calibrated on small simulated designs."""
+and gradient are the old `ratings.posterior.Model`'s (recorded, `data/pairwise_reference/`) at mapped positions on toy
+Bradley-Terry stores, its gradient is its derivative, and (slow) it is calibrated on small simulated designs."""
 from __future__ import annotations
 
 import math
@@ -11,66 +11,38 @@ from scipy.special import expit
 from scipy.stats import chisquare
 
 from epistemetry.models.laplace import LatentModel
-from epistemetry.models.lgm import Design
 from epistemetry.models.likelihoods import BernoulliContrast
 from epistemetry.models.posterior import Sampling, Target, sample
-from epistemetry.models.spread_priors import JointDivision, PenalizedComplexity, Treatments
-from epistemetry.ratings import pairwise
-from epistemetry.ratings import posterior as old_posterior
-from epistemetry.ratings import spread_priors as old_priors
-from epistemetry.stats import shares
-from epistemetry.stats.priors import PC_RATE
-from tests.bradley_terry_toy import bradley_terry, column_map, observations, toy
-
-
-def _treatments(n_inst: int) -> Treatments:
-    return Treatments(treatments=(
-        JointDivision(total="W", residual="residual", factors=("topic_sd",), total_mode=pairwise.QUALITY_SPREAD_MODE,
-                      floor=pairwise.SPREAD_FLOOR, cap=pairwise.SPREAD_CAP, start_total=pairwise.QUALITY_SPREAD_START),
-        PenalizedComplexity(spreads=tuple(f"{term}[{s}]" for term in "uvwz" for s in range(n_inst)), rate=PC_RATE,
-                            floor=pairwise.SPREAD_FLOOR, cap=pairwise.SPREAD_CAP,
-                            start_spread=pairwise.SPREAD_START)))
-
-
-def _model(data: pairwise.ComparisonData[str, str]) -> LatentModel:
-    design = Design.of(bradley_terry(len(data.instruments)), observations(data))
-    return LatentModel.of(design=design, likelihood=BernoulliContrast(y=np.array([c.first_won for c in
-                                                                                 data.comparisons])),
-                          treatments=_treatments(len(data.instruments)))
+from tests.bradley_terry_toy import CONSTANTS, model_over, new_to_old, old_layout, recorded, store, toy, treatments
 
 
 @pytest.mark.parametrize("seed", [0, 1])
 def test_the_log_density_is_the_ratings_model_s_at_mapped_positions(seed: int) -> None:
-    """At an old position (the old design's v columns that read no verdict at zero), the new log density differs by
-    a constant (the joint division's normalisers) and the gradient is the old one's at the mapped coordinates."""
-    data = toy(seed)
-    model = _model(data)
-    if len(model.spreads) != 1 + 1 + 4 * len(data.instruments):
-        pytest.skip("every instrument's terms must be read for the positions to map one to one")
-    old_design = pairwise.Design.of(data)
-    old = old_posterior.Model(old_design, old_priors.PenalizedComplexity(rate=PC_RATE))
+    """At each recorded old position the new log density differs by a constant (the joint division's normalisers, and
+    the unit normal on the old design's v columns that read no verdict, which the new design does not hold) and the
+    gradient is the old one's at the mapped coordinates."""
+    data = store(seed)
+    model = model_over(data)
+    assert len(model.spreads) == 1 + 1 + 4 * len(data.instruments)     # every instrument's terms are read
     target = Target(model)
-    cmap = column_map(old_design, model.design)
-    cols = np.array([cmap[("fixed", j)] for j in range(len(model.design.fixed.labels))]
-                    + [cmap[(f.name, j)] for f in model.design.factors for j in range(len(f.levels))])
-    head = 1 + shares.n_coords(1) + old.n_u
-    unread = np.setdiff1d(np.arange(old_design.n), cols)
-    rng = np.random.default_rng(seed)
+    old = old_layout(seed)
+    cols = new_to_old(model.design, old)
+    rec = recorded(seed)["posterior"]
+    head = rec["head"]
+    unread = np.setdiff1d(np.arange(old.n), cols)
     gaps = []
-    for _ in range(3):
-        phi = 0.5 * rng.standard_normal(old.dim)
-        phi[head + unread] = 0.0
-        lp_old, g_old = old.logp_grad(phi)
-        new = np.concatenate([phi[:head], phi[head + cols]])
-        lp_new, g_new = target.logp_grad(new)
+    for position in rec["positions"]:
+        phi, g_old = np.array(position["phi"]), np.array(position["gradient"])
+        lp_new, g_new = target.logp_grad(np.concatenate([phi[:head], phi[head + cols]]))
         assert np.allclose(g_new, np.concatenate([g_old[:head], g_old[head + cols]]), rtol=1e-11, atol=1e-11)
-        gaps.append(lp_new - lp_old)
+        assert np.allclose(g_old[head + unread], -phi[head + unread], rtol=0, atol=1e-12)
+        gaps.append(lp_new - position["log_density"] - 0.5 * float(phi[head + unread] @ phi[head + unread]))
     assert np.ptp(gaps) < 1e-9
-    assert gaps[0] == pytest.approx(-2.0 * math.log(pairwise.QUALITY_SPREAD_MODE) + math.log(2.0), abs=1e-9)
+    assert gaps[0] == pytest.approx(-2.0 * math.log(CONSTANTS["QUALITY_SPREAD_MODE"]) + math.log(2.0), abs=1e-9)
 
 
 def test_the_gradient_is_the_log_density_s_derivative() -> None:
-    target = Target(_model(toy(2)))
+    target = Target(model_over(toy(2)))
     rng = np.random.default_rng(5)
     phi = 0.3 * rng.standard_normal(target.dim)
     _, grad = target.logp_grad(phi)
@@ -81,7 +53,7 @@ def test_the_gradient_is_the_log_density_s_derivative() -> None:
 
 
 def test_a_short_run_reads_its_draws() -> None:
-    model = _model(toy(0))
+    model = model_over(toy(0))
     draws = sample(model, sampling=Sampling(chains=2, warmup=40, draws=20, target_accept=0.8, max_depth=6),
                    seed=np.random.SeedSequence(1), parallel=False)
     assert draws.positions.shape == (2, 20, len(model.treatments.coordinates) + model.n)
@@ -96,7 +68,7 @@ def test_simulation_based_calibration_on_small_designs() -> None:
     rank among its draws is uniform over replications (Talts et al., 2018). Checked on an item's quality, the
     residual spread and the total, by a chi-square test over 10 bins at the 0.001 level."""
     data = toy(0)
-    model = _model(data)
+    model = model_over(data)
     target = Target(model)
     rng = np.random.default_rng(20261104)
     sampling = Sampling(chains=2, warmup=200, draws=100, target_accept=0.9, max_depth=8)
@@ -109,8 +81,7 @@ def test_simulation_based_calibration_on_small_designs() -> None:
         z = rng.standard_normal(model.n)
         eta = model.unit @ (target.scale(log_spreads) * z)
         y = (rng.random(len(eta)) < expit(eta)).astype(float)
-        sim = LatentModel.of(design=model.design, likelihood=BernoulliContrast(y=y), treatments=_treatments(
-            len(data.instruments)))
+        sim = LatentModel.of(design=model.design, likelihood=BernoulliContrast(y=y), treatments=treatments(len(data.instruments)))
         draws = sample(sim, sampling=sampling, seed=np.random.SeedSequence([20261104, r]), parallel=False)
         thin = slice(None, None, 2)                                 # roughly independent draws
         sp_draws, eff = draws.spreads()[thin], draws.effects()[thin]
