@@ -239,10 +239,11 @@ instance with inference of its own, the fitted panel model (`panel_fit`).
   hyperparameter named `offsets[by=group]` under N(0, sd^2) with the sd the hyperparameter `prior`.
 - `kernels`: `Identity`, `SquaredExponential`, `Exponential` and `FinitePoolNesting` (nested prefixes of one
   shuffled pool), each a correlation whose lengths are named hyperparameters.
-- `lgm`: `Design.of(declarations, observations)` compiles them over the caller's units under the spec's drop rule,
-  gives the latent covariance for a `theta` naming every declared hyperparameter (`covariance`), the fixed columns,
-  and the aliasing readout (`aliasing(threshold=...)`): which levels no number of observations can separate, read
-  before any are spent.
+- `lgm`: `Design.of(declarations, observations)` compiles them over the caller's units under the spec's drop rule
+  (factors of one structure merged into one, which carries all their names; `structure` says what was kept, merged
+  and left out, and `factor(name)` reads a factor by any of its names), gives the latent covariance for a `theta`
+  naming every declared hyperparameter (`covariance`), the fixed columns, and the aliasing readout
+  (`aliasing(threshold=...)`): which levels no number of observations can separate, read before any are spent.
 - `likelihoods`: the noise the exact path reads, a Strategy: Gaussian, its variance `KnownVariance` per observation or
   a `VarianceFunction` of hyperparameters and per-observation covariates fitted with the spreads (consumer's seed
   noise); or a `GaussianMixture` of components per observation, each tied to the latent predictor or at a location of

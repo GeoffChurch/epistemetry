@@ -1,9 +1,9 @@
 """The compiled design, its drop rule, covariance and aliasing readout (the latent-model spec, §2.3, §2.4, §2.6).
 
 Carried over from a consumer's `consumer/tests/test_factors.py`, re-expressed in the declared grammar:
-a design leaves out what does not vary among its units, a tuple with a constant part is left out, a factor every
-unit lacks is left out, aliasing is read from the design, a declared nesting marks its aliases expected (complete and
-partial), and independent aliases are reported apart. consumer's declarations there (its topic, every recorded
+a design leaves out what does not vary among its units, factors of one structure merge (a tuple with a constant part
+into its other parts' factor), a factor every unit lacks is left out, aliasing is read from the design, a declared
+nesting marks its aliases expected (complete and partial), and independent aliases are reported apart. consumer's declarations there (its topic, every recorded
 attribute a main factor, each main factor's tuple with the topic) are stated here by `_consumer`, as consumer will
 state them in its own declaration file.
 
@@ -19,11 +19,11 @@ import pytest
 
 from epistemetry.models.declarations import (
     ABSENT, AbsentLevel, Categorical, Covariate, Declarations, Factor, FinitePoolScale, FixedEffect, Flat,
-    GroupedSpread, Implied, Intercept, Nesting, Normal, NotApplicable, Observation, Ordered, Otherwise, Part, PerLevel,
-    PerLevelTimes, PowerScale, ScaledSpread, Spread, Tree, Undefined,
+    GroupedSpread, Implied, Intercept, Loading, Nesting, Normal, NotApplicable, Observation, Ordered, Otherwise, Part,
+    PerLevel, PerLevelTimes, PowerScale, ScaledSpread, Spread, Tree, Undefined,
 )
 from epistemetry.models.kernels import Exponential, FinitePoolNesting, Identity, Log2, SquaredExponential, Table
-from epistemetry.models.lgm import Design, _level_components
+from epistemetry.models.lgm import Design, Structure, _level_components
 
 #: consumer's threshold for a partial alias, now the caller's to state (it was `factors.PARTIAL`).
 PARTIAL = 0.7
@@ -70,18 +70,19 @@ def _records() -> list[dict[str, str]]:
 
 def test_a_design_leaves_out_what_does_not_vary_among_its_units() -> None:
     d = Design.of(_consumer(("model", "commit", "prompt")), units(_records()[:2]))  # one topic, commit and prompt
-    # and `model:topic`, whose part `topic` is constant: it would split them as `model` does
-    assert d.names == ("model",)
+    # and `model:topic`, whose part `topic` is constant, splits them as `model` does
+    assert d.structure.factors == (("model", "model:topic"),)
     assert d.factors[0].levels == (("m1",), ("m2",)) and d.factors[0].level_of.tolist() == [0, 1]
 
 
-def test_a_tuple_with_a_constant_part_is_left_out() -> None:
+def test_a_tuple_with_a_constant_part_is_merged_into_its_other_parts() -> None:
     """On consumer's store of 2026-09-30 `concept.draws` held one level over the rated items, and its
     `concept.draws:topic` reproduced `topic` exactly, taking a share for nothing."""
     rows = [{"model": ("m1", "m2")[i % 2], "prompt": "p1", "topic": ("b1", "b1", "b2", "b2")[i]} for i in range(4)]
     d = Design.of(_consumer(("model", "prompt"), tuples=(("model", "prompt"),)), units(rows))
-    # `prompt:topic` would reproduce `topic`, and the declared `model:prompt` `model`
-    assert d.names == ("topic", "model", "model:topic")
+    # `prompt:topic` reproduces `topic`, and the declared `model:prompt` `model`
+    assert d.structure == Structure(factors=(("topic", "prompt:topic"), ("model", "model:prompt"), ("model:topic",)),
+                                    left_out=("prompt",))
 
 
 def test_a_factor_every_unit_lacks_is_left_out() -> None:
@@ -89,18 +90,50 @@ def test_a_factor_every_unit_lacks_is_left_out() -> None:
     assert "model_digest" not in d.names
 
 
-def test_two_aliased_main_factors_are_both_kept_for_the_readout() -> None:
-    """Only a joint factor is dropped as a duplicate: two main factors with one partition stay, so the aliasing
-    readout can say they cannot be separated."""
-    rows = [{"model": m, "prompt": p, "topic": "b1"} for m, p in [("m1", "p1"), ("m1", "p1"), ("m2", "p2")]]
-    assert Design.of(_consumer(("model", "prompt")), units(rows)).names == ("model", "prompt")
+def test_two_main_factors_with_one_partition_are_merged_and_named() -> None:
+    """The comparisons see only their sum, so one compiled factor with one spread carries both names (on consumer's
+    store of 2026-11-04, `concept.items`, `concept.k`, `concept.max_calls` and `concept.merge`), and either name
+    reads it; the joint factors that repeat them merge into them too."""
+    rows = [{"model": m, "prompt": p, "topic": t}
+            for m, p, t in [("m1", "p1", "b1"), ("m1", "p1", "b2"), ("m2", "p2", "b1")]]
+    d = Design.of(_consumer(("model", "prompt")), units(rows))
+    assert d.structure == Structure(factors=(("topic",), ("model", "prompt"), ("model:topic", "prompt:topic")),
+                                    left_out=())
+    assert d.factor("prompt") is d.factor("model") and d.factor("prompt").spreads == ("model_sd",)
+    assert "prompt_sd" not in d.used
 
 
-def test_of_two_joint_factors_with_one_partition_the_first_declared_is_kept() -> None:
+def test_a_joint_factor_merges_into_a_main_factor_declared_after_it() -> None:
+    d = Declarations(attributes=(cat("a"), cat("b")), implications=(), nestings=(),
+                     factors=(joint("a", "b"), main("a")), fixed=(), covariates=())
+    rows = [{"a": x, "b": x} for x in ("1", "2", "3")]
+    f = Design.of(d, units(rows)).factor("a:b")
+    assert f.name == "a" and f.main and f.names == ("a", "a:b")
+
+
+def test_of_two_joint_factors_with_one_partition_the_first_declared_carries_both() -> None:
     d = Declarations(attributes=(cat("a"), cat("b"), cat("c")), implications=(), nestings=(),
                      factors=(joint("a", "b"), joint("b", "c")), fixed=(), covariates=())
     rows = [{"a": x, "b": x, "c": x} for x in ("1", "2", "3")]
-    assert Design.of(d, units(rows)).names == ("a:b",)
+    assert Design.of(d, units(rows)).structure == Structure(factors=(("a:b", "b:c"),), left_out=())
+
+
+def test_the_structure_names_what_separates_nothing_and_a_readout_by_it_refuses() -> None:
+    d = Design.of(_consumer(("model", "commit", "prompt")), units(_records()[:2]))
+    assert d.structure.left_out == ("topic", "commit", "prompt", "commit:topic", "prompt:topic")
+    with pytest.raises(ValueError, match="separates nothing"):
+        d.factor("commit")
+    with pytest.raises(ValueError, match="no factor 'nonesuch'"):
+        d.factor("nonesuch")
+
+
+def test_two_compilations_with_one_structure_compare_equal() -> None:
+    """What consumer's cold check asks: whether a batch keeps the factors its last cold fit kept."""
+    keys = ("model", "commit", "prompt")
+    one = Design.of(_consumer(keys), units(_records()))
+    two = Design.of(_consumer(keys), units([*_records(), _records()[0]]))
+    three = Design.of(_consumer(keys), units(_records()[:2]))
+    assert one.structure == two.structure != three.structure
 
 
 def test_a_duplicate_with_its_own_grouping_is_not_dropped() -> None:
@@ -113,6 +146,23 @@ def test_a_duplicate_with_its_own_grouping_is_not_dropped() -> None:
                      factors=(joint("a", "b"), grouped), fixed=(), covariates=())
     rows = [{"a": x, "b": x, "c": x} for x in ("1", "2", "3")]
     assert Design.of(d, units(rows)).names == ("a:b", "ab_grouped")
+
+
+def test_factors_whose_sum_is_no_factor_of_their_form_stay_apart() -> None:
+    """Two factors over one item, each loaded per instrument, are a rank-two covariance (a panel's quality and its
+    residual factor): merged, the model would lose a dimension. Grouped by an attribute inside the tuple, the groups
+    never covary, and the two merge."""
+    loaded = tuple(Factor(name=f"latent{k}", parts=(Part(attribute="item", kernel=Identity()),),
+                          spread=Loading(by="instrument", names=(("0", f"l{k}[0]"), ("1", f"l{k}[1]"))))
+                   for k in range(2))
+    grouped = tuple(Factor(name=f"g{k}", parts=(Part(attribute="item", kernel=Identity()),
+                                                Part(attribute="instrument", kernel=Identity())),
+                           spread=GroupedSpread(by="instrument", names=(("0", f"s{k}[0]"), ("1", f"s{k}[1]"))))
+                    for k in range(2))
+    d = Declarations(attributes=(cat("item"), cat("instrument")), implications=(), nestings=(),
+                     factors=(*loaded, *grouped), fixed=(), covariates=())
+    rows = [{"item": t, "instrument": i} for t in ("a", "b", "c") for i in ("0", "1")]
+    assert Design.of(d, units(rows)).structure.factors == (("latent0",), ("latent1",), ("g0", "g1"))
 
 
 def size_v(spread: str, *names: str) -> Factor:
@@ -467,6 +517,21 @@ def test_independent_aliases_are_reported_separately() -> None:
         frozenset({"model=m3", "prompt=p3"}): True,
         frozenset({"commit=c2", "dirty=d2"}): False,
     }
+
+
+def test_aliasing_reads_main_factors_merged_into_another() -> None:
+    """A merge changes the model, not what the units can separate: the readout still says which levels go together,
+    and whether a declared nesting expects it."""
+    rows = [{"model": m, "model_digest": dg, "prompt": p, "topic": "b1"}
+            for m, dg, p in [("m1", "d1", "p1"), ("m1", "d1", "p1"), ("m2", "d2", "p2")]]
+    nesting = Nesting(outer="model", inner="model_digest")
+    d = Design.of(_consumer(("model", "model_digest", "prompt"), nestings=(nesting,)), units(rows))
+    # one topic, so each `(f, topic)` tuple is its `f`
+    assert d.structure.factors == (("model", "model_digest", "prompt", "model:topic", "model_digest:topic",
+                                    "prompt:topic"),)
+    complete = d.aliasing(threshold=PARTIAL).complete
+    assert {frozenset(a.levels): a.expected for a in complete} == {
+        frozenset({"model=m2", "model_digest=d2"}): True, frozenset({"model=m2", "prompt=p2"}): False}
 
 
 def test_aliasing_reads_the_main_categorical_factors_only() -> None:

@@ -14,9 +14,13 @@ absent under `NotApplicable`); the observation's reading is its rows' readings s
   coordinate in its group, since the groups' offsets move them apart;
 - a factor whose units fall into fewer than two classes is left out, a unit the factor does not apply to counting as
   a class of its own (a depth of the arm tree with one applicable arm still adds its shift to that arm);
-- a joint factor with the partition, kernels and spread grouping of a main factor, or of a joint factor declared
-  before it, is left out: it would separate nothing and take a share of the spread for nothing (consumer's
-  `concept.draws:topic`). Two main factors with one partition both stay, so the aliasing readout can say so.
+- factors with one structure (the partition, kernels and spread grouping, `_signature`) whose sum is again a factor
+  of that structure (`_sums_to_one`: no covariance between spread groups) are merged into one compiled factor, the first main factor among them or else the first declared, which carries the others' names
+  (`CompiledFactor.merged`): the comparisons see only their sum, so kept apart they would take a share of the spread
+  each and leave the sampler a ridge between them (consumer's `concept.draws:topic`, which was `topic`). One share per
+  merged factor, not one per name, so a field recording the same split again moves nothing. The merge is computed
+  per compilation, so factors that split later units differently are separate there. `Design.structure` names what
+  was kept, merged and left out; the aliasing readout still reads every merged main factor.
 
 **Aliasing** (§2.4, consumer's decision 37) is read from the compiled design alone, before any data are spent, over
 its main categorical factors: complete aliases are the null space of an intercept and the level indicators, one per
@@ -37,7 +41,7 @@ from __future__ import annotations
 import itertools
 import math
 from collections.abc import Callable, Hashable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import Any, NamedTuple, Protocol, cast, runtime_checkable
 
@@ -203,6 +207,13 @@ class CompiledFactor:
     scale_at: Float[np.ndarray, "S"]             #: the distinct coordinates the scale reads
     scale_of: Int[np.ndarray, "n"]               #: each row's in `scale_at`, -1 where it does not apply
     composition: Own | Readings                  #: how its rows make the observations' readings
+    #: The declared factors of its structure compiled into it, in declaration order (`Design.of`): their names read it.
+    merged: tuple[CompiledFactor, ...]
+
+    @property
+    def names(self) -> tuple[str, ...]:
+        """Its own name, then each merged factor's."""
+        return (self.name, *(m.name for m in self.merged))
 
     def label(self, level: int) -> str:
         return LEVEL_JOIN.join(self.levels[level])
@@ -358,7 +369,7 @@ def _canonical(codes: Sequence[int]) -> tuple[int, ...]:
     return tuple(-1 if c < 0 else first.setdefault(c, len(first)) for c in codes)
 
 
-def _structure(f: CompiledFactor) -> Hashable:
+def _signature(f: CompiledFactor) -> Hashable:
     """What makes two factors the same random effect over these units: the partition, each part's kernel and what it
     reads at each level (its value and the offset moving it, in the partition's order; a part constant over the
     levels multiplies by 1, so a tuple with a constant part is its other parts' factor), the spreads' grouping, and
@@ -378,6 +389,23 @@ def _structure(f: CompiledFactor) -> Hashable:
     return (_canonical([int(k) for k in f.level_of]), frozenset(parts),
             _canonical([int(s) for s in f.spread_of]), f.scale,
             tuple(None if k < 0 else float(f.scale_at[k]) for k in f.scale_of), f.composition.key())
+
+
+def _sums_to_one(f: CompiledFactor) -> bool:
+    """Whether two factors of `f`'s signature sum to one factor of it, so merging them changes only the prior: true
+    where no two of its rows in different spread groups read levels its kernel relates (at the reference theta). Then
+    its covariance has no block between groups, and two spreads per group sum in square as one. Where it does, the sum
+    sigma_a sigma_a' + sigma_b sigma_b' between two groups is no product tau tau' unless the two factors' spreads are
+    proportional, so they stay apart: a panel's quality and residual factor over one item, each loaded per instrument,
+    are a rank-two covariance."""
+    if len(f.spreads) == 1:
+        return True
+    component = _level_components(f, _reference_theta([f]))
+    on = f.level_of >= 0
+    groups: dict[int, set[int]] = {}
+    for c, g in zip(component[f.level_of[on]].tolist(), f.spread_of[on].tolist(), strict=True):
+        groups.setdefault(c, set()).add(g)
+    return all(len(gs) == 1 for gs in groups.values())
 
 
 def _shift(p: Part | ShiftedPart, rows: Sequence[Mapping[str, str]]) -> Shift:
@@ -465,13 +493,22 @@ def _compile_factor(f: Factor | Composed, declarations: Declarations,
         levels=tuple(levels), values=tuple(a.values([lv[k] for lv in levels]) for k, a in enumerate(kept)),
         shifts=shifts, level_of=level_of, spreads=tuple(spreads), spread_of=np.array(spread_of, dtype=np.int64),
         signed=isinstance(f.spread, Loading), scale=scale, scale_at=np.array(list(at), dtype=np.float64),
-        scale_of=np.array(scale_of, dtype=np.int64), composition=composition)
+        scale_of=np.array(scale_of, dtype=np.int64), composition=composition, merged=())
+
+
+@dataclass(frozen=True, kw_only=True)
+class Structure:
+    """What a compilation kept, merged and left out, by declared name: two compilations of one set of declarations
+    over different units compare with `==`."""
+
+    factors: tuple[tuple[str, ...], ...]   #: each kept factor's names (`CompiledFactor.names`), in design order
+    left_out: tuple[str, ...]              #: the declared factors separating nothing, in declaration order
 
 
 @dataclass(frozen=True, eq=False, kw_only=True)
 class Design:
     """The compiled design over `units` observations: its factors (declaration order, less those the drop rule
-    leaves out), its fixed columns, the declared nestings, and the hyperparameters. A shifted part's offsets are
+    leaves out or merges into another), its fixed columns, the declared nestings, and the hyperparameters. A shifted part's offsets are
     declared by the design, one per group among the units its factor applies to (a factor the drop rule leaves out
     included, as its spread is). Not comparable with `==`: it holds arrays."""
 
@@ -482,10 +519,25 @@ class Design:
     hyperparameters: tuple[str, ...]             #: every declared one and every offset, sorted: what theta names
     used: tuple[str, ...]                        #: those this design's factors read, and their offsets' prior sds
     offsets: Mapping[str, str]                   #: every offset, sorted, and its prior sd
+    left_out: tuple[str, ...]                    #: the declared factors separating nothing, in declaration order
 
     @property
     def names(self) -> tuple[str, ...]:
+        """Each kept factor's own name."""
         return tuple(f.name for f in self.factors)
+
+    @property
+    def structure(self) -> Structure:
+        return Structure(factors=tuple(f.names for f in self.factors), left_out=self.left_out)
+
+    def factor(self, name: str) -> CompiledFactor:
+        """The kept factor `name` reads: its own, or the one it was merged into."""
+        for f in self.factors:
+            if name in f.names:
+                return f
+        if name in self.left_out:
+            raise ValueError(f"factor {name!r} separates nothing among these units, so the design left it out")
+        raise ValueError(f"no factor {name!r} is declared")
 
     @classmethod
     def of(cls, declarations: Declarations, observations: Sequence[Observation | Composite]) -> Design:
@@ -511,16 +563,14 @@ class Design:
         covariates = [o.covariates for o in observations]
         compiled = [_compile_factor(f, declarations, resolved, covariates) for f in declarations.factors]
         separating = [c for c in compiled if len(set(_canonical([int(k) for k in c.level_of]))) >= 2]
-        of_mains = {_structure(c) for c in separating if c.main}
-        of_joints: set[Hashable] = set()
-        factors: list[CompiledFactor] = []
-        for c in separating:
-            if not c.main:
-                key = _structure(c)
-                if key in of_mains or key in of_joints:
-                    continue
-                of_joints.add(key)
-            factors.append(c)
+        left_out = tuple(c.name for c in compiled if not any(c is s for s in separating))
+        alike: dict[Hashable, list[CompiledFactor]] = {}
+        for c in separating:                     # a factor whose sum with its like is no factor merges with none
+            alike.setdefault(_signature(c) if _sums_to_one(c) else id(c), []).append(c)
+        heads = [next((c for c in group if c.main), group[0]) for group in alike.values()]
+        merged = {id(h): replace(h, merged=tuple(c for c in group if c is not h))
+                  for h, group in zip(heads, alike.values(), strict=True)}
+        factors = [merged[id(c)] for c in separating if id(c) in merged]
         labels: list[str] = []
         columns: list[np.ndarray] = []
         priors: list[Flat | Normal] = []
@@ -546,7 +596,7 @@ class Design:
         return cls(units=n, factors=tuple(factors), fixed=FixedColumns(labels=tuple(labels), x=x,
                                                                        priors=tuple(priors)),
                    nestings=declarations.nestings, hyperparameters=tuple(sorted(declared | set(offsets))),
-                   used=tuple(used), offsets=MappingProxyType(dict(sorted(offsets.items()))))
+                   used=tuple(used), offsets=MappingProxyType(dict(sorted(offsets.items()))), left_out=left_out)
 
     def _theta(self, theta: Mapping[str, float]) -> Mapping[str, float]:
         missing = sorted(set(self.hyperparameters) - set(theta))
@@ -590,14 +640,14 @@ class Design:
         return out
 
     def aliasing(self, *, threshold: float) -> Aliasing:
-        """Which levels the design cannot separate, over its main categorical factors (a joint factor is aliased
-        with its parts by construction; an ordered one's separability is a matter of degree). Complete: each
+        """Which levels the design cannot separate, over its main categorical factors, those merged into another
+        included (a joint factor is aliased with its parts by construction; an ordered one's separability is a matter of degree). Complete: each
         null-space direction of an intercept plus each factor's level indicators (all but the first where the
         factor applies to every unit), one per free column of its reduced row echelon form, as the `factor=level`
         labels it involves. Partial: levels of different factors whose indicators correlate beyond `threshold`."""
         if not 0 < threshold < 1:
             raise ValueError(f"the partial-alias threshold is a correlation in (0, 1), got {threshold}")
-        mains = [f for f in self.factors if f.main and f.ordered == (False,)]
+        mains = [g for f in self.factors for g in (f, *f.merged) if g.main and g.ordered == (False,)]
         composed = sorted(f.name for f in mains if not isinstance(f.composition, Own))
         if composed:
             raise ValueError(f"the aliasing readout reads each observation's own row, and {composed} are composed "
