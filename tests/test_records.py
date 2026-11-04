@@ -26,8 +26,9 @@ from epistemetry.design.schedule import (STATEMENT_VERSION, Action, Admission, A
                                          FixedModel, Launch, Plan, Quote, Refusal, StartForecast, Statement,
                                          Underway, Use, Valued)
 from epistemetry.models import panel_fit
-from epistemetry.ratings import spread_priors
-from epistemetry.ratings.spread_priors import PenalizedComplexity, Pooled
+from epistemetry.models import spread_priors
+from epistemetry.models.spread_priors import JointDivision, PenalizedComplexity, Pooled, Treatments
+from epistemetry.ratings import pairwise
 from epistemetry._shape import Float
 from epistemetry._values import ByValue
 from epistemetry.stats.belief import FactoredGaussian, LinearGaussian, Representation
@@ -78,7 +79,18 @@ EXAMPLES: tuple[Recordable, ...] = (
     NoVeto(), VetoBelow(threshold=-0.1, column=0, call=-1), Exact(), AsksApart(ask=0),
     SameTarget(target=Priced(target=ThreeWay(margin=0.5), price=3e-5)), SameTarget(target=STAKE),
     Bootstrap(), MeanSoFar(), ProportionalTo(covariate="base_seconds"), GittinsIndex(price=3e-5),
-    PenalizedComplexity(rate=2.0), Pooled(mean=math.log(0.25), mean_sd=1.5, scale=1.0),
+    PenalizedComplexity(spreads=("u[0]", "u[1]"), rate=2.0, floor=1e-3, cap=10.0, start_spread=0.1),
+    Pooled(groups=(("u[0]", "u[1]"),), mean=math.log(0.25), mean_sd=1.5, scale=1.0, start_spread=0.1,
+           start_scale=0.5),
+    Treatments(treatments=(JointDivision(total="W", residual="residual", factors=("beta[a]",), total_mode=1.0,
+                                         floor=1e-3, cap=10.0, start_total=1.0),
+                           PenalizedComplexity(spreads=("u[0]",), rate=2.0, floor=1e-3, cap=10.0, start_spread=0.1))),
+    pairwise.Priors(bias_sd=2.0, quality=pairwise.QualityPrior(total_mode=1.0, floor=1e-3, cap=10.0, start_total=1.0),
+                    spreads=pairwise.PenalizedComplexitySpreads(rate=2.0, floor=1e-3, cap=10.0, start_spread=0.1)),
+    pairwise.PooledSpreads(mean=math.log(0.25), mean_sd=1.5, scale=1.0, start_spread=0.1, start_scale=0.5),
+    pairwise.PenalizedComplexitySpreads(rate=2.0, floor=1e-3, cap=10.0, start_spread=0.1),
+    pairwise.QualityPrior(total_mode=1.0, floor=1e-3, cap=10.0, start_total=1.0),
+    JointDivision(total="W", residual="residual", factors=(), total_mode=1.0, floor=1e-3, cap=10.0, start_total=1.0),
     Step(units=4, arms=frozenset({0, 1})), STOP, JUDGED, Judgement.unjudged(STOP),
     Decision(at=5, arm_units=(5, 5), live=frozenset({0, 1}), judgement=JUDGED), Order(units=(2, 0, 1), seed=(7, 0)),
     POLICY,
@@ -283,6 +295,10 @@ EXECUTION = {decide.Serial, decide.Threads}
 # and passed down, never recorded; a round's record is what they state and choose.
 LIVE = {schedule.Composition, schedule.Decomposed}
 DATA |= {schedule.Quoted, schedule._Offer}
+# The ratings' data, and what holds a fit's arrays; `Fitting` holds the Newton, optimiser and elimination settings,
+# which move a fit only within its tolerances and are stated by the caller, not stored with a rating.
+DATA |= {pairwise.ItemFactors, pairwise.ComparisonData}
+LIVE |= {pairwise.BradleyTerry, pairwise.CentredCurvature, pairwise.PairwiseFit, pairwise.Fitting}
 
 
 def _dataclasses(module: ModuleType) -> set[type]:
@@ -290,7 +306,7 @@ def _dataclasses(module: ModuleType) -> set[type]:
             if c.__module__ == module.__name__ and dataclasses.is_dataclass(c)}
 
 
-@pytest.mark.parametrize("module", [decide, escalate, replay, schedule, screen, spread_priors],
+@pytest.mark.parametrize("module", [decide, escalate, replay, schedule, screen, spread_priors, pairwise],
                          ids=lambda m: m.__name__)
 def test_every_configuration_class_is_recordable_with_an_example(module: ModuleType) -> None:
     """Each dataclass is classed here, so a new one is a decision: configuration (recordable, with an example above),

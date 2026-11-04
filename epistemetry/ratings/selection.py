@@ -17,8 +17,8 @@ with each pick's rank-one update applied before the next is scored.
 layer (`epistemetry.design.decide`: `kg_star`, `greedy_batch`, the stopping rules) reads it as
 it reads any belief; `level`, `score_after` and `choose` are its variance-reduction policy.
 
-Everything is read at the fit's most plausible quality spread (`theta`, `curvature`), not
-mixed over the grid.
+Everything is read at the fit's most plausible spreads (`theta`, `curvature`): the centred effects at the mode
+and their curvature, read by label through the model's columns (`pairwise.BradleyTerry`).
 
 **New parameters.** A candidate may compare a pair its instrument never compared, an item it
 never rated, an item never seen, or come from an instrument the fit never saw. Its new
@@ -26,9 +26,10 @@ parameters enter at their prior: mean zero, independent of everything else, with
 - the total spread squared for an item the fit has not seen (its levels are not in the fit);
 - a factor's spread squared for a level the fit has not seen;
 - the total spread squared for a level of a factor the fit lacks;
-- BIAS_SD squared for the order advantage and the affinity bonus;
-- the instrument's own spread squared for each random effect;
-- SPREAD_START squared where the instrument has no spreads yet.
+- the stated `bias_sd` squared for the order advantage and the affinity bonus;
+- the instrument's own spread squared for each random effect, including an item's order sensitivity under an
+  instrument that never showed it first;
+- the instrument spreads' stated start squared where the instrument has no spreads yet.
 
 A comparison that links an isolated item therefore removes the most variance, and is chosen
 first.
@@ -50,7 +51,7 @@ from scipy.special import expit, ndtr
 from epistemetry._shape import Float
 from epistemetry.models._threads import one_blas_thread
 from epistemetry.ratings.candidate import Candidate as Candidate
-from epistemetry.ratings.pairwise import BIAS_SD, SPREAD_START, Z95, PairwiseFit
+from epistemetry.ratings.pairwise import Z95, PairwiseFit
 from epistemetry.ratings.posterior import Posterior
 from epistemetry.stats.belief import GaussianRevision, gaussian_draw
 from epistemetry.stats.diagnostics import Diagnostics, diagnose
@@ -79,7 +80,7 @@ class Space(Generic[Item, Instrument]):
 
     @property
     def n_fit(self) -> int:
-        return self.fit.design.n
+        return self.fit.model.latent.n
 
     @property
     def n(self) -> int:
@@ -103,7 +104,7 @@ class Space(Generic[Item, Instrument]):
 
     def _spread(self, term: int, instrument: Instrument) -> float:
         s = self._inst.get(instrument)
-        return SPREAD_START if s is None else float(self.fit.spreads[term, s])
+        return self.fit.model.priors.spreads.start_spread if s is None else float(self.fit.spreads[term, s])
 
     def quality(self, item: Item) -> dict[int, float]:
         """The columns an item's quality is the sum of: for an item the fit has, its residual and
@@ -111,54 +112,49 @@ class Space(Generic[Item, Instrument]):
         since its levels are not in the fit."""
         t = self._item.get(item)
         if t is not None:
-            d = self.fit.design
-            row = {t: 1.0}
-            for off, level in zip(d.factors.offsets(), d.factors.level_of[t], strict=True):
-                row[d.o_b + off + level] = 1.0
-            return row
+            return {col: 1.0 for col in self.fit.model.quality_columns(t)}
         self._order.setdefault(item, len(self._order))
-        return {self._allocate(("q", item), self.fit.quality.total ** 2): 1.0}
+        return {self._allocate(("q", item), self.fit.total ** 2): 1.0}
 
     def level(self, factor: str, label: str) -> int:
         """A factor level's column: the fit's, or a new one at the factor's prior -- its spread
         squared, or the total's for a factor the fit does not have."""
-        fd = self.fit.design.factors
-        if factor in fd.names:
-            f = fd.index(factor)
-            if label in fd.levels[f]:
-                lo = self.fit.design.factor_blocks()[f][0]
-                return lo + fd.levels[f].index(label)
-            return self._allocate(("level", factor, label),
-                                  float(self.fit.quality.factors[f]) ** 2)
-        return self._allocate(("level", factor, label), self.fit.quality.total ** 2)
+        levels = self.fit.model.levels
+        if factor in levels:
+            col = levels[factor].get(label)     # an open set: a level the fit has not seen is new
+            if col is not None:
+                return col
+            return self._allocate(("level", factor, label), self.fit.factor(factor) ** 2)
+        return self._allocate(("level", factor, label), self.fit.total ** 2)
 
     def value(self, row: Mapping[int, float]) -> float:
         """A linear combination of columns at the fit."""
         return sum(c * self.mean(col) for col, c in row.items())
 
-    def alpha(self, instrument: Instrument) -> int:
+    def _bias(self, name: str, instrument: Instrument, cols: np.ndarray) -> int:
         s = self._inst.get(instrument)
-        return (self.fit.design.o_a + s if s is not None
-                else self._allocate(("alpha", instrument), BIAS_SD ** 2))
+        return (int(cols[s]) if s is not None
+                else self._allocate((name, instrument), self.fit.model.priors.bias_sd ** 2))
+
+    def alpha(self, instrument: Instrument) -> int:
+        return self._bias("alpha", instrument, self.fit.model.alpha)
 
     def gamma(self, instrument: Instrument) -> int:
-        s = self._inst.get(instrument)
-        return (self.fit.design.o_g + s if s is not None
-                else self._allocate(("gamma", instrument), BIAS_SD ** 2))
+        return self._bias("gamma", instrument, self.fit.model.gamma)
 
-    def _rated(self, item: Item, instrument: Instrument) -> int | None:
+    def _held(self, effects: Mapping[tuple[int, int], int], item: Item, instrument: Instrument) -> int | None:
         t, s = self._item.get(item), self._inst.get(instrument)
-        return None if t is None or s is None else self.fit.design.ts.get((t, s))
+        return None if t is None or s is None else effects.get((t, s))
 
     def u(self, item: Item, instrument: Instrument) -> int:
-        k = self._rated(item, instrument)
-        return (self.fit.design.o_u + k if k is not None
-                else self._allocate(("u", item, instrument), self._spread(0, instrument) ** 2))
+        """u's column; a new one at the instrument's u spread squared for a pair the fit lacks, which is zero where
+        the design left u out (`pairwise.BradleyTerry.left_out`)."""
+        k = self._held(self.fit.model.u, item, instrument)
+        return k if k is not None else self._allocate(("u", item, instrument), self._spread(0, instrument) ** 2)
 
     def v(self, item: Item, instrument: Instrument) -> int:
-        k = self._rated(item, instrument)
-        return (self.fit.design.o_v + k if k is not None
-                else self._allocate(("v", item, instrument), self._spread(1, instrument) ** 2))
+        k = self._held(self.fit.model.v, item, instrument)
+        return k if k is not None else self._allocate(("v", item, instrument), self._spread(1, instrument) ** 2)
 
     def _oriented(self, a: Item, b: Item) -> tuple[Item, Item, float]:
         self.quality(a)
@@ -167,13 +163,14 @@ class Space(Generic[Item, Instrument]):
 
     def compared(self, a: Item, b: Item, instrument: Instrument) -> tuple[int, int, float] | None:
         """(w's column, z's column, a's orientation) for a pair the fit has, else None. The
-        orientation is +1 when `a` sorts before `b`, as `Design` orients w."""
+        orientation is +1 when `a` sorts before `b`, as the model orients w."""
         lo, hi, o = self._oriented(a, b)
         tl, th, s = self._item.get(lo), self._item.get(hi), self._inst.get(instrument)
         if tl is None or th is None or s is None:
             return None
-        k = self.fit.design.pairs.get((tl, th, s))
-        return None if k is None else (self.fit.design.o_w + k, self.fit.design.o_z + k, o)
+        m = self.fit.model
+        w, z = m.w.get((tl, th, s)), m.z.get((tl, th, s))
+        return None if w is None or z is None else (w, z, o)
 
     def pair(self, a: Item, b: Item, instrument: Instrument) -> tuple[int, int, float]:
         """As `compared`, with new columns for a pair the fit never compared."""

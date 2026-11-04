@@ -1,5 +1,7 @@
 """The factor model at the mode (a consumer's benchmark spec §5, decisions
-28-36): the design, the evidence over the shares, recovery and shrinkage."""
+28-36): the factors' checks, the design, recovery and shrinkage, and the no-factor fit against the
+old hand-built one's record. The evidence's gradient with factors is the general model's
+(`tests/test_models_laplace.py`)."""
 from __future__ import annotations
 
 import json
@@ -9,83 +11,97 @@ import numpy as np
 import pytest
 
 from epistemetry.ratings.pairwise import (
-    Comparison,
-    ComparisonData,
-    Design,
-    FactorDesign,
-    _Hyper,
-    _penalized_ml,
-    _start_theta,
-    _unpack,
-    fit,
-    fit_map,
-    refit_parameters,
+    BradleyTerry, Comparison, ComparisonData, ItemFactors, PairwiseFit, fit, refit_parameters,
 )
-from tests.pairwise_sim import data_of, factor_store, simulate
+from tests.pairwise_sim import FITTING, PRIORS, data_of, factor_store, simulate
 
 NO_FACTOR_FIT = Path(__file__).parent / "data" / "no_factor_fit.json"
 
 
-def test_without_factors_the_fit_is_exactly_the_one_before() -> None:
+def _fit(data: ComparisonData[str, str]) -> PairwiseFit[str, str]:
+    return fit(data, priors=PRIORS, fitting=FITTING)
+
+
+def _old_columns(f: PairwiseFit[str, str]) -> np.ndarray:
+    """Each latent column's place in the old hand-built design (blocks q, alpha, gamma, u and v over the sorted
+    (item, instrument) pairs, beta, w and z over the sorted (lo, hi, instrument) pairs), for a fit without factors."""
+    m, d = f.model, f.data
+    n_item, n_inst = len(d.items), len(d.instruments)
+    ts = {k: j for j, k in enumerate(sorted(m.rated))}
+    pairs = {k: j for j, k in enumerate(sorted({(min(c.first, c.second), max(c.first, c.second), c.instrument)
+                                                 for c in d.comparisons}))}
+    o_u = n_item + 2 * n_inst
+    o_v, o_w = o_u + len(ts), o_u + 2 * len(ts)
+    old = np.full(m.latent.n, -1, dtype=np.int64)
+    old[m.epsilon] = np.arange(n_item)
+    old[m.alpha] = n_item + np.arange(n_inst)
+    old[m.gamma] = n_item + n_inst + np.arange(n_inst)
+    for rated, col in m.u.items():
+        old[col] = o_u + ts[rated]
+    for rated, col in m.v.items():
+        old[col] = o_v + ts[rated]
+    for pair, col in m.w.items():
+        old[col] = o_w + pairs[pair]
+    for pair, col in m.z.items():
+        old[col] = o_w + len(pairs) + pairs[pair]
+    assert np.all(old >= 0) and len(set(old.tolist())) == len(old)
+    return old
+
+
+def test_without_factors_the_fit_is_the_old_fit_s() -> None:
+    """The record the hand-built fit made of this store (`data/no_factor_fit.json`), to the optimiser's tolerance:
+    the effects and the spreads; the old design's v columns that read no verdict were zero."""
     ref = json.loads(NO_FACTOR_FIT.read_text())
     cs, _ = simulate(np.random.default_rng(11), 10, ((0.3, 0.5, 0), (0.0, 0.0, 1)), 400,
                      su=0.3, sw=0.2)
-    f = fit(data_of(cs, 10, 2))
-    assert np.allclose(f.theta, ref["theta"], rtol=0.0, atol=1e-9)
-    assert abs(f.quality.total - ref["total_spread"]) < 1e-9
-    assert f.quality.residual == f.quality.total and f.quality.factors.shape == (0,)
-    assert np.allclose(f.spreads, ref["spreads"], rtol=0.0, atol=1e-9)
-    assert f.evaluations == ref["evaluations"]
+    f = _fit(data_of(cs, 10, 2))
+    old = np.array(ref["theta"])
+    cols = _old_columns(f)
+    assert np.allclose(f.theta, old[cols], rtol=0.0, atol=1e-6)
+    assert np.allclose(np.delete(old, cols), 0.0, atol=1e-9)
+    assert f.total == pytest.approx(ref["total_spread"], rel=1e-6)
+    assert f.residual == f.total and f.model.factors == ()
+    assert np.allclose(f.spreads, ref["spreads"], rtol=1e-6, atol=1e-9)
 
 
-def test_a_factor_design_checks_itself() -> None:
+def test_the_factors_check_themselves() -> None:
     with pytest.raises(ValueError, match="repeat"):
-        FactorDesign(names=("a", "a"), levels=(("x", "y"), ("x", "y")), level_of=((0, 0), (1, 1)))
-    with pytest.raises(ValueError, match="level"):
-        FactorDesign(names=("a",), levels=(("x", "y"),), level_of=((0,), (2,)))
-    with pytest.raises(ValueError, match="held by no item"):
-        FactorDesign(names=("a",), levels=(("x", "y", "z"),), level_of=((0,), (1,)))
+        ItemFactors.of(("a", "a"), [{"a": "x"}, {"a": "y"}])
+    with pytest.raises(ValueError, match="the model's own"):
+        ItemFactors.of(("u",), [{"u": "x"}, {"u": "y"}])
+    with pytest.raises(ValueError, match="not among the factors"):
+        ItemFactors.of(("a",), [{"a": "x"}, {"b": "y"}])
+    with pytest.raises(ValueError, match="'absent'"):
+        ItemFactors.of(("a",), [{"a": "x"}, {"a": "absent"}])
     with pytest.raises(ValueError, match="items"):
-        ComparisonData.of(("i0", "i1", "i2"), ("s",), [],
-                          FactorDesign(names=("a",), levels=(("x", "y"),), level_of=((0,), (1,))))
+        ComparisonData.of(("i0", "i1", "i2"), ("s",), [Comparison(0, 0, 1, 1.0, 0.0, 0.0)],
+                          ItemFactors.of(("a",), [{"a": "x"}, {"a": "y"}]))
+
+
+def test_an_unrecorded_factor_is_the_absent_level() -> None:
+    f = ItemFactors.of(("a",), [{"a": "x"}, {}])
+    assert f.level(0, "a") == "x" and f.level(1, "a") == "absent"
 
 
 def test_shared_levels_cancel_in_the_design() -> None:
-    design = FactorDesign(names=("a",), levels=(("x", "y"),), level_of=((0,), (0,), (1,)))
     data = ComparisonData.of(("i0", "i1", "i2"), ("s",),
                              [Comparison(0, 0, 1, 1.0, 0.0, 0.0), Comparison(0, 0, 2, 1.0, 0.0, 0.0)],
-                             design)
-    d = Design.of(data)
-    lo, hi = d.factor_blocks()[0]
-    same, other = d.J.toarray()[:, lo:hi]
-    assert same.tolist() == [0.0, 0.0] and other.tolist() == [1.0, -1.0]
+                             ItemFactors.of(("a",), [{"a": "x"}, {"a": "x"}, {"a": "y"}]))
+    m = BradleyTerry.of(data, PRIORS)
+    j = m.latent.unit.toarray()
+    x, y = m.levels["a"]["x"], m.levels["a"]["y"]
+    assert j[:, x].tolist() == [0.0, 1.0] and j[:, y].tolist() == [0.0, -1.0]
 
 
-def test_the_marginal_likelihood_gradient_is_exact_with_factors() -> None:
-    data, _ = factor_store(n=200)
-    d = Design.of(data)
-    counts = np.array([np.bincount(owner, minlength=d.n_inst) for (_, _, owner) in d.blocks()])
-    h = _Hyper(counts, counts > 0, len(data.factors.names))
-    rng = np.random.default_rng(5)
-    x = np.concatenate([[0.1], rng.normal(0.0, 0.5, 2), np.log(np.full(int(h.free.sum()), 0.3))])
-
-    def value(at: np.ndarray) -> tuple[float, np.ndarray]:
-        scales, spreads = _unpack(d, h, at)
-        th = fit_map(d, d.precision(scales, spreads), np.zeros(d.n))
-        return _penalized_ml(d, h, th, at)
-
-    _, g = value(x)
-    eps = 1e-5
-    num = np.array([(value(x + eps * u)[0] - value(x - eps * u)[0]) / (2 * eps)
-                    for u in np.eye(len(x))])
-    assert np.allclose(g, num, rtol=1e-4, atol=1e-5)
+def _effects(f: PairwiseFit[str, str], factor: str, labels: tuple[str, ...]) -> np.ndarray:
+    return np.asarray(f.theta[[f.model.levels[factor][lv] for lv in labels]])
 
 
 def test_factor_effects_are_recovered() -> None:
     data, truth = factor_store()
-    f = fit(data)
-    for block, true in zip(f.design.factor_blocks(), truth.beta, strict=True):
-        got = f.theta[block[0]:block[1]]
+    f = _fit(data)
+    for name, labels, true in (("a", ("a0", "a1", "a2"), truth.beta[0]), ("b", ("b0", "b1"), truth.beta[1])):
+        got = _effects(f, name, labels)
         assert np.allclose(got - got.mean(), true - true.mean(), atol=0.35)
 
 
@@ -107,9 +123,7 @@ def test_a_null_factor_leaves_the_other_factors() -> None:
     assert plain.comparisons == noisy.comparisons
 
     def centered_a(data: ComparisonData[str, str]) -> np.ndarray:
-        f = fit(data)
-        lo, hi = f.design.factor_blocks()[data.factors.index("a")]
-        effects = f.theta[lo:hi]
+        effects = _effects(_fit(data), "a", ("a0", "a1", "a2"))
         return np.asarray(effects - effects.mean())
 
     without, with_null = centered_a(plain), centered_a(noisy)
@@ -118,26 +132,17 @@ def test_a_null_factor_leaves_the_other_factors() -> None:
 
 def test_the_win_probability_includes_the_factor_effects() -> None:
     data, _ = factor_store()
-    f = fit(data)
+    f = _fit(data)
     # item002 holds a2 and item000 holds a0; both hold b0
     assert f.win_probability(0, "item002", "item000") > 0.7
 
 
 def test_refit_parameters_holds_the_spreads_of_the_same_factors_only() -> None:
     data, _ = factor_store(n=300)
-    f = fit(data)
-    same = refit_parameters(data, f)
-    assert same.quality.total == f.quality.total
-    assert np.array_equal(same.quality.factors, f.quality.factors)
+    f = _fit(data)
+    same = refit_parameters(data, f, fitting=FITTING)
+    assert same.total == f.total
+    assert [same.factor(n) for n in f.model.factors] == [f.factor(n) for n in f.model.factors]
     other, _ = factor_store(n=300, noise=True)
     with pytest.raises(ValueError, match="factors"):
-        refit_parameters(other, f)
-
-
-def test_a_warm_start_carries_each_level_by_its_label() -> None:
-    data, _ = factor_store(n=300)
-    f = fit(data)
-    d = Design.of(data)
-    th = _start_theta(d, data, f)
-    lo, hi = d.factor_blocks()[0]
-    assert np.array_equal(th[lo:hi], f.theta[lo:hi])
+        refit_parameters(other, f, fitting=FITTING)

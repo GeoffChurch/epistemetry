@@ -11,12 +11,57 @@ from typing import NamedTuple
 import numpy as np
 from scipy.special import expit
 
-from epistemetry.ratings.pairwise import BIAS_SD, QUALITY_SPREAD_MODE, Comparison, ComparisonData, Design, FactorDesign
+from epistemetry.models.laplace import EliminateSmallBlocks, Newton, Optimiser
 from epistemetry.models.posterior import Sampling
-from epistemetry.ratings.posterior import Model, Posterior, sample
-from epistemetry.ratings.spread_priors import PENALIZED_COMPLEXITY, SpreadPrior
+from epistemetry.ratings.pairwise import (
+    TERMS, Comparison, ComparisonData, Fitting, InstrumentSpreads, ItemFactors, PenalizedComplexitySpreads,
+    PooledSpreads, Priors, QualityPrior, instrument_spread,
+)
+from epistemetry.ratings.posterior import Posterior, sample
 from epistemetry.stats import shares
 from epistemetry.stats.diagnostics import Gate
+from epistemetry.stats.priors import PC_RATE
+
+#: The priors these tests fit under: a consumer's stored ratings' (the order advantage's sd 2 on the logit
+#: scale; the quality total's mode 1; the spreads in [0.001, 10], starting at 0.1 and the total at 1; the
+#: instruments' spreads penalized-complexity at P(spread > 1) = 0.05).
+FLOOR, CAP = 1e-3, 10.0
+PENALIZED_COMPLEXITY = PenalizedComplexitySpreads(rate=PC_RATE, floor=FLOOR, cap=CAP, start_spread=0.1)
+#: The pooled alternative at consumer's weakly informative hyperparameters.
+POOLED = PooledSpreads(mean=float(np.log(0.25)), mean_sd=1.5, scale=1.0, start_spread=0.1, start_scale=0.5)
+QUALITY = QualityPrior(total_mode=1.0, floor=FLOOR, cap=CAP, start_total=1.0)
+BIAS_SD = 2.0
+PRIORS = Priors(bias_sd=BIAS_SD, quality=QUALITY, spreads=PENALIZED_COMPLEXITY)
+#: How the fit at the mode is found here: Newton to a decrement of 1e-20, L-BFGS-B at the old fit's tolerances, the
+#: pair blocks eliminated.
+FITTING = Fitting(newton=Newton(tolerance=1e-20, max_iterations=100),
+                  optimiser=Optimiser(max_iterations=500, ftol=1e-12, gtol=1e-6),
+                  elimination=EliminateSmallBlocks(max_block=4))
+
+
+def priors_with(spreads: InstrumentSpreads) -> Priors:
+    return Priors(bias_sd=BIAS_SD, quality=QUALITY, spreads=spreads)
+
+
+class Levels(NamedTuple):
+    """A factor design by index, as a simulation draws it: the factors' names, each one's level labels, and each
+    item's level index of each."""
+
+    names: tuple[str, ...]
+    labels: tuple[tuple[str, ...], ...]
+    level_of: tuple[tuple[int, ...], ...]
+
+    def factors(self) -> ItemFactors:
+        return ItemFactors.of(self.names, [{n: self.labels[f][row[f]] for f, n in enumerate(self.names)}
+                                           for row in self.level_of])
+
+
+def instrument_spreads_from_prior(rng: np.random.Generator, spreads: InstrumentSpreads, n_inst: int) -> np.ndarray:
+    """One draw of every instrument's four spreads from `spreads`' prior: (4, n_inst)."""
+    groups = tuple(tuple(instrument_spread(g, s) for s in range(n_inst)) for g in range(len(TERMS)))
+    t = spreads.treatment(groups)
+    drawn = dict(zip(t.spreads, t.sample(rng, 1)[0], strict=True))
+    return np.array([[drawn[name] for name in g] for g in groups])
 
 Spreadish = float | Sequence[float] | np.ndarray
 
@@ -42,7 +87,7 @@ def simulate(rng: np.random.Generator, n_item: int,
              sv: Spreadish = 0.0,
              pairs: list[tuple[int, int]] | None = None,
              group: np.ndarray | None = None,
-             factors: FactorDesign | None = None,
+             factors: Levels | None = None,
              beta: Sequence[np.ndarray] = ()) -> tuple[list[Comparison], Truth]:
     q = rng.normal(0, sq, n_item)
     if factors is not None:
@@ -78,38 +123,35 @@ def simulate(rng: np.random.Generator, n_item: int,
 
 
 def simulate_from_prior(rng: np.random.Generator, n_item: int, n_inst: int, n: int, *,
-                        prior: SpreadPrior = PENALIZED_COMPLEXITY
-                        ) -> tuple[list[Comparison], Truth]:
+                        spreads: InstrumentSpreads) -> tuple[list[Comparison], Truth]:
     """One store drawn from the model's own prior: the quality spread from Gamma(2) with its
-    mode at QUALITY_SPREAD_MODE, each instrument's order advantage and affinity bonus from
-    N(0, BIAS_SD^2), its four spreads from `prior`. Instrument s is in group `s % 2`, so about
+    mode at the stated one, each instrument's order advantage and affinity bonus from
+    N(0, BIAS_SD^2), its four spreads from `spreads`. Instrument s is in group `s % 2`, so about
     half of every instrument's comparisons cross its affinity."""
-    sq = float(rng.gamma(2.0, QUALITY_SPREAD_MODE))
-    sig = prior.sample(rng, n_inst, 1)[0]                                  # (4, S)
+    sq = float(rng.gamma(2.0, QUALITY.total_mode))
+    sig = instrument_spreads_from_prior(rng, spreads, n_inst)
     instruments = tuple((float(rng.normal(0, BIAS_SD)), float(rng.normal(0, BIAS_SD)), s % 2)
                         for s in range(n_inst))
     return simulate(rng, n_item, instruments, n, sq=sq, su=sig[0], sv=sig[1], sw=sig[2], sz=sig[3])
 
 
 def simulate_factors_from_prior(rng: np.random.Generator, n_item: int, n_inst: int, n: int,
-                                levels: Sequence[int], *,
-                                prior: SpreadPrior = PENALIZED_COMPLEXITY
+                                levels: Sequence[int], *, spreads: InstrumentSpreads
                                 ) -> tuple[ComparisonData[str, str], Truth]:
     """One store drawn from the factor model's own prior: the total spread W from Gamma(2) with
-    its mode at QUALITY_SPREAD_MODE, its division from `shares.sample`, each factor's level
+    its mode at the stated one, its division from `shares.sample`, each factor's level
     effects and each item's residual from their spreads, and the instrument terms as
     `simulate_from_prior` draws them. Factor f (named `f"f{f}"`) has `levels[f]` levels, assigned
     to the items round-robin and then permuted, so every level is held."""
     k = len(levels)
-    w = float(rng.gamma(2.0, QUALITY_SPREAD_MODE))
+    w = float(rng.gamma(2.0, QUALITY.total_mode))
     res, fac = shares.spreads(np.log(w), shares.sample(rng, k, 1))
     beta = [rng.normal(0.0, float(fac[0, f]), n_l) for f, n_l in enumerate(levels)]
     assigned = [rng.permutation(np.arange(n_item) % n_l) for n_l in levels]
-    design = FactorDesign(names=tuple(f"f{f}" for f in range(k)),
-                          levels=tuple(tuple(f"f{f}_{j}" for j in range(n_l))
-                                for f, n_l in enumerate(levels)),
-                          level_of=tuple(tuple(int(a[t]) for a in assigned) for t in range(n_item)))
-    sig = prior.sample(rng, n_inst, 1)[0]                                  # (4, S)
+    design = Levels(names=tuple(f"f{f}" for f in range(k)),
+                    labels=tuple(tuple(f"f{f}_{j}" for j in range(n_l)) for f, n_l in enumerate(levels)),
+                    level_of=tuple(tuple(int(a[t]) for a in assigned) for t in range(n_item)))
+    sig = instrument_spreads_from_prior(rng, spreads, n_inst)
     instruments = tuple((float(rng.normal(0, BIAS_SD)), float(rng.normal(0, BIAS_SD)), s % 2)
                         for s in range(n_inst))
     cs, truth = simulate(rng, n_item, instruments, n, sq=float(res[0]), su=sig[0], sv=sig[1],
@@ -137,11 +179,11 @@ def true_percentiles(t: Truth, s: int, rated: list[int]) -> dict[int, float]:
 
 
 def data_of(comparisons: list[Comparison], n_item: int, n_inst: int,
-            factors: FactorDesign | None = None) -> ComparisonData[str, str]:
+            factors: Levels | None = None) -> ComparisonData[str, str]:
     """The fit's input with placeholder labels: item i is `f"item{i:03d}"`."""
     return ComparisonData.of(tuple(f"item{i:03d}" for i in range(n_item)),
                              tuple(f"instrument{s}" for s in range(n_inst)), comparisons,
-                             factors)
+                             ItemFactors.none(n_item) if factors is None else factors.factors())
 
 
 def factor_store(seed: int = 0, n: int = 1500, *, noise: bool = False
@@ -160,35 +202,9 @@ def factor_store(seed: int = 0, n: int = 1500, *, noise: bool = False
         flip = np.random.default_rng(seed + 1000).permutation(12) < 6
         rows = [(*r, int(f)) for r, f in zip(rows, flip)]
         beta.append(np.zeros(2))
-    design = FactorDesign(names=names, levels=levels, level_of=tuple(rows))
+    design = Levels(names=names, labels=levels, level_of=tuple(rows))
     cs, truth = simulate(rng, 12, ((0.2, 0.0, 9),), n, sq=0.3, factors=design, beta=beta)
     return data_of(cs, 12, 1, factors=design), truth
-
-
-def reference_problem() -> tuple[Design, Model, np.ndarray]:
-    """The fixed problem the autodiff reference (`experiments/autodiff_reference.py`) was
-    computed on: 5 items, 2 instruments, 40 comparisons, and a fixed point of the sampler's
-    position."""
-    cs, _ = simulate(np.random.default_rng(0), 5, ((0.3, 0.5, 0), (0.0, 0.0, 1)), 40,
-                     sw=0.3, su=0.3)
-    design = Design.of(data_of(cs, 5, 2))
-    model = Model(design, PENALIZED_COMPLEXITY)
-    rng = np.random.default_rng(1)
-    return design, model, model.start(rng) + 0.3 * rng.standard_normal(model.dim)
-
-
-def reference_problem_factors() -> tuple[Design, Model, np.ndarray]:
-    """`reference_problem`'s comparisons with two factors (two and three levels): the fixed
-    problem `experiments/autodiff_reference.py` states again in JAX for the factor model."""
-    design = FactorDesign(names=("f", "g"), levels=(("f0", "f1"), ("g0", "g1", "g2")),
-                          level_of=((0, 0), (1, 1), (0, 2), (1, 0), (0, 1)))
-    cs, _ = simulate(np.random.default_rng(0), 5, ((0.3, 0.5, 0), (0.0, 0.0, 1)), 40,
-                     sw=0.3, su=0.3, factors=design, beta=(np.array([0.4, -0.4]),
-                                                          np.array([0.5, 0.0, -0.5])))
-    d = Design.of(data_of(cs, 5, 2, factors=design))
-    model = Model(d, PENALIZED_COMPLEXITY)
-    rng = np.random.default_rng(1)
-    return d, model, model.start(rng) + 0.3 * rng.standard_normal(model.dim)
 
 
 #: The gate a stored rating must pass (a consumer's): what these tests mean by a fit that mixed.
@@ -196,5 +212,5 @@ GATE = Gate(r_hat_max=1.05, ess_min=100.0, max_divergences=0)
 
 
 def sampled[I, J](data: ComparisonData[I, J], sampling: Sampling) -> Posterior[I, J]:
-    """`data`'s posterior under the penalized-complexity prior, seeded from its inputs: what these tests sample."""
-    return sample(data, sampling=sampling, prior=PENALIZED_COMPLEXITY, seed=None)
+    """`data`'s posterior under `PRIORS`, seeded from its inputs: what these tests sample."""
+    return sample(data, sampling=sampling, priors=PRIORS, seed=None)

@@ -78,7 +78,6 @@ files = [
     "tests/test_nuts.py",
     "tests/test_diagnostics.py",
     "tests/test_spread_priors.py",
-    "tests/test_posterior_model.py",
     "tests/test_posterior.py",
     "tests/test_posterior_factors.py",
     "tests/test_posterior_calibration.py",

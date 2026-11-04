@@ -8,13 +8,12 @@ import pytest
 from scipy.special import expit
 
 from epistemetry.ratings.candidate import Candidate
-from epistemetry.ratings.pairwise import Comparison, ComparisonData, Estimate, fit
 from epistemetry.models.posterior import Sampling
+from epistemetry.ratings.pairwise import Comparison, ComparisonData, Estimate, ItemFactors, fit
 from epistemetry.ratings.posterior import NotMixed, Posterior, sample, sample_gated
-from epistemetry.ratings.spread_priors import PENALIZED_COMPLEXITY
 from epistemetry.ratings.selection import PercentileVariance, Space
 from epistemetry.stats.diagnostics import Diagnostics, Gate
-from tests.pairwise_sim import GATE, data_of, sampled, simulate, true_percentiles
+from tests.pairwise_sim import FITTING, GATE, PRIORS, data_of, sampled, simulate, true_percentiles
 
 SMALL = Sampling(chains=2, warmup=300, draws=300, target_accept=0.9, max_depth=10)
 
@@ -40,7 +39,7 @@ def test_a_fit_is_a_function_of_its_inputs() -> None:
 
 def test_it_agrees_with_the_fit_at_the_mode_where_the_data_are_plentiful(rich) -> None:  # type: ignore[no-untyped-def]
     data, post = rich
-    mode = fit(data)
+    mode = fit(data, priors=PRIORS, fitting=FITTING)
     for s in range(2):
         target = PercentileVariance(instrument=f"instrument{s}", items=mode.rated(s))
         at_mode = target.functionals(mode, Space(mode)).means
@@ -75,7 +74,7 @@ def test_the_order_advantage_is_recovered_within_its_interval() -> None:
 
 def _mixed(data: ComparisonData[str, str]) -> Posterior[str, str]:
     """`data`'s posterior as a consumer gets one: used only if its chains mixed (`sample_gated`)."""
-    return sample_gated(data, sampling=SMALL, prior=PENALIZED_COMPLEXITY, gate=GATE, check=Posterior.diagnostics)
+    return sample_gated(data, sampling=SMALL, priors=PRIORS, gate=GATE, check=Posterior.diagnostics)
 
 
 def test_the_prior_mass_marks_a_spread_the_data_did_not_move() -> None:
@@ -160,7 +159,10 @@ def test_under_plain_bradley_terry_it_is_the_plain_percentile() -> None:
     the draws themselves."""
     cs, _ = simulate(np.random.default_rng(3), 12, ((0.0, 0.0, 9),), 400)
     post = sampled(data_of(cs, 12, 1), SMALL)
-    post._z[:, post.design.o_a:] = 0.0                       # every term but quality zeroed
+    others = np.ones(post._eff.shape[1], dtype=bool)
+    others[post.model.epsilon] = False
+    post._eff[:, others] = 0.0                               # every term but quality zeroed
+    post._sig[:] = 0.0                                       # an unread sensitivity's prior draw too
     items, drawn = post.percentile_draws(0)
     q = post._q[:, [post.data.items.index(t) for t in items]]
     n = len(items)
@@ -230,7 +232,7 @@ def test_labels_are_opaque_and_looked_up_by_label() -> None:
     cs, _ = simulate(rng, 6, ((0.0, 0.0, 9), (0.0, 0.0, 9)), 300)
     items = tuple(("q", k) for k in range(6))
     instruments = (("grader", "a"), ("grader", "b"))
-    post = sampled(ComparisonData.of(items, instruments, cs), SMALL)
+    post = sampled(ComparisonData.of(items, instruments, cs, ItemFactors.none(len(items))), SMALL)
     assert_type(post, Posterior[tuple[str, int], tuple[str, str]])
     i = post.index(("grader", "b"))
     assert i == 1 and post.count(i) == sum(1 for c in cs if c.instrument == 1)
@@ -240,10 +242,10 @@ def test_labels_are_opaque_and_looked_up_by_label() -> None:
 
 
 def test_a_percentile_needs_two_rated_items_and_names_the_instrument() -> None:
-    cs = [Comparison(0, 0, 1, 1.0, 0.0, 0.0), Comparison(0, 1, 0, 0.0, 0.0, 0.0)]
+    cs = [Comparison(0, 0, 1, 1.0, 0.0, 0.0), Comparison(1, 1, 0, 0.0, 0.0, 0.0)]
     post = sampled(data_of(cs, 2, 2), SMALL)
     with pytest.raises(ValueError, match="instrument1"):
-        post.percentiles(1)
+        post.percentile_draws(1, ["item000"])
 
 
 # --- sample_gated: a fit is used only if its chains mixed ---------------------------------------
@@ -259,20 +261,20 @@ def _diagnosed(r_hat: float) -> Diagnostics:
 
 
 def test_a_fit_that_passes_its_gate_is_returned_as_sampled() -> None:
-    post = sample_gated(_tiny_data(), sampling=TINY, prior=PENALIZED_COMPLEXITY, gate=GATE,
+    post = sample_gated(_tiny_data(), sampling=TINY, priors=PRIORS, gate=GATE,
                         check=lambda p: _diagnosed(1.0))
     assert post.sampling == TINY
 
 
 def test_a_fit_that_fails_its_gate_is_sampled_again_at_twice_the_length() -> None:
-    post = sample_gated(_tiny_data(), sampling=TINY, prior=PENALIZED_COMPLEXITY, gate=GATE,
+    post = sample_gated(_tiny_data(), sampling=TINY, priors=PRIORS, gate=GATE,
                         check=lambda p: _diagnosed(2.0 if p.sampling == TINY else 1.0))
     assert post.sampling == TINY.longer()
 
 
 def test_a_fit_that_fails_twice_is_refused_naming_what_failed() -> None:
     with pytest.raises(NotMixed, match=r"R-hat 2\.000 exceeds 1\.05 \(sigma\[0\]\)") as refused:
-        sample_gated(_tiny_data(), sampling=TINY, prior=PENALIZED_COMPLEXITY, gate=GATE,
+        sample_gated(_tiny_data(), sampling=TINY, priors=PRIORS, gate=GATE,
                      check=lambda p: _diagnosed(2.0))
     assert refused.value.violations == ("R-hat 2.000 exceeds 1.05 (sigma[0])",)
 
@@ -288,4 +290,4 @@ def test_every_sampler_setting_is_stated() -> None:
     with pytest.raises(TypeError):
         sample(data, sampling=TINY, seed=None)                                   # type: ignore[call-arg]
     with pytest.raises(TypeError):
-        sample(data, TINY, PENALIZED_COMPLEXITY, seed=None)                      # type: ignore[call-arg]
+        sample(data, TINY, PRIORS, seed=None)                                    # type: ignore[call-arg]

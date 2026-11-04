@@ -5,8 +5,7 @@ together, sampled by `epistemetry.stats.nuts`.
 level's effect is its spread times its z, a fixed effect its prior sd times its z, so every z is N(0, 1) a priori and
 eta = J(1) (scale * z). The log density is the likelihood's, -z^T z / 2, and the treatments' log prior with its
 Jacobians (`models.spread_priors`), up to a constant; its gradient in the treatments' coordinates is the treatments'
-own with the likelihood's gradient in each log spread pulled back, so a new factor costs a bincount
-(`ratings.posterior.Model`'s, generalised). Built over `models.laplace.LatentModel`, so for the designs that reads.
+own with the likelihood's gradient in each log spread pulled back, so a new factor costs a bincount. Built over `models.laplace.LatentModel`, so for the designs that reads.
 
 `Sampling` is how the chains run, every field stated where the caller is configured.
 """

@@ -14,7 +14,7 @@ import pytest
 from epistemetry.models.posterior import Sampling, sample
 from epistemetry.ratings import pairwise
 from epistemetry.stats.diagnostics import bulk_effective_sample_size
-from tests.bradley_terry_toy import model_over
+from tests.bradley_terry_toy import PRIORS, model_over
 
 HERE = Path(__file__).parent / "data" / "stan_bradley_terry"
 MAX_GAP_SES = 4.0
@@ -26,8 +26,7 @@ def _store() -> pairwise.ComparisonData[str, str]:
     assert store["comparison_fields"] == list(pairwise.Comparison._fields)
     return pairwise.ComparisonData.of(
         store["items"], store["instruments"], [pairwise.Comparison(*c) for c in store["comparisons"]],
-        pairwise.FactorDesign(names=(f["name"],), levels=(tuple(f["levels"]),),
-                              level_of=tuple((k,) for k in f["level_of"])))
+        pairwise.ItemFactors.of((f["name"],), [{f["name"]: f["levels"][k]} for k in f["level_of"]]))
 
 
 def _summary(draws: np.ndarray) -> tuple[float, float]:
@@ -39,7 +38,6 @@ def _summary(draws: np.ndarray) -> tuple[float, float]:
 def test_nuts_agrees_with_stan() -> None:
     data = _store()
     model = model_over(data)
-    design = model.design
     sampling = Sampling(chains=4, warmup=1000, draws=2000, target_accept=0.95, max_depth=10)
     draws = sample(model, sampling=sampling, seed=np.random.SeedSequence(20261104), parallel=True)
     assert draws.divergences == 0
@@ -50,18 +48,11 @@ def test_nuts_agrees_with_stan() -> None:
     for k, name in enumerate(model.spreads):
         mine[f"spread[{name}]"] = spreads[..., k]
     mine["total"] = np.sqrt(spreads[..., 0] ** 2 + spreads[..., 1] ** 2)
-    eps, topic = design.factors[0], design.factors[1]
-    at = {f.name: model.offsets[k] for k, f in enumerate(design.factors)}
-    topic_of = {lv[0]: j for j, lv in enumerate(topic.levels)}
-    labels = data.factors.levels[0]
-    for j, lv in enumerate(eps.levels):
-        t = int(lv[0])
-        level = labels[data.factors.level_of[t][0]]
-        mine[f"quality[{data.items[t]}]"] = effects[..., at["epsilon"] + j] + effects[..., at["topic"] + topic_of[level]]
-    for j, label in enumerate(design.fixed.labels):
-        effect, rest = label.split("[", 1)
-        s = int(rest.split("=", 1)[1].split("*", 1)[0].rstrip("]"))
-        mine[f"{effect}[{s}]"] = effects[..., j]
+    m = pairwise.BradleyTerry.of(data, PRIORS)
+    for t, item in enumerate(data.items):
+        mine[f"quality[{item}]"] = np.sum([effects[..., c] for c in m.quality_columns(t)], axis=0)
+    for s in range(len(data.instruments)):
+        mine[f"alpha[{s}]"], mine[f"gamma[{s}]"] = effects[..., m.alpha[s]], effects[..., m.gamma[s]]
     stan = json.loads((HERE / "summaries.json").read_text())["summaries"]
     assert set(mine) == set(stan)
     gaps = {}

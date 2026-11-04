@@ -20,9 +20,6 @@ absent, which is the point of it; on the log scale its Jacobian would move the m
 subtracts those coordinates from the log prior (`mode_log_prior`); a sampler reads the log prior as it is.
 
 `floor`, `cap` and every start are required: each changes a fit where the data are thin.
-
-The records' namespace is `epistemetry.models` while `epistemetry.ratings.spread_priors` (which these replace) still
-registers the same class names under `epistemetry`; step 3's task 7 deletes that module and moves these to it.
 """
 from __future__ import annotations
 
@@ -121,7 +118,7 @@ def _distinct(names: tuple[str, ...], what: str) -> None:
 
 
 @dataclass(frozen=True, kw_only=True)
-class JointDivision(Recordable, namespace="epistemetry.models"):
+class JointDivision(Recordable, namespace="epistemetry"):
     """The residual's spread and the factors' under one prior on their total and its division
     (`epistemetry.stats.shares`): W^2 = residual^2 + sum of the factors' squares, W ~ Gamma(2) with mode `total_mode`,
     the residual's share of W^2 Beta(2, 1), the factors' shares of the rest Dirichlet(1). Its coordinates are log W,
@@ -207,7 +204,7 @@ class JointDivision(Recordable, namespace="epistemetry.models"):
 
 
 @dataclass(frozen=True, kw_only=True)
-class PenalizedComplexity(Recordable, namespace="epistemetry.models"):
+class PenalizedComplexity(Recordable, namespace="epistemetry"):
     """Each of `spreads` exponential at `rate`, independently, in its log as a coordinate. In a mode fit each lies in
     [floor, cap] and starts at `start`; the prior's mode there is the floor, the term absent."""
 
@@ -256,7 +253,7 @@ class PenalizedComplexity(Recordable, namespace="epistemetry.models"):
 
 
 @dataclass(frozen=True, kw_only=True)
-class Pooled(Recordable, namespace="epistemetry.models"):
+class Pooled(Recordable, namespace="epistemetry"):
     """Each group's log spreads from a population: log sigma_i = m_g + s_g eps_i, m_g ~ N(mean, mean_sd^2), s_g
     half-normal with `scale`, eps_i ~ N(0, 1). A spread with little data then sits near its group's, not at a
     penalized-complexity prior's zero (consumer's weakly informative choice: mean log 0.25, mean_sd 1.5, scale 1, each
@@ -344,7 +341,7 @@ class Pooled(Recordable, namespace="epistemetry.models"):
 
 
 @dataclass(frozen=True, kw_only=True)
-class Treatments(Recordable, namespace="epistemetry.models"):
+class Treatments(Recordable, namespace="epistemetry"):
     """A model's treatments together, each spread claimed by exactly one: itself a treatment over every spread they
     claim, its coordinates theirs in turn."""
 

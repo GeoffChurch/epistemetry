@@ -91,7 +91,7 @@ def main() -> None:
         q = fit.stan_variable("q").reshape(CHAINS, DRAWS, -1)
         for t in range(N_ITEM):
             quantities[f"quality[t{t}]"] = q[:, :, t]
-        for name, key in (("W", "total"), ("residual", "spread[residual]"), ("factor", "spread[topic_sd]")):
+        for name, key in (("W", "total"), ("residual", "spread[residual]"), ("factor", "spread[beta[topic]]")):
             quantities[key] = fit.stan_variable(name).reshape(CHAINS, DRAWS)
         for term in "uvwz":
             sig = fit.stan_variable(f"sig_{term}").reshape(CHAINS, DRAWS, N_INST)

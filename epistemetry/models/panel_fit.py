@@ -1681,7 +1681,7 @@ def without(panel: Panel, instruments: Sequence[int]) -> Panel:
 
 @dataclass(frozen=True, kw_only=True)
 class SpreadPrior(Recordable, namespace="epistemetry"):
-    """A spread's penalised-complexity prior (Simpson et al. 2017; `stats.priors.pc_rate`, as `ratings.spread_priors`
+    """A spread's penalised-complexity prior (Simpson et al. 2017; `stats.priors.pc_rate`, as `models.spread_priors`
     uses it): exponential, its rate set by one statement a reader can check, P(spread > upper) = tail. It shrinks
     toward the simpler model, the term absent, unless the data demand otherwise."""
 

@@ -16,6 +16,7 @@ import pytest
 
 from epistemetry.models.posterior import Sampling
 from tests.pairwise_sim import (
+    PENALIZED_COMPLEXITY,
     data_of,
     sampled,
     simulate_factors_from_prior,
@@ -33,7 +34,7 @@ def test_percentile_intervals_are_calibrated_over_stores_drawn_from_the_prior() 
     hits = 0
     ranks: list[float] = []
     for _ in range(N_STORES):
-        comparisons, truth = simulate_from_prior(rng, N_ITEM, N_INST, N_COMPARISONS)
+        comparisons, truth = simulate_from_prior(rng, N_ITEM, N_INST, N_COMPARISONS, spreads=PENALIZED_COMPLEXITY)
         post = sampled(data_of(comparisons, N_ITEM, N_INST), Sampling(chains=2, warmup=300, draws=300,
                                                                       target_accept=0.9, max_depth=10))
         for s in range(N_INST):
@@ -59,7 +60,8 @@ def test_factor_contrasts_are_calibrated_over_stores_drawn_from_the_prior() -> N
     rng = np.random.default_rng(20260930)
     hits = 0
     for _ in range(F_STORES):
-        data, truth = simulate_factors_from_prior(rng, F_ITEM, F_INST, F_COMPARISONS, F_LEVELS)
+        data, truth = simulate_factors_from_prior(rng, F_ITEM, F_INST, F_COMPARISONS, F_LEVELS,
+                                                  spreads=PENALIZED_COMPLEXITY)
         post = sampled(data, Sampling(chains=2, warmup=300, draws=300, target_accept=0.9, max_depth=10))
         _, e = post.effect_draws(data.factors.names[0])
         lo, hi = np.percentile(e[:, 0] - e[:, 1], [2.5, 97.5])

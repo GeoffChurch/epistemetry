@@ -16,7 +16,7 @@ from epistemetry.models.laplace import (
     Curvature, Dense, EliminateSmallBlocks, LatentModel, Newton, Optimiser, fit,
 )
 from epistemetry.models.spread_priors import mode_log_prior
-from tests.bradley_terry_toy import FLOOR, CONSTANTS, model_over, new_to_old, old_layout, recorded, store
+from tests.bradley_terry_toy import FLOOR, CONSTANTS, TOPIC, model_over, new_to_old, old_layout, recorded, store
 
 NEWTON = Newton(tolerance=1e-20, max_iterations=100)
 OPTIMISER = Optimiser(max_iterations=500, ftol=1e-12, gtol=1e-6)
@@ -29,7 +29,7 @@ def model_of(seed: int) -> LatentModel:
 
 def _sigma(model: LatentModel, residual: float, factors: list[float], spreads: list[list[float]]) -> np.ndarray:
     """The old fit's spreads by the new model's names."""
-    named = {"residual": residual, "topic_sd": factors[0]}
+    named = {"residual": residual, TOPIC: factors[0]}
     for g, term in enumerate("uvwz"):
         for s, value in enumerate(spreads[g]):
             named[f"{term}[{s}]"] = value

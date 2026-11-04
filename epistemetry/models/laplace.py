@@ -6,18 +6,18 @@ exact gradient.
 design: eta = J(sigma) x, J's column for a level scaled by the spread its rows read. The fixed effects' columns carry
 their normal priors, N(0, sd^2). Given the spreads the transformation to the centred effects (sigma f) is linear, so
 the mode and the Laplace evidence are the centred model's exactly (the evidence is invariant under a linear
-reparameterisation), and `epistemetry.ratings.pairwise`'s centred fit is the reference this one is checked against.
+reparameterisation), and the centred fit this one replaced is the reference it is checked against
+(`tests/data/pairwise_reference`, recorded at that fit's last revision).
 
 **The evidence**, with Q the prior precision and H = J^T W J + Q the negative Hessian at the mode x (W = -l''):
     log Z = sum_i l(eta_i) - x^T Q x / 2 + log|Q| / 2 - log|H| / 2,
 normalised (no constant left out). Its gradient in the log of a spread s, P_s selecting the columns read at s:
     x^T Q P_s x - |s| + sum_{c in s} (H^-1 Q)_cc + 1/2 sum_i l'''_i h_i (J H^-1 (P_s Q x + Q P_s x))_i,
-the last term the weights' dependence on the mode, h_i = J_i H^-1 J_i^T the leverages
-(`ratings.pairwise._penalized_ml`'s gradient, generalised).
+the last term the weights' dependence on the mode, h_i = J_i H^-1 J_i^T the leverages.
 
 **Block elimination is a Strategy** (`Elimination`): columns that group into small blocks no two of which share an
-observation are eliminated by Schur complement (`EliminateSmallBlocks`: Bradley-Terry's pair effects, as
-`ratings.pairwise.Curvature` eliminates each pair's two), and the rest is factorised densely; `Dense` eliminates
+observation are eliminated by Schur complement (`EliminateSmallBlocks`: Bradley-Terry's pair effects, each pair's
+two), and the rest is factorised densely; `Dense` eliminates
 nothing. Neither changes a number beyond rounding.
 
 **Built for what step 3's consumer reads**: factors with identity kernels, each level read at one spread, no scale, no
@@ -205,7 +205,7 @@ class Curvature:
 
     def leverages(self, rows: sp.csr_matrix) -> Float[np.ndarray, "m"]:
         """x H^-1 x^T for each row x, from the blocks: with x = (r, p) split into reduced and eliminated columns, it
-        is m S^-1 m^T + p D^-1 p^T, m = r - p D^-1 B^T (`ratings.pairwise.Curvature.leverages`)."""
+        is m S^-1 m^T + p D^-1 p^T, m = r - p D^-1 B^T."""
         rows = sp.csr_matrix(rows)
         red = rows[:, self.reduced]
         if not len(self.eliminated):

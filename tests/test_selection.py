@@ -9,9 +9,11 @@ import math
 
 import numpy as np
 import pytest
+import scipy.sparse as sp
 from scipy.special import expit, ndtr
 
-from epistemetry.ratings.pairwise import Z95, Comparison, ComparisonData, Design, PairwiseFit, fit
+from epistemetry.ratings.pairwise import Z95, BradleyTerry, Comparison, ComparisonData, PairwiseFit
+from epistemetry.ratings.pairwise import fit as fit_pairwise
 from epistemetry.models.posterior import Sampling
 from epistemetry.ratings.posterior import Posterior
 from epistemetry.ratings.selection import (
@@ -32,7 +34,11 @@ from epistemetry.ratings.selection import (
     score_after,
     target_diagnostics,
 )
-from tests.pairwise_sim import data_of, factor_store, sampled, simulate
+from tests.pairwise_sim import FITTING, PRIORS, data_of, factor_store, sampled, simulate
+
+
+def fit(data: ComparisonData[str, str]) -> PairwiseFit[str, str]:
+    return fit_pairwise(data, priors=PRIORS, fitting=FITTING)
 
 INST = "instrument0"
 
@@ -43,7 +49,7 @@ def _complete(n: int, seed: int) -> PairwiseFit[str, str]:
     pairs = [(a, b) for a in range(n) for b in range(n) if a < b]
     cs, _ = simulate(rng, n, ((0.3, 0.0, 9),), 60, pairs=pairs, su=0.3)
     f = fit(data_of(cs, n, 1))
-    assert len(f.design.pairs) == len(pairs)
+    assert len(f.model.w) == len(pairs)
     return f
 
 
@@ -59,19 +65,37 @@ def _now(f: PairwiseFit[str, str], target: PercentileVariance[str, str]) -> tupl
 
 
 def _dense(f: PairwiseFit[str, str]) -> np.ndarray:
-    return np.linalg.inv(f.design.hessian(f.theta, f.design.precision(
-        f.quality, f.spreads)).toarray())
+    """The centred effects' covariance at the mode, D (J^T W J + Q)^-1 D, from the latent design directly."""
+    m = f.model.latent
+    j = (m.unit @ sp.diags(f.scale)).toarray()
+    p = expit(f.mode.eta)
+    h = j.T @ ((p * (1 - p))[:, None] * j) + np.diag(m.precision)
+    return np.asarray(f.scale[:, None] * np.linalg.inv(h) * f.scale[None, :])
 
 
 def _row(f: PairwiseFit[str, str], c: Candidate[str, str]) -> np.ndarray:
-    """The candidate's design row, from `Design.of` on the data with it appended (it names no
-    new parameter, so the layout is the fit's)."""
+    """The candidate's row in the centred effects: its verdict's row of the design compiled with it appended (it
+    names no new level, so the layout is the fit's)."""
     new = Comparison(0, f.data.items.index(c.first), f.data.items.index(c.second), 1.0, 0.0, 0.0)
     data = ComparisonData.of(f.data.items, f.data.instruments, [*f.data.comparisons, new],
                              f.data.factors)
-    d = Design.of(data)
-    assert d.n == f.design.n
-    return d.J.toarray()[list(data.comparisons).index(new)]
+    m = BradleyTerry.of(data, PRIORS)
+    assert m.latent.offsets == f.model.latent.offsets and m.latent.n == f.model.latent.n
+    return np.asarray(m.latent.unit.toarray()[list(data.comparisons).index(new)])
+
+
+def _at(f: PairwiseFit[str, str], theta: np.ndarray) -> PairwiseFit[str, str]:
+    """The fit with its centred effects at `theta`, the spreads and curvature held."""
+    return dataclasses.replace(f, mode=f.mode._replace(latent=theta / f.scale))
+
+
+def _offset_quality(f: PairwiseFit[str, str], t: int) -> dict[int, float]:
+    """Item t's quality plus its offset under instrument 0, as columns (u left out with one instrument)."""
+    row = {c: 1.0 for c in f.model.quality_columns(t)}
+    u = f.model.offset(t, 0)
+    if u is not None:
+        row[u] = 1.0
+    return row
 
 
 def _after(sigma: np.ndarray, x: np.ndarray, theta: np.ndarray) -> np.ndarray:
@@ -86,11 +110,11 @@ def _percentile_gradients(f: PairwiseFit[str, str]) -> np.ndarray:
     target = PercentileVariance(instrument=INST, items=f.data.items)
 
     def at(th: np.ndarray) -> np.ndarray:
-        one = dataclasses.replace(f, theta=th)
+        one = _at(f, th)
         return target.functionals(one, Space(one)).means
     eps = 1e-6
     return np.array([(at(f.theta + eps * u) - at(f.theta - eps * u)) / (2 * eps)
-                     for u in np.eye(f.design.n)]).T
+                     for u in np.eye(f.model.latent.n)]).T
 
 
 def test_percentile_variance_scores_and_picks_as_the_dense_posterior_does() -> None:
@@ -121,17 +145,15 @@ def test_top_k_misorder_scores_as_the_dense_posterior_does() -> None:
     target = TopKMisorder(instrument=INST, items=f.data.items, k=2)
     cands = _candidates(f)
     sigma = _dense(f)
-    d = f.design
-    quality = {t: f.theta[i] + f.theta[d.o_u + d.ts[(i, 0)]] for i, t in enumerate(f.data.items)}
+    quality = {t: sum(f.theta[c] for c in _offset_quality(f, i)) for i, t in enumerate(f.data.items)}
     ranked = sorted(f.data.items, key=lambda t: -quality[t])
     diffs, means = [], []
     for a, b in itertools.product(ranked[:2], ranked[2:]):
-        r = np.zeros(d.n)
-        ia, ib = f.data.items.index(a), f.data.items.index(b)
-        r[ia] += 1
-        r[d.o_u + d.ts[(ia, 0)]] += 1
-        r[ib] -= 1
-        r[d.o_u + d.ts[(ib, 0)]] -= 1
+        r = np.zeros(f.model.latent.n)
+        for col in _offset_quality(f, f.data.items.index(a)):
+            r[col] += 1
+        for col in _offset_quality(f, f.data.items.index(b)):
+            r[col] -= 1
         diffs.append(r)
         means.append(quality[a] - quality[b])
     D, m = np.array(diffs), np.array(means)
@@ -188,7 +210,7 @@ def test_predict_is_the_fits_own_linear_predictor() -> None:
     cand = Candidate(instrument=INST, first=f.data.items[c.first], second=f.data.items[c.second], first_affine=0.0,
                      second_affine=0.0)
     (p,) = predict(f, [cand])
-    assert abs(p - float(expit((f.design.J[0] @ f.theta)[0]))) < 1e-12
+    assert abs(p - float(expit((f.model.latent.unit[0] @ f.theta)[0]))) < 1e-12
 
 
 def test_choose_refuses_a_batch_of_nothing_and_returns_nothing_from_no_candidates() -> None:
@@ -233,11 +255,12 @@ def test_the_top_k_level_is_the_expected_misordered_pairs_of_the_draws() -> None
 
 
 def test_a_level_is_infinite_while_an_item_is_unrated() -> None:
-    """An item the instrument never compared is not one whose rating is uncertain but one that
+    """An item the instrument never compared (another did) is not one whose rating is uncertain but one that
     has none, so no level is met. So is an instrument the fit has not seen."""
     data, post = _rich_posterior()
     cs = [Comparison(0, a, b, 1.0, 0.0, 0.0) for a, b in ((0, 1), (1, 2), (2, 3), (0, 3))]
-    sparse = sampled(data_of(cs, 6, 1), Sampling(chains=2, warmup=200, draws=200, target_accept=0.9, max_depth=10))
+    cs += [Comparison(1, a, b, 1.0, 0.0, 0.0) for a, b in ((3, 4), (4, 5), (5, 0))]   # rated by the other only
+    sparse = sampled(data_of(cs, 6, 2), Sampling(chains=2, warmup=200, draws=200, target_accept=0.9, max_depth=10))
     items = tuple(f"item{i:03d}" for i in range(6))            # items 4 and 5 are unrated
     assert PercentileVariance(instrument="instrument0", items=items).posterior_level(sparse) == math.inf
     assert TopKMisorder(instrument="instrument0", items=items, k=2).posterior_level(sparse) == math.inf
@@ -286,7 +309,8 @@ def test_a_level_reading_is_the_posterior_level_with_a_batch_means_error() -> No
 
 def test_an_unrated_item_is_named_and_its_level_is_infinite() -> None:
     cs = [Comparison(0, a, b, 1.0, 0.0, 0.0) for a, b in ((0, 1), (1, 2), (2, 3), (0, 3))]
-    post = sampled(data_of(cs, 6, 1), Sampling(chains=2, warmup=200, draws=200, target_accept=0.9, max_depth=10))
+    cs += [Comparison(1, a, b, 1.0, 0.0, 0.0) for a, b in ((3, 4), (4, 5), (5, 0))]   # rated by the other only
+    post = sampled(data_of(cs, 6, 2), Sampling(chains=2, warmup=200, draws=200, target_accept=0.9, max_depth=10))
     t = PercentileVariance(instrument="instrument0", items=tuple(f"item{i:03d}" for i in range(6)))
     assert not covers(post, t)
     with pytest.raises(Unrated, match="item004"):
@@ -314,11 +338,9 @@ def test_a_quality_is_its_residual_and_its_levels() -> None:
     f = _factor_fit()
     space = Space(f)
     row = space.quality("item005")                   # levels a2, b1
-    d = f.design
-    a2 = d.factor_blocks()[0][0] + 2
-    b1 = d.factor_blocks()[1][0] + 1
-    assert row == {5: 1.0, a2: 1.0, b1: 1.0}
-    assert abs(space.value(row) - float(d.quality(f.theta)[5])) < 1e-12
+    m = f.model
+    assert row == {int(m.epsilon[5]): 1.0, m.levels["a"]["a2"]: 1.0, m.levels["b"]["b1"]: 1.0}
+    assert abs(space.value(row) - f.quality(5)) < 1e-12
 
 
 def test_percentiles_read_the_factor_effects() -> None:
@@ -341,13 +363,9 @@ def test_contrast_variance_scores_as_the_dense_posterior_does() -> None:
     target = ContrastVariance(instrument=INST, items=f.data.items, contrasts=CONTRASTS)
     cands = _candidates(f)[:20]
     sigma = _dense(f)
-    d = f.design
-    G = np.zeros((len(CONTRASTS), d.n))
+    G = np.zeros((len(CONTRASTS), f.model.latent.n))
     for r, con in enumerate(CONTRASTS):
-        fi = f.data.factors.index(con.factor)
-        lo = d.factor_blocks()[fi][0]
-        labels = f.data.factors.levels[fi]
-        ca, cb = lo + labels.index(con.a), lo + labels.index(con.b)
+        ca, cb = f.model.levels[con.factor][con.a], f.model.levels[con.factor][con.b]
         p = float(expit(f.theta[ca] - f.theta[cb]))
         G[r, ca], G[r, cb] = p * (1 - p), -p * (1 - p)
     w = np.array([1 / 6, 1 / 6, 1 / 6, 1 / 2])

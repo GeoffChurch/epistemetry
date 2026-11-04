@@ -2,9 +2,7 @@
 from __future__ import annotations
 
 import itertools
-import json
 from collections.abc import Mapping
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -12,32 +10,12 @@ from scipy.special import expit
 
 import epistemetry.ratings.posterior as posterior
 from epistemetry.models.posterior import Sampling
+from epistemetry.ratings.pairwise import ItemFactors
 from epistemetry.ratings.posterior import Posterior, input_digest, sample_gated
-from epistemetry.ratings.spread_priors import PENALIZED_COMPLEXITY
-from epistemetry.stats.diagnostics import Diagnostics, Gate, diagnose
-from tests.pairwise_sim import GATE, factor_store, reference_problem_factors, sampled
+from epistemetry.stats.diagnostics import Diagnostics, diagnose
+from tests.pairwise_sim import GATE, PRIORS, factor_store, sampled
 
 SMALL = Sampling(chains=2, warmup=400, draws=400, target_accept=0.9, max_depth=10)
-REFERENCE = Path(__file__).parent / "data" / "autodiff_gradient_factors.json"
-
-
-def test_the_gradient_with_factors_equals_an_autodiff_reference() -> None:
-    ref = json.loads(REFERENCE.read_text())
-    _, model, phi = reference_problem_factors()
-    lp, g = model.logp_grad(phi)
-    assert abs(lp - ref["logp"]) < 1e-9 * max(1.0, abs(ref["logp"]))
-    assert np.allclose(g, ref["grad"], rtol=1e-9, atol=1e-10)
-
-
-def test_the_gradient_with_factors_equals_finite_differences() -> None:
-    _, model, phi = reference_problem_factors()
-    _, g = model.logp_grad(phi)
-    eps = 1e-6
-    for j in range(0, model.dim, 7):
-        u = np.zeros(model.dim)
-        u[j] = eps
-        num = (model.logp_grad(phi + u)[0] - model.logp_grad(phi - u)[0]) / (2 * eps)
-        assert abs(num - g[j]) < 1e-5 * max(1.0, abs(g[j]))
 
 
 @pytest.fixture(scope="module")
@@ -58,10 +36,11 @@ def test_contrasts_cover_the_simulated_truth(factors_post) -> None:  # type: ign
 def test_the_quality_is_the_residual_plus_the_level_effects(factors_post) -> None:  # type: ignore[no-untyped-def]
     data, _, post = factors_post
     rebuilt = post.residual_draws().copy()
-    for f, name in enumerate(data.factors.names):
-        _, e = post.effect_draws(name)
-        rebuilt += e[:, [row[f] for row in data.factors.level_of]]
-    assert np.allclose(rebuilt, post._q)
+    for name in data.factors.names:
+        labels, e = post.effect_draws(name)
+        rebuilt += e[:, [labels.index(data.factors.level(t, name)) for t in range(len(data.items))]]
+    q = post.quality_draws(0, data.items) - np.column_stack([post._offset(t, 0) for t in range(len(data.items))])
+    assert np.allclose(rebuilt, q)
 
 
 def test_the_shares_are_the_spreads_squared_over_the_total(factors_post) -> None:  # type: ignore[no-untyped-def]
@@ -79,7 +58,7 @@ def test_a_null_factor_takes_little_of_the_variance() -> None:
     the null factor's median share stayed below `a`'s by 0.18 at the least, and the retry mixed every first fit
     the gate refused."""
     data, _ = factor_store(noise=True)
-    post = sample_gated(data, sampling=SMALL, prior=PENALIZED_COMPLEXITY, gate=GATE, check=Posterior.diagnostics)
+    post = sample_gated(data, sampling=SMALL, priors=PRIORS, gate=GATE, check=Posterior.diagnostics)
     s = post.share_draws()
     names = data.factors.names
     assert np.median(s[:, 1 + names.index("noise")]) < np.median(s[:, 1 + names.index("a")])
@@ -115,11 +94,11 @@ def test_adding_a_null_factor_leaves_the_other_contrasts() -> None:
 
 
 def test_a_share_the_data_cannot_see_keeps_its_prior_mass() -> None:
-    """With no comparisons the posterior is the prior, so each share's central 95% interval
-    holds about 0.95 of the prior (measured 0.93-0.96 over seeds and 0, 10 or 30 comparisons)."""
-    data, _ = factor_store(n=1)
-    blind = type(data).of(data.items, data.instruments, (), data.factors)
-    mass = sampled(blind, SMALL).share_prior_mass()
+    """With few comparisons the posterior of the shares is near the prior, so each share's central 95% interval
+    holds about 0.95 of the prior (measured 0.93-0.96 over seeds and 0, 10 or 30 comparisons; a store now holds
+    every item in some comparison, so 30)."""
+    data, _ = factor_store(n=30)
+    mass = sampled(data, SMALL).share_prior_mass()
     assert len(mass) == 1 + len(data.factors.names)
     assert all(abs(m - 0.95) < 0.04 for m in mass), mass
 
@@ -137,11 +116,8 @@ def test_a_share_the_data_determine_has_little_prior_mass(factors_post) -> None:
 def test_the_digest_covers_the_factors() -> None:
     data, _ = factor_store(n=100)
     relabelled = type(data).of(data.items, data.instruments, data.comparisons,
-                               type(data.factors)(names=data.factors.names,
-                                                  levels=(("x0", "x1", "x2"), data.factors.levels[1]),
-                                                  level_of=data.factors.level_of))
-    assert (input_digest(data, SMALL, PENALIZED_COMPLEXITY)
-            != input_digest(relabelled, SMALL, PENALIZED_COMPLEXITY))
+                               ItemFactors.of(data.factors.names, [{**r, "a": "x" + r["a"]} for r in data.factors.levels]))
+    assert input_digest(data, SMALL, PRIORS) != input_digest(relabelled, SMALL, PRIORS)
 
 
 def test_an_unknown_factor_is_named() -> None:

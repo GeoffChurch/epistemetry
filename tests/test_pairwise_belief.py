@@ -10,31 +10,44 @@ import numpy as np
 from scipy.special import expit
 
 from epistemetry.design.decide import Action, LevelSet, kg_star
-from epistemetry.ratings.pairwise import Comparison, ComparisonData, Design, PairwiseFit, fit
+import scipy.sparse as sp
+
+from epistemetry.ratings.pairwise import BradleyTerry, Comparison, ComparisonData, PairwiseFit, fit
 from epistemetry.ratings.selection import Candidate, PairwiseBelief, PercentileVariance
-from tests.pairwise_sim import data_of, simulate
+from tests.pairwise_sim import FITTING, PRIORS, data_of, simulate
 
 INST = "instrument0"
 
 
 def _complete(n: int, seed: int) -> PairwiseFit[str, str]:
+    """Every pair compared, under the instrument the candidates name and a second one (with one instrument the
+    design leaves u out, and the candidates would name new parameters)."""
     rng = np.random.default_rng(seed)
     pairs = [(a, b) for a in range(n) for b in range(n) if a < b]
-    cs, _ = simulate(rng, n, ((0.3, 0.0, 9),), 60, pairs=pairs, su=0.3)
-    f = fit(data_of(cs, n, 1))
-    assert len(f.design.pairs) == len(pairs)
+    cs, _ = simulate(rng, n, ((0.3, 0.0, 9), (0.0, 0.0, 9)), 120, pairs=pairs, su=0.3)
+    f = fit(data_of(cs, n, 2), priors=PRIORS, fitting=FITTING)
+    assert len([k for k in f.model.w if k[2] == 0]) == len(pairs)
+    assert all((t, 0) in f.model.v for t in range(n))         # every item shown first under the candidates' one
     return f
 
 
 def _dense(f: PairwiseFit[str, str]) -> np.ndarray:
-    return np.linalg.inv(f.design.hessian(f.theta, f.design.precision(f.quality, f.spreads)).toarray())
+    """The centred effects' covariance at the mode, D (J^T W J + Q)^-1 D, from the latent design directly."""
+    m = f.model.latent
+    j = (m.unit @ sp.diags(f.scale)).toarray()
+    p = expit(f.mode.eta)
+    h = j.T @ ((p * (1 - p))[:, None] * j) + np.diag(m.precision)
+    return np.asarray(f.scale[:, None] * np.linalg.inv(h) * f.scale[None, :])
 
 
 def _row(f: PairwiseFit[str, str], c: Candidate[str, str]) -> np.ndarray:
+    """The candidate's row in the centred effects: its verdict's row of the design compiled with it added, whose
+    columns are the fit's (no level is new)."""
     new = Comparison(0, f.data.items.index(c.first), f.data.items.index(c.second), 1.0, 0.0, 0.0)
     data = ComparisonData.of(f.data.items, f.data.instruments, [*f.data.comparisons, new], f.data.factors)
-    d = Design.of(data)
-    return d.J.toarray()[list(data.comparisons).index(new)]
+    m = BradleyTerry.of(data, PRIORS)
+    assert m.latent.offsets == f.model.latent.offsets and m.latent.n == f.model.latent.n
+    return np.asarray(m.latent.unit.toarray()[list(data.comparisons).index(new)])
 
 
 def _setup() -> tuple[PairwiseFit[str, str], PairwiseBelief[str, str], np.ndarray, np.ndarray]:
@@ -44,6 +57,7 @@ def _setup() -> tuple[PairwiseFit[str, str], PairwiseBelief[str, str], np.ndarra
     cands = [Candidate(instrument=INST, first=a, second=b, first_affine=0.0, second_affine=0.0)
              for a, b in itertools.permutations(f.data.items, 2)]
     b = PairwiseBelief.of(f, PercentileVariance(instrument=INST, items=f.data.items), cands)
+    assert b.space.n == b.space.n_fit
     rows = np.array([_row(f, c) for c in cands])
     p = expit(rows @ f.theta)
     return f, b, _dense(f), rows * np.sqrt(p * (1 - p))[:, None]
@@ -56,7 +70,7 @@ def _conditioned(sigma: np.ndarray, rows: np.ndarray) -> np.ndarray:
 
 def test_moments_are_the_dense_laplace_posterior() -> None:
     f, b, sigma, _ = _setup()
-    F = np.random.default_rng(0).normal(size=(3, f.design.n))
+    F = np.random.default_rng(0).normal(size=(3, f.model.latent.n))
     centre, cov = b.moments(F)
     np.testing.assert_allclose(centre, F @ f.theta, atol=1e-10)
     np.testing.assert_allclose(cov, F @ sigma @ F.T, atol=1e-9)
@@ -64,7 +78,7 @@ def test_moments_are_the_dense_laplace_posterior() -> None:
 
 def test_a_batch_revises_as_dense_conditioning_on_its_scaled_rows() -> None:
     f, b, sigma, scaled = _setup()
-    F = np.random.default_rng(1).normal(size=(3, f.design.n))
+    F = np.random.default_rng(1).normal(size=(3, f.model.latent.n))
     take = np.zeros(len(scaled), dtype=bool)
     take[[0, 5, 9]] = True
     rv = b.revise(take, F)
@@ -74,7 +88,7 @@ def test_a_batch_revises_as_dense_conditioning_on_its_scaled_rows() -> None:
 
 def test_believing_a_batch_keeps_the_mean_and_takes_its_covariance_after() -> None:
     f, b, sigma, scaled = _setup()
-    F = np.random.default_rng(2).normal(size=(3, f.design.n))
+    F = np.random.default_rng(2).normal(size=(3, f.model.latent.n))
     take = np.zeros(len(scaled), dtype=bool)
     take[[1, 2]] = True
     believed = b.believe(take)
@@ -103,7 +117,7 @@ def test_kg_star_values_comparisons_on_the_pairwise_belief() -> None:
     which copy won was the sign of -1.4e-15)."""
     f, b, _, scaled = _setup()
     space_cols = [b.space.quality(t) for t in f.data.items[:2]]
-    F = np.zeros((2, f.design.n))
+    F = np.zeros((2, f.model.latent.n))
     for i, row in enumerate(space_cols):
         for col, c in row.items():
             F[i, col] = c
@@ -118,7 +132,7 @@ def test_kg_star_values_comparisons_on_the_pairwise_belief() -> None:
 
 def test_draws_are_the_laplace_belief_s_gaussian() -> None:
     f, b, _, _ = _setup()
-    F = np.random.default_rng(5).normal(size=(2, f.design.n))
+    F = np.random.default_rng(5).normal(size=(2, f.model.latent.n))
     centre, cov = b.moments(F)
     d = b.draw(F, np.random.default_rng(6), draws=200_000)
     np.testing.assert_allclose(d.mean(0), centre, atol=4 * np.sqrt(np.diag(cov) / 200_000).max())

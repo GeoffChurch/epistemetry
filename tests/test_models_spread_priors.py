@@ -1,19 +1,19 @@
 """The spread treatments (step 3's plan, D3; `epistemetry.models.spread_priors`): each log prior's gradient, the joint
 division against `epistemetry.stats.shares` and the pairwise model's quality terms, the penalized-complexity and pooled
-priors against `epistemetry.ratings.spread_priors`, the mode fit's prior against `ratings.pairwise`'s evidence, and
-the draws."""
+densities against independent evaluations, the mode fit's prior against the old pairwise evidence's terms, and the
+draws."""
 from __future__ import annotations
 
 import math
 
 import numpy as np
 import pytest
+from scipy import stats
 from scipy.special import gammaln
 
 from epistemetry.models.spread_priors import (
     JointDivision, PenalizedComplexity, Pooled, Treatment, Treatments, mode_log_prior,
 )
-from epistemetry.ratings import spread_priors as old
 from epistemetry.stats import shares
 from epistemetry.stats.records import revive
 
@@ -91,37 +91,40 @@ def test_the_mode_fit_s_prior_is_the_pairwise_fit_s_evidence_terms() -> None:
     assert np.ptp(gaps) < 1e-12
 
 
-def test_penalized_complexity_is_the_ratings_prior() -> None:
-    n_inst = 3
-    t = PenalizedComplexity(spreads=tuple(f"{term}[{s}]" for term in "uvwz" for s in range(n_inst)), rate=RATE,
-                            floor=FLOOR, cap=CAP, start_spread=0.1)
-    o = old.PenalizedComplexity(rate=RATE)
-    rng = np.random.default_rng(2)
-    u = rng.standard_normal(4 * n_inst)
-    g = rng.standard_normal((4, n_inst))
-    lp_old, g_old = o.logp_grad(u, n_inst, g)
-    lp_new, g_new = t.log_prior(u, g.ravel())
-    assert lp_new == lp_old
-    assert np.array_equal(g_new, g_old)
-    assert np.array_equal(np.exp(t.log_spreads(u)), o.spreads(u, n_inst).ravel())
+def test_penalized_complexity_is_the_exponential_on_the_log_scale() -> None:
+    """In each log spread u: log rate - rate e^u + u (the Jacobian), and the rest's gradient passes straight through."""
+    t = _pc(4)
+    u = np.array([-2.0, -0.5, 0.3, -1.0])
+    lp, g = t.log_prior(u, np.zeros(4))
+    sig = np.exp(u)
+    assert lp == pytest.approx(float(np.sum(math.log(RATE) - RATE * sig + u)), abs=1e-12)
+    assert np.allclose(g, 1.0 - RATE * sig)
+    _, g2 = t.log_prior(u, np.full(4, 0.7))
+    assert np.allclose(g2 - g, 0.7)
+    assert np.array_equal(np.exp(t.log_spreads(u)), sig)
 
 
-def test_pooled_is_the_ratings_prior_to_its_normalisers() -> None:
-    """The same density up to a constant, and the same gradient, under the coordinates' reordering (the ratings prior
-    holds every mean, then every scale, then the eps; this one each group's in turn)."""
+def test_pooled_is_its_population_s_density() -> None:
+    """Per group, m ~ N(mean, mean_sd^2), the scale half-normal (its log the coordinate, with its Jacobian), each
+    eps ~ N(0, 1), and log sigma = m + scale * eps: against scipy's densities, to a constant."""
     n_inst = 3
-    t, o = _pooled(n_inst), old.Pooled(mean=math.log(0.25), mean_sd=1.5, scale=1.0)
+    t = _pooled(n_inst)
     rng = np.random.default_rng(3)
-    order = np.concatenate([[k, 4 + k, *(8 + k * n_inst + np.arange(n_inst))] for k in range(4)])
+
+    def direct(x: np.ndarray) -> float:
+        total = 0.0
+        for k in range(4):
+            m, ls, eps = x[k * (2 + n_inst)], x[k * (2 + n_inst) + 1], x[k * (2 + n_inst) + 2:(k + 1) * (2 + n_inst)]
+            total += float(stats.norm.logpdf(m, t.mean, t.mean_sd) + stats.halfnorm.logpdf(math.exp(ls), scale=t.scale)
+                           + ls + stats.norm.logpdf(eps).sum())
+        return total
+
     gaps = []
     for _ in range(3):
-        u = rng.standard_normal(8 + 4 * n_inst)
-        g = rng.standard_normal((4, n_inst))
-        lp_old, g_old = o.logp_grad(u, n_inst, g)
-        lp_new, g_new = t.log_prior(u[order], g.ravel())
-        assert np.allclose(g_new, g_old[order], rtol=1e-14, atol=1e-14)
-        assert np.allclose(np.exp(t.log_spreads(u[order])), o.spreads(u, n_inst).ravel(), rtol=1e-14)
-        gaps.append(lp_new - lp_old)
+        x = rng.standard_normal(4 * (2 + n_inst))
+        gaps.append(t.log_prior(x, np.zeros(4 * n_inst))[0] - direct(x))
+        k0 = x[:2 + n_inst]
+        assert np.allclose(t.log_spreads(x)[:n_inst], k0[0] + math.exp(k0[1]) * k0[2:], rtol=1e-14)
     assert np.ptp(gaps) < 1e-12
 
 

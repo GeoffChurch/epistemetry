@@ -15,7 +15,7 @@ refactor.
 |---|---|---|---|---|
 | [`panel`](#panel-many-instruments-one-verdict) | which items are anomalous, how much competent attention was on each, and did the competent instruments disagree? | `residual`, `first_order`, `scope`, `spectral`, `coherence`, `anchor`, `opinion`, `aggregate`, `verdict`, `redundancy`, `moments` | numpy | `a consumer`, `a consumer` |
 | [`models`](#models-latent-gaussian-models-over-declared-factors) | what is a result made of, which of its causes can the data separate, and how do its parts covary? | `declarations`, `kernels`, `lgm`, `likelihoods`, `panel_fit` | numpy (scipy from its inference Strategies on) | `a consumer`, `a consumer` (both to come) |
-| [`ratings`](#ratings-items-judged-in-pairs) | which item wins, net of each judge's biases, how sure is that, and which comparison should be made next? | `pairwise`, `posterior`, `selection`, `candidate`, `spread_priors` | scipy | `a consumer` |
+| [`ratings`](#ratings-items-judged-in-pairs) | which item wins, net of each judge's biases, how sure is that, and which comparison should be made next? | `pairwise`, `posterior`, `selection`, `candidate` | scipy | `a consumer` |
 | [`design`](#design-what-to-measure-next-and-when-to-stop) | which action is worth its cost, how to fill parallel capacity, which way to run it against which resources, when to stop, and what can be claimed afterwards? | `decide`, `calibrate`, `adaptive`, `screen`, `replay`, `schedule` | numpy | `a consumer` |
 | [`viz`](#viz-a-beliefs-slice-drawn) | what does the model believe at each cell of a figure, how sure is it, and where does it lean on borrowing rather than measurement? | `slice`, `style`, `html`, `mpl`, `spec`, `cli` | numpy (matplotlib and pyyaml under the `viz` extra) | `a consumer` (to come) |
 | [`stats`](#stats-shared-underneath) | how far should a sparse estimate shrink, is the model telling the truth, and did the sampler mix? | `priors`, `shares`, `checks`, `nuts`, `diagnostics`, `belief`, `urn`, `records` | numpy | all of the above, and `a consumer` |
@@ -225,8 +225,9 @@ v  = Consensus().present(op)                  # identical to consensus_anomaly a
 
 `models` is the layer `docs/superpowers/specs/2026-10-15-latent-gaussian-model-design.md` designs: one latent
 Gaussian model over declared factors, of which consumer's ratings and consumer's run beliefs are instances. Built so
-far (the spec's steps 1 and 2): what a model is declared from, the design it compiles to, and its exact Gaussian
-inference; and one instance with inference of its own, the fitted panel model (`panel_fit`).
+far (the spec's steps 1 to 3): what a model is declared from, the design it compiles to, its exact Gaussian
+inference, and for a non-Gaussian likelihood its mode with the Laplace evidence and its posterior by NUTS; and one
+instance with inference of its own, the fitted panel model (`panel_fit`).
 
 - `declarations`: attributes, categorical or ordered (`Log2`, a `Table` of coordinates), each with its rule for an
   observation that lacks it (`AbsentLevel`, `NotApplicable`); implications (`Implied`, from one or more sources,
@@ -261,6 +262,15 @@ inference; and one instance with inference of its own, the fitted panel model (`
   L-BFGS-B iteration's objective and the time so far as it completes, the same fit bit for bit. Each carried factor is added to the latent cells' covariance only
   at the cell pairs it can relate (`Kernel.pairs`), the same sum bit for bit.
 
+- `spread_priors`: the spreads' priors as Strategies over named hyperparameters (`Treatments` of `JointDivision`,
+  `PenalizedComplexity`, `Pooled`), each owning the coordinates its spreads are carried in, with its log density, every
+  Jacobian and constant included, and its gradient.
+- `laplace`: `LatentModel.of(design, observations, treatments)`, the latent field non-centred (a level's column
+  scaled by its spread); `fit_map` is the mode at given spreads by Newton, `fit` the spreads by the Laplace evidence
+  plus their log prior with its exact gradient, block elimination a Strategy (`EliminateSmallBlocks`, `Dense`). Built
+  for identity kernels and normal fixed effects; anything else is refused by name.
+- `posterior`: `sample(model, sampling=, seed=)` draws the latent field and the spreads together by NUTS
+  (`stats.nuts`), non-centred. Checked against Stan on a fixture (`tests/data/stan_bradley_terry`, `-m slow`).
 - `declarations.Loading`: a grouped spread whose values may be negative, each group's signed weight on a shared
   factor: the factor-analytic covariance lambda_g lambda_h k between two groups' readings (an error count reads quality
   with a negative weight). With every value positive it is the `GroupedSpread`, bit for bit.
@@ -328,19 +338,27 @@ Design.of(d, units).covariance({"arm_sd": 0.3, "shift_sd": 0.05})   # consumer's
 `ratings.pairwise` is one fit over every comparison a panel of judges made: each item's quality per judge, net of
 the judge's order advantage and affinity offsets, with four random-effect spreads per judge
 (`docs/superpowers/specs/2026-09-25-pairwise-priors-checks-design.md` §1; ported from `a consumer`'s joint
-rating model). Items may carry factor levels (`FactorDesign`), whose contrasts are estimated jointly, and the
-quality's spreads share one prior on how its variance divides (`stats.shares`). `fit` is the mode: it ranks and
-chooses and states no interval. Refit cold with `fit(data)` when the spreads may have moved, and in between refit
-only the parameters with `refit_parameters(data, held)`, which holds `held`'s spreads and is exact given them. A
-warm `fit(data, start=previous)` seeds the parameters alone: a spread at the floor is a local optimum of the
-penalized evidence that a warm start never leaves.
+rating model). It is an instance of `models`: `declarations(factors, n_instruments, bias_sd=)` states the
+Bradley-Terry model as LGM declarations (each comparison a `Composite` of its first and second item, the quality
+and each judge's offset read first minus second, the order sensitivity first only, the pair terms on the pair) and
+`BradleyTerry.of(data, priors)` compiles it under the spec's drop rule, so a term that separates nothing in this
+store (with one judge, the offset; with one item ever shown first, the order sensitivity) is left out, its effects
+zero. Items may carry factor levels (`ItemFactors`, one mapping per item from factor to level, an unrecorded one
+read as its own level `absent`), whose contrasts are estimated jointly, and the quality's spreads share one prior on
+how its variance divides (`QualityPrior`, a `models.spread_priors.JointDivision`). Every prior is stated in
+`Priors(bias_sd, quality, spreads)`, the judges' spreads an `InstrumentSpreads` Strategy
+(`PenalizedComplexitySpreads` or `PooledSpreads`), and every optimiser setting in `Fitting`. `fit(data,
+priors=, fitting=)` is the mode, by Laplace over the latent model (`models.laplace`), always from cold: it ranks and
+chooses and states no interval. In between cold fits refit only the effects with `refit_parameters(data, held,
+fitting=)`, which holds `held`'s spreads and is exact given them.
 
-**Typed.** `pairwise` is generic in the caller's labels: `fit(ComparisonData.of(tocs, judges, comparisons))` is a
+**Typed.** `pairwise` is generic in the caller's labels: `fit(ComparisonData.of(tocs, judges, comparisons, factors), ...)` is a
 `PairwiseFit[TocId, JudgeKey]` when those are the labels' types, and `percentiles` comes back keyed by `TocId`.
 
 ### Its posterior
 
-`sample(data, sampling=..., prior=..., seed=...)` draws the pairwise model's posterior with a no-U-turn sampler and
+`sample(data, sampling=..., priors=..., seed=...)` draws the pairwise model's posterior with `models.posterior`'s
+no-U-turn sampler and
 returns a `Posterior`, which answers the questions that carry an interval (`percentiles`,
 `terms`, `quality_draws`, `predict`) from the draws: an interval is a quantile of the draws, so it
 carries the uncertainty of every spread at once. `pairwise.fit` is the mode: it ranks and chooses
@@ -352,15 +370,14 @@ near 0.95 means the data did not move it). `Gate` holds the first three to thres
 ```python
 from epistemetry.models.posterior import Sampling
 from epistemetry.ratings.posterior import Posterior, sample_gated
-from epistemetry.ratings.spread_priors import PENALIZED_COMPLEXITY
 from epistemetry.stats.diagnostics import Gate
 
 sampling = Sampling(chains=4, warmup=1000, draws=1000, target_accept=0.9, max_depth=10)
 gate = Gate(r_hat_max=1.05, ess_min=100.0, max_divergences=0)   # every setting stated: each changes a fit
-post = sample_gated(data, sampling=sampling, prior=PENALIZED_COMPLEXITY, gate=gate,
+post = sample_gated(data, sampling=sampling, priors=priors, gate=gate,
                     check=Posterior.diagnostics)        # retried once at twice the length, else NotMixed
 est = post.percentiles(0)                              # {item: Estimate(mean, 2.5%, 97.5%)}
-terms = post.terms(0)                                  # order advantage, bonus, four spreads
+terms = post.terms(0)                                  # order advantage, bonus, four spreads (0: left out)
 post.spread_prior_mass(0)                              # near 0.95: the data did not move it
 ```
 
