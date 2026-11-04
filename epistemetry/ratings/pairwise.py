@@ -185,14 +185,22 @@ class Decomposition:
         return Declarations(attributes=self.attributes, implications=self.implications, nestings=self.nestings,
                             factors=tuple(f.declared() for f in self.factors), fixed=(), covariates=())
 
-    def aliasing(self, *, threshold: float) -> Aliasing:
-        """Which levels these items cannot separate, read from their levels alone before any comparison is spent:
-        `models.lgm.Design.aliasing` over the quality factors, one row per item (a comparison reads two items, and
-        the readout reads one)."""
+    def _per_item(self) -> Design:
+        """The quality factors compiled plain over one row per item (a comparison reads two items)."""
         plain = Declarations(attributes=self.attributes, implications=self.implications, nestings=self.nestings,
                              factors=tuple(f.declared().factor for f in self.factors), fixed=(), covariates=())
-        units = [Observation(levels=r, covariates={}) for r in self.levels]
-        return Design.of(plain, units).aliasing(threshold=threshold)
+        return Design.of(plain, [Observation(levels=r, covariates={}) for r in self.levels])
+
+    def aliasing(self, *, threshold: float) -> Aliasing:
+        """Which levels these items cannot separate, read from their levels alone before any comparison is spent
+        (`models.lgm.Design.aliasing`, one row per item)."""
+        return self._per_item().aliasing(threshold=threshold)
+
+    def structure(self) -> Structure:
+        """Which quality factors these items' levels keep, merge and leave out, read before any comparison: the
+        comparison model's (`BradleyTerry.structure`) less its own terms, except that there a factor splitting the
+        items as they split themselves merges into the residual, which this design does not hold."""
+        return self._per_item().structure
 
     @property
     def declared(self) -> tuple[object, ...]:

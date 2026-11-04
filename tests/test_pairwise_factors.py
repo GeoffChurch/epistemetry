@@ -240,3 +240,9 @@ def test_restricted_data_keeps_the_items_and_instruments_its_comparisons_involve
     assert held.decomposition.levels == (rows[1], rows[2]) and held.decomposition.declared == data.decomposition.declared
     with pytest.raises(ValueError, match="not among the data's comparisons"):
         data.restricted([cs[0], cs[0]])
+
+
+def test_the_decomposition_names_its_merges_before_any_comparison() -> None:
+    rows = [{"a": "x", "b": "p"}, {"a": "x", "b": "p"}, {"a": "y", "b": "q"}, {"a": "z", "b": "q"}]
+    s = _two_way(rows).structure()
+    assert s.factors == (("a", "a:b"), ("b",)) and s.left_out == ()
