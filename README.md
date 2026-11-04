@@ -343,7 +343,7 @@ Bradley-Terry model as LGM declarations (each comparison a `Composite` of its fi
 and each judge's offset read first minus second, the order sensitivity first only, the pair terms on the pair) and
 `BradleyTerry.of(data, priors)` compiles it under the spec's drop rule, so a term that separates nothing in this
 store (with one judge, the offset; with one item ever shown first, the order sensitivity) is left out, its effects
-zero. Items may carry factor levels (`ItemFactors`, one mapping per item from factor to level, an unrecorded one
+zero and its spread unreported (None). Items may carry factor levels (`ItemFactors`, one mapping per item from factor to level, an unrecorded one
 read as its own level `absent`), whose contrasts are estimated jointly, and the quality's spreads share one prior on
 how its variance divides (`QualityPrior`, a `models.spread_priors.JointDivision`). Every prior is stated in
 `Priors(bias_sd, quality, spreads)`, the judges' spreads an `InstrumentSpreads` Strategy
@@ -377,8 +377,8 @@ gate = Gate(r_hat_max=1.05, ess_min=100.0, max_divergences=0)   # every setting 
 post = sample_gated(data, sampling=sampling, priors=priors, gate=gate,
                     check=Posterior.diagnostics)        # retried once at twice the length, else NotMixed
 est = post.percentiles(0)                              # {item: Estimate(mean, 2.5%, 97.5%)}
-terms = post.terms(0)                                  # order advantage, bonus, four spreads (0: left out)
-post.spread_prior_mass(0)                              # near 0.95: the data did not move it
+terms = post.terms(0)                                  # order advantage, bonus, four spreads (None: left out)
+post.spread_prior_mass(0)                              # near 0.95: the data did not move it; None: left out
 ```
 
 Coverage of the true percentile by the 95% interval on simulated stores (12 items, 4 judges; 200

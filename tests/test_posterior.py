@@ -50,14 +50,15 @@ def test_it_agrees_with_the_fit_at_the_mode_where_the_data_are_plentiful(rich) -
 
 def test_one_judgment_leaves_the_pair_undetermined() -> None:
     """One judgment under one instrument: the design leaves out all four instrument terms (u reads the residual's rows;
-    v, w and z sit at one level, the order advantage's), and every readout still answers, each spread's prior mass
-    NaN and the diagnostics over what the model kept."""
+    v, w and z sit at one level, the order advantage's), and every readout still answers: no spread and no prior mass
+    for a term the model does not hold, and the diagnostics over what it kept."""
     post = sampled(data_of([Comparison(0, 0, 1, 1.0, 0.0, 0.0)], 2, 1), SMALL)
     assert post.model.left_out == frozenset(range(4))
     for e in post.percentiles(0).values():
         assert 0.0 < e.lo < e.value < e.hi < 1.0
         assert e.hi - e.lo > 0.5
-    assert all(math.isnan(m) for m in post.spread_prior_mass(0))
+    assert post.terms(0).spreads == (None, None, None, None)
+    assert post.spread_prior_mass(0) == (None, None, None, None)
     assert math.isfinite(post.diagnostics().r_hat_max)
 
 
@@ -75,8 +76,10 @@ def test_the_order_advantage_is_recovered_within_its_interval() -> None:
     t = sampled(data_of(cs, 8, 1), SMALL).terms(0)
     assert t.order_advantage.lo < 0.8 < t.order_advantage.hi
     assert abs(t.order_advantage.value - 0.8) < 0.35
-    for sp in t.spreads:
-        assert sp.lo <= sp.value <= sp.hi
+    # one instrument: its quality offsets would read the residual's rows, so the design leaves them out
+    assert t.spreads.quality_offset is None
+    for sp in t.spreads[1:]:
+        assert sp is not None and sp.lo <= sp.value <= sp.hi
 
 
 def _mixed(data: ComparisonData[str, str]) -> Posterior[str, str]:
@@ -97,9 +100,11 @@ def test_the_prior_mass_marks_a_spread_the_data_did_not_move() -> None:
     mass reads 0.69 at 8 chains of 1000 draws. It passed only where 2 chains of 300 draws never reached that tail,
     which depends on the CPU's floating-point path: every CI run on one runner type read 0.7755."""
     cs, _ = simulate(np.random.default_rng(6), 12, ((0.0, 0.0, 9), (0.0, 0.0, 9)), 130)
-    assert _mixed(data_of(cs, 12, 2)).spread_prior_mass(0)[2] > 0.8
+    unmoved = _mixed(data_of(cs, 12, 2)).spread_prior_mass(0)[2]
+    assert unmoved is not None and unmoved > 0.8
     cs, _ = simulate(np.random.default_rng(7), 8, ((0.0, 0.0, 9), (0.0, 0.0, 9)), 700, sw=2.0)
-    assert _mixed(data_of(cs, 8, 2)).spread_prior_mass(0)[2] < 0.1
+    moved = _mixed(data_of(cs, 8, 2)).spread_prior_mass(0)[2]
+    assert moved is not None and moved < 0.1
 
 
 def test_predict_draws_unseen_effects_from_their_prior(rich) -> None:  # type: ignore[no-untyped-def]

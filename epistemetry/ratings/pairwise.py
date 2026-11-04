@@ -475,10 +475,13 @@ class Spread(NamedTuple):
 
 
 class Spreads(NamedTuple):
-    quality_offset: Spread
-    order_sensitivity: Spread
-    intransitivity: Spread
-    pair_order: Spread
+    """An instrument's random-effect spreads; None for a term the design left out (`BradleyTerry.left_out`), which is
+    not in the model and so has no spread to report."""
+
+    quality_offset: Spread | None
+    order_sensitivity: Spread | None
+    intransitivity: Spread | None
+    pair_order: Spread | None
 
 
 #: The random-effect terms, in the order of `PairwiseFit.spreads`' rows and of `Spreads`' fields.

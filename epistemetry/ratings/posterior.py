@@ -20,7 +20,6 @@ it that no comparison read), and in `win_draws` every effect a candidate names t
 from __future__ import annotations
 
 import hashlib
-import math
 from collections.abc import Callable, Sequence
 from dataclasses import asdict
 from typing import Generic
@@ -271,7 +270,8 @@ class Posterior(Generic[Item, Instrument]):
         across = bool(np.any(m.affinity[m.instrument == i] != 0.0))
         bonus = _estimate(self._eff[:, m.gamma[i]]) if across else None
         return InstrumentTerms(_estimate(self._eff[:, m.alpha[i]]), bonus,
-                               Spreads(*(_spread(self._sig[:, k, i]) for k in range(len(TERMS)))))
+                               Spreads(*(None if k in m.left_out else _spread(self._sig[:, k, i])
+                                         for k in range(len(TERMS)))))
 
     def _prior(self) -> np.ndarray:
         """Draws of every spread from the prior: (_PRIOR_DRAWS, s), the model's order."""
@@ -280,13 +280,13 @@ class Posterior(Generic[Item, Instrument]):
             self._prior_draws = self.model.latent.treatments.sample(rng, _PRIOR_DRAWS)
         return self._prior_draws
 
-    def spread_prior_mass(self, i: int) -> tuple[float, ...]:
+    def spread_prior_mass(self, i: int) -> tuple[float | None, ...]:
         """For each spread, the prior probability of its posterior's central 95% interval. Near
         0.95 the data have not moved it (an equal-tailed interval of an unmoved posterior is the
         prior's); small, they have. The readout marks the first "not identified". A term the design left out has
-        no spread, so no mass: NaN."""
+        no spread, so no mass: None."""
         prior = self._prior()
-        return tuple(math.nan if k in self.model.left_out
+        return tuple(None if k in self.model.left_out
                      else _prior_mass(self._sig[:, k, i], prior[:, self.model.spread_index(instrument_spread(k, i))])
                      for k in range(len(TERMS)))
 
