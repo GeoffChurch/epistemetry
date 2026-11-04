@@ -78,7 +78,9 @@ def main() -> None:
     store = simulate()
     (HERE / "data.json").write_text(json.dumps(store, indent=1) + "\n")
     with tempfile.TemporaryDirectory() as tmp:
-        model = cmdstanpy.CmdStanModel(stan_file=str(HERE / "model.stan"))
+        stan_file = Path(tmp) / "model.stan"                       # compiled there, so no executable lands here
+        stan_file.write_text((HERE / "model.stan").read_text())
+        model = cmdstanpy.CmdStanModel(stan_file=str(stan_file))
         t0 = time.monotonic()
         fit = model.sample(data=stan_data(store), chains=CHAINS, iter_warmup=WARMUP, iter_sampling=DRAWS,
                            adapt_delta=0.95, seed=SEED, output_dir=tmp, show_progress=False)
