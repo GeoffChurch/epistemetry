@@ -349,7 +349,9 @@ zero and its spread unreported (None). An item's quality decomposes over factors
 each item's recorded levels, an unrecorded attribute at its level `absent`; `Decomposition.categorical` is one main
 factor per attribute). Factors that split the compared items alike merge into one under all their names
 (`BradleyTerry.kept_as`, `structure`), which is the residual where they split the items as the items split
-themselves. Their contrasts are estimated jointly, and the quality's spreads share one prior on how its variance
+themselves; `Decomposition.aliasing(threshold=)` says which levels the items cannot separate, one row per item,
+before any comparison is spent, and `ComparisonData.restricted(comparisons)` is the data over some comparisons (the
+items and instruments they involve, renumbered, levels carried). Their contrasts are estimated jointly, and the quality's spreads share one prior on how its variance
 divides (`QualityPrior`, a `models.spread_priors.JointDivision`). Every prior is stated in
 `Priors(bias_sd, quality, spreads)`, the judges' spreads an `InstrumentSpreads` Strategy
 (`PenalizedComplexitySpreads` or `PooledSpreads`), and every optimiser setting in `Fitting`. `fit(data,

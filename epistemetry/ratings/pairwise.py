@@ -58,8 +58,9 @@ y (a consumer's benchmark spec §5, decision 40). Intervals are the posterior's
 from __future__ import annotations
 
 import math
+from collections import Counter
 from collections.abc import Hashable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cached_property
 from types import MappingProxyType
 from typing import Generic, NamedTuple, Protocol, TypeVar, runtime_checkable
@@ -79,7 +80,7 @@ from epistemetry.models.declarations import Spread as SpreadName
 from epistemetry.models.kernels import Identity
 from epistemetry.models.laplace import Curvature, Elimination, LatentModel, Mode, Newton, Optimiser
 from epistemetry.models.laplace import fit as laplace_fit
-from epistemetry.models.lgm import Design, Structure
+from epistemetry.models.lgm import Aliasing, Design, Structure
 from epistemetry.models.likelihoods import BernoulliContrast
 from epistemetry.models.spread_priors import JointDivision, PenalizedComplexity, Pooled, Treatment, Treatments
 from epistemetry.stats.records import Recordable
@@ -184,6 +185,15 @@ class Decomposition:
         return Declarations(attributes=self.attributes, implications=self.implications, nestings=self.nestings,
                             factors=tuple(f.declared() for f in self.factors), fixed=(), covariates=())
 
+    def aliasing(self, *, threshold: float) -> Aliasing:
+        """Which levels these items cannot separate, read from their levels alone before any comparison is spent:
+        `models.lgm.Design.aliasing` over the quality factors, one row per item (a comparison reads two items, and
+        the readout reads one)."""
+        plain = Declarations(attributes=self.attributes, implications=self.implications, nestings=self.nestings,
+                             factors=tuple(f.declared().factor for f in self.factors), fixed=(), covariates=())
+        units = [Observation(levels=r, covariates={}) for r in self.levels]
+        return Design.of(plain, units).aliasing(threshold=threshold)
+
     @property
     def declared(self) -> tuple[object, ...]:
         """Everything but the items' levels: what two decompositions of different items share."""
@@ -235,6 +245,27 @@ class ComparisonData(Generic[Item_co, Instrument_co]):
         idle_inst = [self.instruments[i] for i in range(s) if i not in seen_inst]
         if idle_inst:
             raise ValueError(f"instrument(s) {idle_inst[:5]} made no comparison")
+
+    def restricted(self, comparisons: Iterable[Comparison]) -> ComparisonData[Item_co, Instrument_co]:
+        """The data over some of its comparisons: the items and instruments they involve, renumbered in order, each
+        item's levels carried. An item none of them compares has no effect in a fit of them, and a prediction reads it
+        from its prior, as an item the data have not seen (a held-out split's training data)."""
+        cs = list(comparisons)
+        spare = Counter(self.comparisons)
+        spare.subtract(cs)
+        extra = sorted(c for c, k in spare.items() if k < 0)
+        if extra:
+            raise ValueError(f"{extra[:3]} are not among the data's comparisons (as often as given)")
+        items = sorted({t for c in cs for t in (c.first, c.second)})
+        instruments = sorted({c.instrument for c in cs})
+        item_at = {t: k for k, t in enumerate(items)}
+        instrument_at = {s: k for k, s in enumerate(instruments)}
+        d = self.decomposition
+        return ComparisonData.of(
+            [self.items[t] for t in items], [self.instruments[s] for s in instruments],
+            [c._replace(instrument=instrument_at[c.instrument], first=item_at[c.first], second=item_at[c.second])
+             for c in cs],
+            replace(d, levels=tuple(d.levels[t] for t in items)))
 
     @classmethod
     def of(cls, items: Sequence[Item_co], instruments: Sequence[Instrument_co],

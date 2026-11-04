@@ -221,3 +221,22 @@ def test_a_quality_factor_the_items_do_not_separate_is_left_out_by_name() -> Non
     assert "a" in m.structure.left_out and "a" not in m.kept_as
     with pytest.raises(ValueError, match="no quality factor 'a'"):
         m.factor_spread("a")
+
+
+def test_the_aliasing_readout_reads_one_row_per_item() -> None:
+    """consumer's decision 37, on the comparison model's own decomposition: no second design with one row per item."""
+    rows = [{"a": "x", "b": "p"}, {"a": "x", "b": "p"}, {"a": "y", "b": "q"}, {"a": "y", "b": "q"}]
+    complete = _two_way(rows).aliasing(threshold=0.7).complete
+    assert [set(a.levels) for a in complete] == [{"a=y", "b=q"}]
+
+
+def test_restricted_data_keeps_the_items_and_instruments_its_comparisons_involve() -> None:
+    rows = [{"a": a, "b": "p"} for a in ("x", "y", "z")]
+    cs = [Comparison(0, 0, 1, 1.0, 0.0, 0.0), Comparison(1, 1, 2, 0.0, 1.0, 0.0), Comparison(1, 2, 1, 1.0, 0.0, 0.0)]
+    data = ComparisonData.of(("i0", "i1", "i2"), ("s0", "s1"), cs, _two_way(rows))
+    held = data.restricted(cs[1:])
+    assert held.items == ("i1", "i2") and held.instruments == ("s1",)
+    assert held.comparisons == (Comparison(0, 0, 1, 0.0, 1.0, 0.0), Comparison(0, 1, 0, 1.0, 0.0, 0.0))
+    assert held.decomposition.levels == (rows[1], rows[2]) and held.decomposition.declared == data.decomposition.declared
+    with pytest.raises(ValueError, match="not among the data's comparisons"):
+        data.restricted([cs[0], cs[0]])
