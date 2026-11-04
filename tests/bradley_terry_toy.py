@@ -51,12 +51,12 @@ def toy(seed: int) -> pairwise.ComparisonData[str, str]:
         raise ValueError(f"toy store {seed} leaves an item or an instrument out; pick another seed")
     return pairwise.ComparisonData.of(
         [f"t{t}" for t in range(n_item)], [f"k{s}" for s in range(n_inst)], comparisons,
-        pairwise.ItemFactors.of(("topic",), [{"topic": topics[k]} for k in (0, 1, 2, 0, 1, 2, 0)]))
+        pairwise.Decomposition.categorical(("topic",), [{"topic": topics[k]} for k in (0, 1, 2, 0, 1, 2, 0)]))
 
 
 def bradley_terry(n_inst: int) -> Declarations:
     """The pairwise model's terms over the toy's one factor, as `ratings.pairwise` declares them."""
-    return pairwise.declarations(("topic",), n_inst, bias_sd=BIAS_SD)
+    return pairwise.declarations(pairwise.Decomposition.categorical(("topic",), []), n_inst, bias_sd=BIAS_SD)
 
 
 observations = pairwise.observations
@@ -107,7 +107,7 @@ def store(seed: int) -> pairwise.ComparisonData[str, str]:
     f = r["factors"]
     levels = [{name: f["levels"][k][row[k]] for k, name in enumerate(f["names"])} for row in f["level_of"]]
     return pairwise.ComparisonData.of(r["items"], r["instruments"], [pairwise.Comparison(*c) for c in r["comparisons"]],
-                                      pairwise.ItemFactors.of(f["names"], levels))
+                                      pairwise.Decomposition.categorical(f["names"], levels))
 
 
 def old_layout(seed: int) -> OldLayout:

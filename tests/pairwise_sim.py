@@ -14,7 +14,7 @@ from scipy.special import expit
 from epistemetry.models.laplace import EliminateSmallBlocks, Newton, Optimiser
 from epistemetry.models.posterior import Sampling
 from epistemetry.ratings.pairwise import (
-    TERMS, Comparison, ComparisonData, Fitting, InstrumentSpreads, ItemFactors, PenalizedComplexitySpreads,
+    TERMS, Comparison, ComparisonData, Fitting, InstrumentSpreads, Decomposition, PenalizedComplexitySpreads,
     PooledSpreads, Priors, QualityPrior, instrument_spread,
 )
 from epistemetry.ratings.posterior import Posterior, sample
@@ -51,8 +51,8 @@ class Levels(NamedTuple):
     labels: tuple[tuple[str, ...], ...]
     level_of: tuple[tuple[int, ...], ...]
 
-    def factors(self) -> ItemFactors:
-        return ItemFactors.of(self.names, [{n: self.labels[f][row[f]] for f, n in enumerate(self.names)}
+    def decomposition(self) -> Decomposition:
+        return Decomposition.categorical(self.names, [{n: self.labels[f][row[f]] for f, n in enumerate(self.names)}
                                            for row in self.level_of])
 
 
@@ -183,7 +183,7 @@ def data_of(comparisons: list[Comparison], n_item: int, n_inst: int,
     """The fit's input with placeholder labels: item i is `f"item{i:03d}"`."""
     return ComparisonData.of(tuple(f"item{i:03d}" for i in range(n_item)),
                              tuple(f"instrument{s}" for s in range(n_inst)), comparisons,
-                             ItemFactors.none(n_item) if factors is None else factors.factors())
+                             Decomposition.none(n_item) if factors is None else factors.decomposition())
 
 
 def factor_store(seed: int = 0, n: int = 1500, *, noise: bool = False

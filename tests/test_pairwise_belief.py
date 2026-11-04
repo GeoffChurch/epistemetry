@@ -44,7 +44,7 @@ def _row(f: PairwiseFit[str, str], c: Candidate[str, str]) -> np.ndarray:
     """The candidate's row in the centred effects: its verdict's row of the design compiled with it added, whose
     columns are the fit's (no level is new)."""
     new = Comparison(0, f.data.items.index(c.first), f.data.items.index(c.second), 1.0, 0.0, 0.0)
-    data = ComparisonData.of(f.data.items, f.data.instruments, [*f.data.comparisons, new], f.data.factors)
+    data = ComparisonData.of(f.data.items, f.data.instruments, [*f.data.comparisons, new], f.data.decomposition)
     m = BradleyTerry.of(data, PRIORS)
     assert m.latent.offsets == f.model.latent.offsets and m.latent.n == f.model.latent.n
     return np.asarray(m.latent.unit.toarray()[list(data.comparisons).index(new)])

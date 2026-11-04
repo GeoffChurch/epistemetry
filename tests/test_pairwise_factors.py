@@ -10,8 +10,10 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from epistemetry.models.declarations import AbsentLevel, Categorical, Implied, NotApplicable, Otherwise, Part
+from epistemetry.models.kernels import Identity
 from epistemetry.ratings.pairwise import (
-    BradleyTerry, Comparison, ComparisonData, ItemFactors, PairwiseFit, fit, refit_parameters,
+    BradleyTerry, Comparison, ComparisonData, Decomposition, PairwiseFit, QualityFactor, fit, refit_parameters,
 )
 from tests.pairwise_sim import FITTING, PRIORS, data_of, factor_store, simulate
 
@@ -64,29 +66,34 @@ def test_without_factors_the_fit_is_the_old_fit_s() -> None:
     assert np.allclose(f.spreads, ref["spreads"], rtol=1e-6, atol=1e-9)
 
 
-def test_the_factors_check_themselves() -> None:
-    with pytest.raises(ValueError, match="repeat"):
-        ItemFactors.of(("a", "a"), [{"a": "x"}, {"a": "y"}])
+def test_the_decomposition_checks_itself() -> None:
+    with pytest.raises(ValueError, match="declared twice"):
+        Decomposition.categorical(("a", "a"), [{"a": "x"}, {"a": "y"}])
     with pytest.raises(ValueError, match="the model's own"):
-        ItemFactors.of(("u",), [{"u": "x"}, {"u": "y"}])
-    with pytest.raises(ValueError, match="not among the factors"):
-        ItemFactors.of(("a",), [{"a": "x"}, {"b": "y"}])
+        Decomposition.categorical(("u",), [{"u": "x"}, {"u": "y"}])
+    with pytest.raises(ValueError, match="not declared attributes"):
+        Decomposition.categorical(("a",), [{"a": "x"}, {"b": "y"}])
     with pytest.raises(ValueError, match="'absent'"):
-        ItemFactors.of(("a",), [{"a": "x"}, {"a": "absent"}])
+        Decomposition.categorical(("a",), [{"a": "x"}, {"a": "absent"}])
+    with pytest.raises(ValueError, match="may not apply to an item"):
+        Decomposition(attributes=(Categorical(name="a", absent=NotApplicable()),), implications=(), nestings=(),
+                      factors=(QualityFactor(name="a", parts=(Part(attribute="a", kernel=Identity()),)),),
+                      levels=({"a": "x"}, {}))
     with pytest.raises(ValueError, match="items"):
         ComparisonData.of(("i0", "i1", "i2"), ("s",), [Comparison(0, 0, 1, 1.0, 0.0, 0.0)],
-                          ItemFactors.of(("a",), [{"a": "x"}, {"a": "y"}]))
+                          Decomposition.categorical(("a",), [{"a": "x"}, {"a": "y"}]))
 
 
-def test_an_unrecorded_factor_is_the_absent_level() -> None:
-    f = ItemFactors.of(("a",), [{"a": "x"}, {}])
-    assert f.level(0, "a") == "x" and f.level(1, "a") == "absent"
+def test_an_unrecorded_attribute_is_the_absent_level() -> None:
+    data = ComparisonData.of(("i0", "i1"), ("s",), [Comparison(0, 0, 1, 1.0, 0.0, 0.0)],
+                             Decomposition.categorical(("a",), [{"a": "x"}, {}]))
+    assert set(BradleyTerry.of(data, PRIORS).levels["a"]) == {"x", "absent"}
 
 
 def test_shared_levels_cancel_in_the_design() -> None:
     data = ComparisonData.of(("i0", "i1", "i2"), ("s",),
                              [Comparison(0, 0, 1, 1.0, 0.0, 0.0), Comparison(0, 0, 2, 1.0, 0.0, 0.0)],
-                             ItemFactors.of(("a",), [{"a": "x"}, {"a": "x"}, {"a": "y"}]))
+                             Decomposition.categorical(("a",), [{"a": "x"}, {"a": "x"}, {"a": "y"}]))
     m = BradleyTerry.of(data, PRIORS)
     j = m.latent.unit.toarray()
     x, y = m.levels["a"]["x"], m.levels["a"]["y"]
@@ -146,3 +153,71 @@ def test_refit_parameters_holds_the_spreads_of_the_same_factors_only() -> None:
     other, _ = factor_store(n=300, noise=True)
     with pytest.raises(ValueError, match="factors"):
         refit_parameters(other, f, fitting=FITTING)
+
+
+# -- the decomposition as declarations (step 5, consumer's half, decisions E1, E2, E6) --------------------------------
+
+def _two_way(levels: list[dict[str, str]], *, implications: tuple[Implied, ...] = (),
+             implied: tuple[str, ...] = ()) -> Decomposition:
+    """Attributes `a` and `b` (and any implied), each a main factor, and the joint factor `a:b`."""
+    def part(n: str) -> Part:
+        return Part(attribute=n, kernel=Identity())
+    names = ("a", "b", *implied)
+    return Decomposition(attributes=tuple(Categorical(name=n, absent=AbsentLevel()) for n in names),
+                         implications=implications, nestings=(),
+                         factors=(*(QualityFactor(name=n, parts=(part(n),)) for n in names),
+                                  QualityFactor(name="a:b", parts=(part("a"), part("b")))),
+                         levels=tuple(levels))
+
+
+def _compare_all(decomposition: Decomposition) -> ComparisonData[str, str]:
+    n = len(decomposition.levels)
+    cs = [Comparison(0, t, r, float((t + r) % 2), 0.0, 0.0) for t in range(n) for r in range(t + 1, n)]
+    return ComparisonData.of(tuple(f"i{t}" for t in range(n)), ("s",), cs, decomposition)
+
+
+def test_a_joint_factor_is_a_factor_over_its_parts_levels() -> None:
+    rows = [{"a": a, "b": b} for a in ("x", "y") for b in ("p", "q") for _ in range(2)]  # two items per cell
+    m = BradleyTerry.of(_compare_all(_two_way(rows)), PRIORS)
+    assert m.factors == ("a", "b", "a:b")
+    assert set(m.levels["a:b"]) == {"x | p", "x | q", "y | p", "y | q"}
+    assert m.quality_columns(2)[1:] == (m.levels["a"]["x"], m.levels["b"]["q"], m.levels["a:b"]["x | q"])
+
+
+def test_factors_of_one_structure_are_read_by_every_name() -> None:
+    """`b` splits the items as `a` does, and `a:b` as both: one factor, one spread, three names, each reading the
+    kept factor's columns through its own labels."""
+    rows = [{"a": "x", "b": "p"}, {"a": "x", "b": "p"}, {"a": "y", "b": "q"}, {"a": "y", "b": "q"}]
+    f = fit(_compare_all(_two_way(rows)), priors=PRIORS, fitting=FITTING)
+    m = f.model
+    assert m.factors == ("a",) and dict(m.kept_as) == {"a": "a", "b": "a", "a:b": "a"}
+    assert m.structure.factors[1] == ("a", "b", "a:b")
+    assert m.levels["b"] == {"p": m.levels["a"]["x"], "q": m.levels["a"]["y"]}
+    assert m.levels["a:b"]["y | q"] == m.levels["a"]["y"]
+    assert f.factor("b") == f.factor("a") == f.factor("a:b")
+    assert len(m.quality_columns(0)) == 2
+
+
+def test_a_factor_that_splits_the_items_as_they_split_themselves_is_the_residual() -> None:
+    rows = [{"a": str(t), "b": "p" if t < 2 else "q"} for t in range(4)]
+    f = fit(_compare_all(_two_way(rows)), priors=PRIORS, fitting=FITTING)
+    assert f.model.kept_as["a"] == "epsilon" and f.model.kept_as["a:b"] == "epsilon"
+    assert f.model.factors == ("b",) and f.factor("a") == f.residual
+
+
+def test_an_implied_attribute_is_a_factor_of_its_own() -> None:
+    """consumer's `implied`: a level declared as a function of another attribute's, which no item records."""
+    family = Implied(name="family", sources=("a",), table=((("x",), "f1"), (("y",), "f1")),
+                     elsewhere=Otherwise(level="f2"))
+    rows = [{"a": a, "b": b} for a in ("x", "y", "z") for b in ("p", "q")]
+    m = BradleyTerry.of(_compare_all(_two_way(rows, implications=(family,), implied=("family",))), PRIORS)
+    assert set(m.levels["family"]) == {"f1", "f2"}
+    assert m.quality_columns(4)[3] == m.levels["family"]["f2"]
+
+
+def test_a_quality_factor_the_items_do_not_separate_is_left_out_by_name() -> None:
+    rows = [{"a": "x", "b": b} for b in ("p", "q", "p")]
+    m = BradleyTerry.of(_compare_all(_two_way(rows)), PRIORS)
+    assert "a" in m.structure.left_out and "a" not in m.kept_as
+    with pytest.raises(ValueError, match="no quality factor 'a'"):
+        m.factor_spread("a")

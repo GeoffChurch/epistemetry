@@ -78,7 +78,7 @@ def _row(f: PairwiseFit[str, str], c: Candidate[str, str]) -> np.ndarray:
     names no new level, so the layout is the fit's)."""
     new = Comparison(0, f.data.items.index(c.first), f.data.items.index(c.second), 1.0, 0.0, 0.0)
     data = ComparisonData.of(f.data.items, f.data.instruments, [*f.data.comparisons, new],
-                             f.data.factors)
+                             f.data.decomposition)
     m = BradleyTerry.of(data, PRIORS)
     assert m.latent.offsets == f.model.latent.offsets and m.latent.n == f.model.latent.n
     return np.asarray(m.latent.unit.toarray()[list(data.comparisons).index(new)])

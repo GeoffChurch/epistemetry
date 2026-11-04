@@ -10,7 +10,7 @@ from scipy.special import expit
 
 from epistemetry.ratings.candidate import Candidate
 from epistemetry.models.posterior import Sampling
-from epistemetry.ratings.pairwise import Comparison, ComparisonData, Estimate, ItemFactors, fit
+from epistemetry.ratings.pairwise import Comparison, ComparisonData, Estimate, Decomposition, fit
 from epistemetry.ratings.posterior import NotMixed, Posterior, sample, sample_gated
 from epistemetry.ratings.selection import PercentileVariance, Space
 from epistemetry.stats.diagnostics import Diagnostics, Gate
@@ -244,7 +244,7 @@ def test_labels_are_opaque_and_looked_up_by_label() -> None:
     cs, _ = simulate(rng, 6, ((0.0, 0.0, 9), (0.0, 0.0, 9)), 300)
     items = tuple(("q", k) for k in range(6))
     instruments = (("grader", "a"), ("grader", "b"))
-    post = sampled(ComparisonData.of(items, instruments, cs, ItemFactors.none(len(items))), SMALL)
+    post = sampled(ComparisonData.of(items, instruments, cs, Decomposition.none(len(items))), SMALL)
     assert_type(post, Posterior[tuple[str, int], tuple[str, str]])
     i = post.index(("grader", "b"))
     assert i == 1 and post.count(i) == sum(1 for c in cs if c.instrument == 1)

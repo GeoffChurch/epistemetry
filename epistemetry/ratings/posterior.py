@@ -65,7 +65,7 @@ def input_digest(data: ComparisonData[Item, Instrument], sampling: Sampling, pri
     factors, the sampler's settings, the priors, and `SAMPLER_VERSION`. Its first 16
     hex digits seed the chains, so one machine reproduces a fit; another agrees statistically,
     not to the last digit (a vectorized `exp` can differ by CPU)."""
-    text = repr((SAMPLER_VERSION, data.items, data.instruments, data.comparisons, data.factors.canonical(),
+    text = repr((SAMPLER_VERSION, data.items, data.instruments, data.comparisons, data.decomposition.canonical(),
                  asdict(sampling), priors.record()))
     return hashlib.sha256(text.encode()).hexdigest()
 
@@ -312,7 +312,7 @@ class Posterior(Generic[Item, Instrument]):
     def effect_draws(self, factor: str) -> tuple[tuple[str, ...], np.ndarray]:
         """A kept factor's level labels, and each level's effect under every draw."""
         if factor not in self.model.levels:
-            raise ValueError(f"no factor {factor!r} among {self.model.factors}")
+            raise ValueError(f"no quality factor {factor!r} reads columns here; kept: {self.model.factors}")
         levels = self.model.levels[factor]
         labels = tuple(sorted(levels, key=levels.__getitem__))
         return labels, self._eff[:, [levels[lv] for lv in labels]]

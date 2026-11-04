@@ -10,7 +10,7 @@ from scipy.special import expit
 
 import epistemetry.ratings.posterior as posterior
 from epistemetry.models.posterior import Sampling
-from epistemetry.ratings.pairwise import ItemFactors
+from epistemetry.ratings.pairwise import Decomposition
 from epistemetry.ratings.posterior import Posterior, input_digest, sample_gated
 from epistemetry.stats.diagnostics import Diagnostics, diagnose
 from tests.pairwise_sim import GATE, PRIORS, factor_store, sampled
@@ -36,9 +36,9 @@ def test_contrasts_cover_the_simulated_truth(factors_post) -> None:  # type: ign
 def test_the_quality_is_the_residual_plus_the_level_effects(factors_post) -> None:  # type: ignore[no-untyped-def]
     data, _, post = factors_post
     rebuilt = post.residual_draws().copy()
-    for name in data.factors.names:
+    for name in tuple(f.name for f in data.decomposition.factors):
         labels, e = post.effect_draws(name)
-        rebuilt += e[:, [labels.index(data.factors.level(t, name)) for t in range(len(data.items))]]
+        rebuilt += e[:, [labels.index(data.decomposition.levels[t].get(name, "absent")) for t in range(len(data.items))]]
     q = post.quality_draws(0, data.items) - np.column_stack([post._offset(t, 0) for t in range(len(data.items))])
     assert np.allclose(rebuilt, q)
 
@@ -60,7 +60,7 @@ def test_a_null_factor_takes_little_of_the_variance() -> None:
     data, _ = factor_store(noise=True)
     post = sample_gated(data, sampling=SMALL, priors=PRIORS, gate=GATE, check=Posterior.diagnostics)
     s = post.share_draws()
-    names = data.factors.names
+    names = tuple(f.name for f in data.decomposition.factors)
     assert np.median(s[:, 1 + names.index("noise")]) < np.median(s[:, 1 + names.index("a")])
 
 
@@ -99,7 +99,7 @@ def test_a_share_the_data_cannot_see_keeps_its_prior_mass() -> None:
     every item in some comparison, so 30)."""
     data, _ = factor_store(n=30)
     mass = sampled(data, SMALL).share_prior_mass()
-    assert len(mass) == 1 + len(data.factors.names)
+    assert len(mass) == 1 + len(tuple(f.name for f in data.decomposition.factors))
     assert all(abs(m - 0.95) < 0.04 for m in mass), mass
 
 
@@ -108,7 +108,7 @@ def test_a_share_the_data_determine_has_little_prior_mass(factors_post) -> None:
     little of the prior (measured 0.375)."""
     data, _, post = factors_post
     mass = post.share_prior_mass()
-    assert len(mass) == 1 + len(data.factors.names)
+    assert len(mass) == 1 + len(tuple(f.name for f in data.decomposition.factors))
     assert all(0.0 <= m <= 1.0 for m in mass), mass
     assert mass[0] < 0.8, mass
 
@@ -116,7 +116,7 @@ def test_a_share_the_data_determine_has_little_prior_mass(factors_post) -> None:
 def test_the_digest_covers_the_factors() -> None:
     data, _ = factor_store(n=100)
     relabelled = type(data).of(data.items, data.instruments, data.comparisons,
-                               ItemFactors.of(data.factors.names, [{**r, "a": "x" + r["a"]} for r in data.factors.levels]))
+                               Decomposition.categorical(tuple(f.name for f in data.decomposition.factors), [{**r, "a": "x" + r["a"]} for r in data.decomposition.levels]))
     assert input_digest(data, SMALL, PRIORS) != input_digest(relabelled, SMALL, PRIORS)
 
 

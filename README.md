@@ -339,21 +339,25 @@ Design.of(d, units).covariance({"arm_sd": 0.3, "shift_sd": 0.05})   # consumer's
 `ratings.pairwise` is one fit over every comparison a panel of judges made: each item's quality per judge, net of
 the judge's order advantage and affinity offsets, with four random-effect spreads per judge
 (`docs/superpowers/specs/2026-09-25-pairwise-priors-checks-design.md` §1; ported from `a consumer`'s joint
-rating model). It is an instance of `models`: `declarations(factors, n_instruments, bias_sd=)` states the
+rating model). It is an instance of `models`: `declarations(decomposition, n_instruments, bias_sd=)` states the
 Bradley-Terry model as LGM declarations (each comparison a `Composite` of its first and second item, the quality
 and each judge's offset read first minus second, the order sensitivity first only, the pair terms on the pair) and
 `BradleyTerry.of(data, priors)` compiles it under the spec's drop rule, so a term that separates nothing in this
 store (with one judge, the offset; with one item ever shown first, the order sensitivity) is left out, its effects
-zero and its spread unreported (None). Items may carry factor levels (`ItemFactors`, one mapping per item from factor to level, an unrecorded one
-read as its own level `absent`), whose contrasts are estimated jointly, and the quality's spreads share one prior on
-how its variance divides (`QualityPrior`, a `models.spread_priors.JointDivision`). Every prior is stated in
+zero and its spread unreported (None). An item's quality decomposes over factors declared in `models`' grammar
+(`Decomposition`: the items' attributes, implications and nestings, `QualityFactor`s over them, main or joint, and
+each item's recorded levels, an unrecorded attribute at its level `absent`; `Decomposition.categorical` is one main
+factor per attribute). Factors that split the compared items alike merge into one under all their names
+(`BradleyTerry.kept_as`, `structure`), which is the residual where they split the items as the items split
+themselves. Their contrasts are estimated jointly, and the quality's spreads share one prior on how its variance
+divides (`QualityPrior`, a `models.spread_priors.JointDivision`). Every prior is stated in
 `Priors(bias_sd, quality, spreads)`, the judges' spreads an `InstrumentSpreads` Strategy
 (`PenalizedComplexitySpreads` or `PooledSpreads`), and every optimiser setting in `Fitting`. `fit(data,
 priors=, fitting=)` is the mode, by Laplace over the latent model (`models.laplace`), always from cold: it ranks and
 chooses and states no interval. In between cold fits refit only the effects with `refit_parameters(data, held,
 fitting=)`, which holds `held`'s spreads and is exact given them.
 
-**Typed.** `pairwise` is generic in the caller's labels: `fit(ComparisonData.of(tocs, judges, comparisons, factors), ...)` is a
+**Typed.** `pairwise` is generic in the caller's labels: `fit(ComparisonData.of(tocs, judges, comparisons, decomposition), ...)` is a
 `PairwiseFit[TocId, JudgeKey]` when those are the labels' types, and `percentiles` comes back keyed by `TocId`.
 
 ### Its posterior

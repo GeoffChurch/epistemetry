@@ -26,7 +26,7 @@ def _store() -> pairwise.ComparisonData[str, str]:
     assert store["comparison_fields"] == list(pairwise.Comparison._fields)
     return pairwise.ComparisonData.of(
         store["items"], store["instruments"], [pairwise.Comparison(*c) for c in store["comparisons"]],
-        pairwise.ItemFactors.of((f["name"],), [{f["name"]: f["levels"][k]} for k in f["level_of"]]))
+        pairwise.Decomposition.categorical((f["name"],), [{f["name"]: f["levels"][k]} for k in f["level_of"]]))
 
 
 def _summary(draws: np.ndarray) -> tuple[float, float]:

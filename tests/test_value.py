@@ -89,7 +89,7 @@ def _refit_agreement(which: str, sampling: Sampling, allowance: float) -> None:
     for won in (1.0, 0.0):
         extended = ComparisonData.of(data.items, data.instruments,
                                      [*cs, Comparison(0, pair[0], pair[1], won, 0.0, 0.0)],
-                                     data.factors)
+                                     data.decomposition)
         after.append(_loss_and_se(target, sampled(extended, sampling)))
     exact = now - (win * after[0][0] + (1 - win) * after[1][0])
     se_exact = math.sqrt(se_now ** 2 + (win * after[0][1]) ** 2 + ((1 - win) * after[1][1]) ** 2)

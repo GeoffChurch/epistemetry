@@ -14,7 +14,7 @@ import pytest
 import threadpoolctl
 
 from epistemetry.models.laplace import LatentModel
-from epistemetry.ratings.pairwise import ComparisonData, ItemFactors, PairwiseFit, fit, refit_parameters
+from epistemetry.ratings.pairwise import ComparisonData, Decomposition, PairwiseFit, fit, refit_parameters
 from tests.pairwise_sim import FITTING, PENALIZED_COMPLEXITY, PRIORS, data_of, simulate
 
 
@@ -123,7 +123,7 @@ def test_refit_parameters_refuses_other_factors() -> None:
     cs, _ = simulate(rng, 6, ((0.3, 0.5, 0),), 200)
     f = _fit(data_of(cs, 6, 1))
     other = ComparisonData.of(f.data.items, f.data.instruments, f.data.comparisons,
-                              ItemFactors.of(("g",), [{"g": "a" if t % 2 else "b"} for t in range(6)]))
+                              Decomposition.categorical(("g",), [{"g": "a" if t % 2 else "b"} for t in range(6)]))
     with pytest.raises(ValueError, match="holds the factors' spreads"):
         refit_parameters(other, f, fitting=FITTING)
 

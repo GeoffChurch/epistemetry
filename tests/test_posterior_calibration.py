@@ -63,7 +63,7 @@ def test_factor_contrasts_are_calibrated_over_stores_drawn_from_the_prior() -> N
         data, truth = simulate_factors_from_prior(rng, F_ITEM, F_INST, F_COMPARISONS, F_LEVELS,
                                                   spreads=PENALIZED_COMPLEXITY)
         post = sampled(data, Sampling(chains=2, warmup=300, draws=300, target_accept=0.9, max_depth=10))
-        _, e = post.effect_draws(data.factors.names[0])
+        _, e = post.effect_draws(tuple(f.name for f in data.decomposition.factors)[0])
         lo, hi = np.percentile(e[:, 0] - e[:, 1], [2.5, 97.5])
         hits += int(lo <= truth.beta[0][0] - truth.beta[0][1] <= hi)
     print(f"factor contrast coverage {hits}/{F_STORES} = {hits / F_STORES:.3f}")

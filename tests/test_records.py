@@ -297,7 +297,7 @@ LIVE = {schedule.Composition, schedule.Decomposed}
 DATA |= {schedule.Quoted, schedule._Offer}
 # The ratings' data, and what holds a fit's arrays; `Fitting` holds the Newton, optimiser and elimination settings,
 # which move a fit only within its tolerances and are stated by the caller, not stored with a rating.
-DATA |= {pairwise.ItemFactors, pairwise.ComparisonData}
+DATA |= {pairwise.Decomposition, pairwise.QualityFactor, pairwise.ComparisonData}
 LIVE |= {pairwise.BradleyTerry, pairwise.CentredCurvature, pairwise.PairwiseFit, pairwise.Fitting}
 
 

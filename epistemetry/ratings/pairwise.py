@@ -17,7 +17,7 @@ For a comparison by instrument s with item a shown first against item b, the log
     where q_t = sum_f beta_f[level_f(t)] + epsilon_t
 
 where o_ab = +1 when a sorts before b, and -1 otherwise, so w is one number per unordered pair. An item's quality is
-its factors' level effects (`ItemFactors`) plus its own residual: epsilon ~ N(0, sigma_epsilon^2) and each factor's
+its factors' level effects (`Decomposition`) plus its own residual: epsilon ~ N(0, sigma_epsilon^2) and each factor's
 beta_f ~ N(0, sigma_f^2); alpha, gamma ~ N(0, bias_sd^2); each random effect ~ N(0, spread^2), one spread per term per
 instrument.
 
@@ -71,14 +71,15 @@ from scipy.special import expit
 from epistemetry._shape import Float, Int
 from epistemetry.models._threads import one_blas_thread
 from epistemetry.models.declarations import (
-    ABSENT, AbsentLevel, ByCovariate, Categorical, Composed, Composite, Constant, Declarations, Factor, FixedEffect,
-    GroupedSpread, Itself, Member, Normal, NotApplicable, Part, PerLevel, PerLevelTimes, Read,
+    AbsentLevel, ByCovariate, Categorical, Composed, Composite, Constant, Declarations, Factor, FixedEffect,
+    GroupedSpread, Implied, Itself, Member, Nesting, Normal, NotApplicable, Observation, Ordered, Part, PerLevel,
+    PerLevelTimes, Read, ShiftedPart, Tree,
 )
 from epistemetry.models.declarations import Spread as SpreadName
 from epistemetry.models.kernels import Identity
 from epistemetry.models.laplace import Curvature, Elimination, LatentModel, Mode, Newton, Optimiser
 from epistemetry.models.laplace import fit as laplace_fit
-from epistemetry.models.lgm import Design
+from epistemetry.models.lgm import Design, Structure
 from epistemetry.models.likelihoods import BernoulliContrast
 from epistemetry.models.spread_priors import JointDivision, PenalizedComplexity, Pooled, Treatment, Treatments
 from epistemetry.stats.records import Recordable
@@ -136,65 +137,91 @@ class Comparison(NamedTuple):
 
 
 @dataclass(frozen=True, kw_only=True)
-class ItemFactors:
-    """What each item's quality decomposes over (a consumer's benchmark spec §5),
-    q_t = sum over factors f of beta_f[level_f(t)] + epsilon_t. A factor is anything the caller groups items by --
-    consumer's topic, its recorded attributes, its tuples -- and the model does not know which. `names` are the factors
-    in order, and `levels[t]` is item t's recorded level of each factor it records: a factor an item does not record
-    is at the level `absent` (`models.declarations.AbsentLevel`), which no item may record by name."""
+class QualityFactor:
+    """One factor an item's quality decomposes over: a tuple of the item's attributes (`parts`, one for a main factor,
+    several for a joint factor, which the model shrinks toward additivity), its spread `factor_spread(name)`, read as
+    the first item's level minus the second's. The model names the spread, so a caller cannot misname it."""
 
-    names: tuple[str, ...]
+    name: str
+    parts: tuple[Part | ShiftedPart, ...]
+
+    def declared(self) -> Composed:
+        return Composed(factor=Factor(name=self.name, parts=self.parts, spread=SpreadName(name=factor_spread(self.name))),
+                        reads=_CONTRAST)
+
+
+@dataclass(frozen=True, kw_only=True)
+class Decomposition:
+    """What each item's quality decomposes over (a consumer's benchmark spec §5),
+    q_t = sum over factors f of beta_f[level_f(t)] + epsilon_t, in the latent-model grammar (`models.declarations`):
+    the attributes items record, the implications and nestings over them, the quality factors declared over them, and
+    each item's recorded levels (`levels[t]`). An attribute an item does not record is at its absent rule's level, or
+    implied. Factors of one structure among the compared items merge into one (`models.lgm`), under all their names.
+    The model does not know what an attribute means: consumer's are a item's topic and recorded settings."""
+
+    attributes: tuple[Categorical | Ordered, ...]
+    implications: tuple[Implied | Tree, ...]
+    nestings: tuple[Nesting, ...]
+    factors: tuple[QualityFactor, ...]
     levels: tuple[Mapping[str, str], ...]
 
     def __post_init__(self) -> None:
-        if len(set(self.names)) != len(self.names):
-            raise ValueError(f"factor names repeat: {self.names}")
-        reserved = sorted(_RESERVED & set(self.names))
+        names = [a.name for a in self.attributes] + [f.name for f in self.factors]
+        reserved = sorted(_RESERVED & set(names))
         if reserved:
-            raise ValueError(f"factor name(s) {reserved} are the model's own")
-        known = set(self.names)
-        for t, row in enumerate(self.levels):
-            unknown = sorted(set(row) - known)
-            if unknown:
-                raise ValueError(f"item {t} records {unknown}, which are not among the factors {self.names}")
-            bad = sorted(k for k, v in row.items() if not v or v == ABSENT)
-            if bad:
-                raise ValueError(f"item {t} records {bad} as {ABSENT!r} or empty; an unrecorded factor is left out")
+            raise ValueError(f"name(s) {reserved} are the model's own")
+        free = sorted(a.name for a in self.attributes if not isinstance(a.absent, AbsentLevel))
+        if free:
+            raise ValueError(f"attribute(s) {free} may not apply to an item, but every item has a quality: an item "
+                             "that does not record one is at its level `absent` (`AbsentLevel`)")
+        try:
+            self.declarations().resolve([Observation(levels=r, covariates={}) for r in self.levels])
+        except ValueError as e:
+            raise ValueError(f"the decomposition: {e}") from None
+
+    def declarations(self) -> Declarations:
+        """The items' attributes and the quality factors as declarations, without the model's own terms."""
+        return Declarations(attributes=self.attributes, implications=self.implications, nestings=self.nestings,
+                            factors=tuple(f.declared() for f in self.factors), fixed=(), covariates=())
+
+    @property
+    def declared(self) -> tuple[object, ...]:
+        """Everything but the items' levels: what two decompositions of different items share."""
+        return self.attributes, self.implications, self.nestings, self.factors
 
     @classmethod
-    def none(cls, n_items: int) -> ItemFactors:
+    def none(cls, n_items: int) -> Decomposition:
         """No factors: each item's quality is its own."""
-        return cls(names=(), levels=tuple(MappingProxyType({}) for _ in range(n_items)))
+        return cls(attributes=(), implications=(), nestings=(), factors=(),
+                   levels=tuple(MappingProxyType({}) for _ in range(n_items)))
 
     @classmethod
-    def of(cls, names: Sequence[str], levels: Sequence[Mapping[str, str]]) -> ItemFactors:
-        return cls(names=tuple(names), levels=tuple(MappingProxyType(dict(sorted(r.items()))) for r in levels))
+    def categorical(cls, names: Sequence[str], levels: Sequence[Mapping[str, str]]) -> Decomposition:
+        """Each name a categorical attribute, absent where an item does not record it, and a main factor of its own."""
+        return cls(attributes=tuple(Categorical(name=n, absent=AbsentLevel()) for n in names), implications=(),
+                   nestings=(),
+                   factors=tuple(QualityFactor(name=n, parts=(Part(attribute=n, kernel=Identity()),)) for n in names),
+                   levels=tuple(MappingProxyType(dict(sorted(r.items()))) for r in levels))
 
-    def level(self, t: int, factor: str) -> str:
-        """Item t's level of `factor`: what it records, or `absent`."""
-        if factor not in self.names:
-            raise ValueError(f"no factor {factor!r} among {self.names}")
-        return self.levels[t].get(factor, ABSENT)     # an open set: an unrecorded factor is absent
-
-    def canonical(self) -> tuple[tuple[str, ...], tuple[tuple[tuple[str, str], ...], ...]]:
-        """The factors as plain data in a fixed order, for a digest."""
-        return self.names, tuple(tuple(sorted(r.items())) for r in self.levels)
+    def canonical(self) -> tuple[str, tuple[tuple[tuple[str, str], ...], ...]]:
+        """The decomposition as plain data in a fixed order, for a digest."""
+        return repr(self.declared), tuple(tuple(sorted(r.items())) for r in self.levels)
 
 
 @dataclass(frozen=True, kw_only=True)
 class ComparisonData(Generic[Item_co, Instrument_co]):
     """Items and instruments are opaque labels the caller chooses; a comparison refers to them by index. Every item
     and every instrument is in some comparison: one in none has nothing the model could say about it. `factors`
-    gives each item's levels of the factors its quality decomposes over."""
+    declares what each item's quality decomposes over."""
 
     items: tuple[Item_co, ...]
     instruments: tuple[Instrument_co, ...]
     comparisons: tuple[Comparison, ...]            #: sorted
-    factors: ItemFactors
+    decomposition: Decomposition
 
     def __post_init__(self) -> None:
-        if len(self.factors.levels) != len(self.items):
-            raise ValueError(f"the factors have levels for {len(self.factors.levels)} items, not the "
+        if len(self.decomposition.levels) != len(self.items):
+            raise ValueError(f"the decomposition has levels for {len(self.decomposition.levels)} items, not the "
                              f"{len(self.items)} items")
         n, s = len(self.items), len(self.instruments)
         for c in self.comparisons:
@@ -211,10 +238,11 @@ class ComparisonData(Generic[Item_co, Instrument_co]):
 
     @classmethod
     def of(cls, items: Sequence[Item_co], instruments: Sequence[Instrument_co],
-           comparisons: Iterable[Comparison], factors: ItemFactors) -> ComparisonData[Item_co, Instrument_co]:
+           comparisons: Iterable[Comparison],
+           decomposition: Decomposition) -> ComparisonData[Item_co, Instrument_co]:
         """The comparisons sorted, so a fit is a function of the set, not the order."""
         return cls(items=tuple(items), instruments=tuple(instruments), comparisons=tuple(sorted(comparisons)),
-                   factors=factors)
+                   decomposition=decomposition)
 
 
 # -- the stated priors ------------------------------------------------------------------------------------------------
@@ -313,8 +341,8 @@ class Fitting:
 
 # -- the model over one store -----------------------------------------------------------------------------------------
 
-def declarations(factors: tuple[str, ...], n_inst: int, *, bias_sd: float) -> Declarations:
-    """The model's terms as declarations, over `factors` and `n_inst` instruments (levelled by index)."""
+def declarations(decomposition: Decomposition, n_inst: int, *, bias_sd: float) -> Declarations:
+    """The model's terms as declarations, over `decomposition` and `n_inst` instruments (levelled by index)."""
     item = Part(attribute=_ITEM, kernel=Identity())
     instrument = Part(attribute=_INSTRUMENT, kernel=Identity())
     pair = Part(attribute=_PAIR, kernel=Identity())
@@ -322,16 +350,12 @@ def declarations(factors: tuple[str, ...], n_inst: int, *, bias_sd: float) -> De
     def per_instrument(term: int) -> GroupedSpread:
         return GroupedSpread(by=_INSTRUMENT, names=tuple((str(s), instrument_spread(term, s)) for s in range(n_inst)))
 
-    quality = tuple(
-        Composed(factor=Factor(name=f, parts=(Part(attribute=f, kernel=Identity()),),
-                               spread=SpreadName(name=factor_spread(f))), reads=_CONTRAST)
-        for f in factors)
+    quality = tuple(f.declared() for f in decomposition.factors)
     return Declarations(
-        attributes=(Categorical(name=_ITEM, absent=NotApplicable()),
-                    *(Categorical(name=f, absent=AbsentLevel()) for f in factors),
+        attributes=(Categorical(name=_ITEM, absent=NotApplicable()), *decomposition.attributes,
                     Categorical(name=_INSTRUMENT, absent=NotApplicable()),
                     Categorical(name=_PAIR, absent=NotApplicable())),
-        implications=(), nestings=(),
+        implications=decomposition.implications, nestings=decomposition.nestings,
         factors=(
             Composed(factor=Factor(name=_EPSILON, parts=(item,), spread=SpreadName(name=RESIDUAL)), reads=_CONTRAST),
             *quality,
@@ -355,10 +379,10 @@ def _pair_label(a: int, b: int) -> str:
 def observations(data: ComparisonData[Hashable, Hashable]) -> list[Composite]:
     """Each comparison as a composite observation: its instrument and pair, the orientation and affinity, and its two
     members' items and recorded levels."""
-    f = data.factors
+    levels = data.decomposition.levels
 
     def member(t: int) -> dict[str, str]:
-        return {_ITEM: str(t), **f.levels[t]}
+        return {_ITEM: str(t), **levels[t]}
 
     return [Composite(levels={_INSTRUMENT: str(c.instrument), _PAIR: _pair_label(c.first, c.second)},
                       covariates={_ORIENTATION: 1.0 if c.first < c.second else -1.0,
@@ -376,8 +400,13 @@ class BradleyTerry:
     latent: LatentModel
     priors: Priors
     factors: tuple[str, ...]                               #: the quality factors the design kept, in order
+    #: Every quality factor that reads columns, by declared name: the kept factor it reads, its own or the one it was
+    #: merged into (`models.lgm`), which is the residual `epsilon` where it splits the items as they split themselves.
+    kept_as: Mapping[str, str]
+    structure: Structure                                   #: the whole design's, the model's own terms included
     epsilon: Int[np.ndarray, "items"]                      #: each item's residual
-    levels: Mapping[str, Mapping[str, int]]                #: each kept factor's levels, by label
+    #: Each factor of `kept_as`' levels, by its own label: a merged factor's labels read its kept factor's columns.
+    levels: Mapping[str, Mapping[str, int]]
     item_levels: tuple[tuple[int, ...], ...]               #: each item's level of each kept factor
     alpha: Int[np.ndarray, "instruments"]
     gamma: Int[np.ndarray, "instruments"]
@@ -397,8 +426,9 @@ class BradleyTerry:
     @classmethod
     def of(cls, data: ComparisonData[Hashable, Hashable], priors: Priors) -> BradleyTerry:
         n_inst = len(data.instruments)
-        design = Design.of(declarations(data.factors.names, n_inst, bias_sd=priors.bias_sd), observations(data))
-        kept = tuple(f for f in design.names if f in data.factors.names)
+        design = Design.of(declarations(data.decomposition, n_inst, bias_sd=priors.bias_sd), observations(data))
+        quality = {f.name for f in data.decomposition.factors}
+        kept = tuple(f.name for f in design.factors if f.name in quality)
         treatments = Treatments(treatments=(
             priors.quality.treatment(kept),
             priors.spreads.treatment(tuple(tuple(instrument_spread(g, s) for s in range(n_inst))
@@ -409,7 +439,24 @@ class BradleyTerry:
         columns: dict[str, dict[tuple[str, ...], int]] = {
             f.name: {lv: latent.offsets[k] + j for j, lv in enumerate(f.levels)}
             for k, f in enumerate(design.factors)}
-
+        # A composed factor's rows read each comparison's first item, then each one's second.
+        item_of = np.array([c.first for c in data.comparisons] + [c.second for c in data.comparisons], dtype=np.int64)
+        kept_as: dict[str, str] = {}
+        levels: dict[str, dict[str, int]] = {}
+        for k, head in enumerate(design.factors):
+            for g in (head, *head.merged):
+                if g.name not in quality:
+                    continue
+                kept_as[g.name] = head.name
+                on = np.flatnonzero(g.level_of >= 0)
+                levels[g.name] = {g.label(int(a)): latent.offsets[k] + int(b)
+                                  for a, b in zip(g.level_of[on], head.level_of[on], strict=True)}
+        item_levels: list[list[int]] = [[] for _ in data.items]
+        for name in kept:
+            head = design.factor(name)
+            at = dict(zip(item_of.tolist(), head.level_of.tolist(), strict=True))
+            for t in range(len(data.items)):
+                item_levels[t].append(levels[name][head.label(at[t])])
         left_out = frozenset(g for g, name in enumerate(_TERM_FACTORS) if name not in columns)
 
         def by_item_instrument(name: str) -> dict[tuple[int, int], int]:
@@ -422,13 +469,11 @@ class BradleyTerry:
                 out[(lo, hi, int(s))] = col
             return out
 
-        levels = {f: {lv[0]: col for lv, col in columns[f].items()} for f in kept}
         return cls(
-            latent=latent, priors=priors, factors=kept,
+            latent=latent, priors=priors, factors=kept, kept_as=MappingProxyType(kept_as), structure=design.structure,
             epsilon=np.array([columns[_EPSILON][(str(t),)] for t in range(len(data.items))], dtype=np.int64),
             levels=MappingProxyType({f: MappingProxyType(m) for f, m in levels.items()}),
-            item_levels=tuple(tuple(levels[f][data.factors.level(t, f)] for f in kept)
-                              for t in range(len(data.items))),
+            item_levels=tuple(tuple(r) for r in item_levels),
             alpha=np.array([fixed[f"alpha[{_INSTRUMENT}={s}]"] for s in range(n_inst)], dtype=np.int64),
             gamma=np.array([fixed[f"gamma[{_INSTRUMENT}={s}*{_AFFINITY}]"] for s in range(n_inst)], dtype=np.int64),
             rated=frozenset((t, c.instrument) for c in data.comparisons for t in (c.first, c.second)),
@@ -440,6 +485,14 @@ class BradleyTerry:
 
     def spread_index(self, name: str) -> int:
         return self.latent.spreads.index(name)
+
+    def factor_spread(self, factor: str) -> str:
+        """The spread quality factor `factor` reads, by any of its names: its kept factor's, or the residual's."""
+        if factor not in self.kept_as:
+            raise ValueError(f"no quality factor {factor!r} reads columns here; kept: {self.factors}, left out: "
+                             f"{self.structure.left_out}")
+        kept = self.kept_as[factor]
+        return RESIDUAL if kept == _EPSILON else factor_spread(kept)
 
     def offset(self, t: int, i: int) -> int | None:
         """u_ti's column; None where the design left u out. Raises if instrument i did not rate item t."""
@@ -553,8 +606,8 @@ class PairwiseFit(Generic[Item, Instrument]):
         return math.sqrt(self.residual ** 2 + sum(self.factor(f) ** 2 for f in self.model.factors))
 
     def factor(self, name: str) -> float:
-        """A kept quality factor's spread."""
-        return self.spread(factor_spread(name))
+        """A quality factor's spread, by any of its names (`BradleyTerry.factor_spread`)."""
+        return self.spread(self.model.factor_spread(name))
 
     @cached_property
     def spreads(self) -> Float[np.ndarray, "4 S"]:
@@ -623,12 +676,13 @@ def refit_parameters(data: ComparisonData[Item, Instrument], held: PairwiseFit[I
     given those spreads, which it does not re-estimate, under `held`'s priors. The quality's spreads are held whole,
     so `data` must have `held`'s factors. Each instrument's spreads are its own in `held`, looked up by label; an
     instrument `held` never saw begins at the instrument spreads' stated start, as a cold fit does. No outer evaluations."""
-    if data.factors.names != held.data.factors.names:
-        raise ValueError(f"refit_parameters holds the factors' spreads, so the factors must be the held fit's "
-                         f"{held.data.factors.names}, not {data.factors.names}")
+    if data.decomposition.declared != held.data.decomposition.declared:
+        raise ValueError("refit_parameters holds the factors' spreads, so the decomposition must be declared as the "
+                         "held fit's was")
     model = BradleyTerry.of(data, held.model.priors)
-    if model.factors != held.model.factors:
-        raise ValueError(f"the design keeps factors {model.factors}, the held fit's kept {held.model.factors}")
+    if model.kept_as != held.model.kept_as:
+        raise ValueError(f"the design keeps quality factors {dict(model.kept_as)}, the held fit kept "
+                         f"{dict(held.model.kept_as)}")
     spreads = {RESIDUAL: held.residual, **{factor_spread(f): held.factor(f) for f in model.factors}}
     old = {label: j for j, label in enumerate(held.data.instruments)}
     for s, label in enumerate(data.instruments):
