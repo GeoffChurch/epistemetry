@@ -103,6 +103,15 @@ def test_two_main_factors_with_one_partition_are_merged_and_named() -> None:
     assert "prompt_sd" not in d.used
 
 
+def test_a_joint_factor_whose_part_is_nested_in_another_is_that_part_s_factor() -> None:
+    """Each level of `a` has one `b`, so `a:b` splits the units as `a` does; categorical identities are the identity
+    over the levels, so the partition alone decides, whatever `b` reads."""
+    d = Declarations(attributes=(cat("a"), cat("b")), implications=(), nestings=(),
+                     factors=(main("a"), main("b"), joint("a", "b")), fixed=(), covariates=())
+    rows = [{"a": a, "b": b} for a, b in (("1", "p"), ("2", "p"), ("3", "q"))]
+    assert Design.of(d, units(rows)).structure.factors == (("a", "a:b"), ("b",))
+
+
 def test_a_joint_factor_merges_into_a_main_factor_declared_after_it() -> None:
     d = Declarations(attributes=(cat("a"), cat("b")), implications=(), nestings=(),
                      factors=(joint("a", "b"), main("a")), fixed=(), covariates=())

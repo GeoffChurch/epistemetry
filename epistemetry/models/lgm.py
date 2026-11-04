@@ -372,8 +372,9 @@ def _canonical(codes: Sequence[int]) -> tuple[int, ...]:
 def _signature(f: CompiledFactor) -> Hashable:
     """What makes two factors the same random effect over these units: the partition, each part's kernel and what it
     reads at each level (its value and the offset moving it, in the partition's order; a part constant over the
-    levels multiplies by 1, so a tuple with a constant part is its other parts' factor), the spreads' grouping, and
-    the scale with what it reads."""
+    levels multiplies by 1, so a tuple with a constant part is its other parts' factor; and a factor of categorical
+    identities alone is the identity over its levels, so only its partition counts), the spreads' grouping, and the
+    scale with what it reads."""
     order = list(dict.fromkeys(int(k) for k in f.level_of if k >= 0))
     parts = []
     for kernel, v, ordered, shift in zip(f.kernels, f.values, f.ordered, f.shifts, strict=True):
@@ -386,6 +387,11 @@ def _signature(f: CompiledFactor) -> Hashable:
         reads = tuple(zip(pattern, shift.key(order), strict=True))
         if len(set(reads)) > 1:                  # a part constant over the levels multiplies by 1 throughout
             parts.append((kernel, reads))
+    # Categorical identities only, every level its own combination of codes: the kernel is the identity over the
+    # levels, which the partition fixes whatever the parts (an item key's `(key, b)` is the item key's factor).
+    if all(isinstance(k, Identity) and not o for k, o in zip(f.kernels, f.ordered, strict=True)) \
+            and len({tuple(float(v[k]) for v in f.values) for k in order}) == len(order):
+        parts = []
     return (_canonical([int(k) for k in f.level_of]), frozenset(parts),
             _canonical([int(s) for s in f.spread_of]), f.scale,
             tuple(None if k < 0 else float(f.scale_at[k]) for k in f.scale_of), f.composition.key())
