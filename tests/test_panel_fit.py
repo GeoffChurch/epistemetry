@@ -236,11 +236,15 @@ def test_the_mixture_s_bound_is_the_gaussian_mixture_s_through_the_exact_strateg
 def test_the_leave_one_out_conditional_is_the_posterior_without_the_instrument() -> None:
     """Exact: instrument g's cells removed, every other cell at its fitted responsibility and every parameter at the
     fit's, against dense conditioning on the panel without g."""
+    # Exactness at whatever parameters the fit reaches, so the fit is kept small: 2 folds, 20 steps, 30 items. The
+    # reference conditioned with g's cells kept fails it on 25 of 25 seeds at 20 items and 10 steps, where correct code
+    # passes 25 of 25 (2026-11-05; 40 items, 5 folds and 300 steps before).
     rng = np.random.default_rng(9)
-    y, *_ = _simulate(rng, instruments=6, items=40, residual=np.array([0.5, 0.5, 0.5, -0.5, -0.5, -0.5]))
+    y, *_ = _simulate(rng, instruments=6, items=30, residual=np.array([0.5, 0.5, 0.5, -0.5, -0.5, -0.5]))
     y[0, :5] = np.nan
-    panel = pf.Panel.of(scores=y, covariates=np.zeros((40, 0)), scales=_exact(len(y)))
-    fit = pf.fit(panel, model=FULL_RESIDUAL, orientation=SUM, identification=HELD, starts=ONE_START, support=SUPPORT, max_iterations=300, tolerance=1e-7)
+    panel = pf.Panel.of(scores=y, covariates=np.zeros((30, 0)), scales=_exact(len(y)))
+    fit = pf.fit(panel, model=FULL_RESIDUAL, orientation=SUM, identification=pf.HeldOutItems(folds=2, seed=0),
+                 starts=ONE_START, support=SUPPORT, max_iterations=20, tolerance=1e-7)
     g = 2
     loo = fit.loo(g)
     st = fit.state
@@ -556,9 +560,12 @@ def test_a_swapped_instrument_is_reported_not_identified_and_the_em_stops_there(
 def test_the_start_with_the_highest_objective_is_kept() -> None:
     """From the swapped state and from the data's start, the fit keeps whichever end has the higher objective (here
     the data's, which the instrument is identified at), records each start's, and reads it."""
-    panel = _sycophant(42, share=0.5)
+    # Keeping the lower end instead (argmin for argmax) fails it on 25 of 25 seeds; correct code passes 24 of 25 at 100
+    # items and 300 steps, the smallest tried, and 25 of 25 at this size, one step up (2026-11-05; 1,000 and 3,000
+    # before).
+    panel = _sycophant(42, share=0.5, items=150)
     fit = pf.fit(panel, model=FULL, orientation=SUM, identification=HELD,
-                 starts=(_At(_swapped(panel)), pf.DataStart()), support=SUPPORT, max_iterations=3000, tolerance=1e-5)
+                 starts=(_At(_swapped(panel)), pf.DataStart()), support=SUPPORT, max_iterations=500, tolerance=1e-5)
     rec = fit.record
     assert len(rec.start_objectives) == 2 and rec.start == 1
     assert rec.start_objectives[1] > rec.start_objectives[0] and rec.objective[-1] == rec.start_objectives[1]
@@ -568,12 +575,15 @@ def test_the_start_with_the_highest_objective_is_kept() -> None:
 def test_the_undeclared_start_is_the_exact_fit_continued_and_on_an_uncensored_panel_the_data_s() -> None:
     """`UndeclaredStart` begins where the fit of the same scores read as exact ended, each censored cell's reading its
     E-step there; on a panel with nothing censored it is the data's start, which a fit from both runs once."""
-    panel = _sycophant(43, share=0.2)
+    # Structural, so small: correct code passes 25 of 25 seeds down to 30 items and 50 steps, the smallest tried, and a
+    # second identical start given its own EM fails it on 25 of 25; one step up is kept (2026-11-05; 1,000 and 3,000
+    # before).
+    panel = _sycophant(43, share=0.2, items=50)
     exact = pf.Panel.of(scores=panel.scores, covariates=panel.covariates, scales=_exact(panel.instruments))
     ends: list[pf._State] = []
 
     def fitted(p: pf.Panel, st: pf._State) -> pf._State:
-        end, _ = pf._em(p, model=FULL, start=st, support=SUPPORT, max_iterations=3000, tolerance=1e-6)
+        end, _ = pf._em(p, model=FULL, start=st, support=SUPPORT, max_iterations=100, tolerance=1e-6)
         ends.append(end)
         return end
 
@@ -592,7 +602,7 @@ def test_the_undeclared_start_is_the_exact_fit_continued_and_on_an_uncensored_pa
     pf._em = counted
     try:
         both = pf.fit(exact, model=FULL, orientation=SUM, identification=HELD,
-                      starts=(pf.DataStart(), pf.UndeclaredStart()), support=SUPPORT, max_iterations=3000,
+                      starts=(pf.DataStart(), pf.UndeclaredStart()), support=SUPPORT, max_iterations=100,
                       tolerance=1e-6)
     finally:
         pf._em = real
