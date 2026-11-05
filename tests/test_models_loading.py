@@ -13,7 +13,7 @@ import pytest
 
 from epistemetry.models.declarations import (
     Categorical, Declarations, Factor, FixedEffect, Flat, GroupedSpread, Loading, NotApplicable, Observation, Part,
-    PerLevel, Spread,
+    PerLevel, Raw, Spread,
 )
 from epistemetry.models.kernels import Identity
 from epistemetry.models.lgm import CarryAll, Design, ExactGaussian, FoldCheapest
@@ -28,7 +28,7 @@ def _declarations(spread: Loading | GroupedSpread) -> Declarations:
         attributes=(Categorical(name="instrument", absent=NotApplicable()),
                     Categorical(name="item", absent=NotApplicable())),
         implications=(), nestings=(),
-        factors=(Factor(name="quality", parts=(Part(attribute="item", kernel=Identity()),), spread=spread),),
+        factors=(Factor(name="quality", parts=(Part(attribute="item", kernel=Identity()),), spread=spread, centring=Raw()),),
         fixed=(FixedEffect(name="offset", columns=PerLevel(attribute="instrument"), prior=Flat()),), covariates=())
 
 
@@ -73,9 +73,9 @@ def test_a_name_is_a_loading_or_a_spread_never_both() -> None:
                         Categorical(name="item", absent=NotApplicable())),
             implications=(), nestings=(),
             factors=(Factor(name="quality", parts=(Part(attribute="item", kernel=Identity()),),
-                            spread=Loading(by="instrument", names=_names("lambda"))),
+                            spread=Loading(by="instrument", names=_names("lambda")), centring=Raw()),
                      Factor(name="other", parts=(Part(attribute="instrument", kernel=Identity()),),
-                            spread=Spread(name="lambda[a]"))),
+                            spread=Spread(name="lambda[a]"), centring=Raw())),
             fixed=(), covariates=())
 
 

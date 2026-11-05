@@ -20,6 +20,10 @@ observation are eliminated by Schur complement (`EliminateSmallBlocks`: Bradley-
 two), and the rest is factorised densely; `Dense` eliminates
 nothing. Neither changes a number beyond rounding.
 
+**Orthogonal factors** (E10) keep one non-centred column per level: the design's block is J_F Pi and the centred
+effects Pi D x (`Centring`), so nothing above changes but `unit`, J M at every spread 1. A null direction of Pi is a
+column the likelihood never reads, left at its N(0, 1) prior.
+
 **Built for what step 3's consumer reads**: factors with identity kernels, each level read at one spread, no scale, no
 shift, no loading, and fixed effects under normal priors. Anything else is refused by name: kernel lengths as
 hyperparameters (∂K/∂l) wait for a consumer whose model needs them outside the exact path.
@@ -223,6 +227,33 @@ _ROUNDING = 64 * float(np.finfo(np.float64).eps)
 
 # -- the model --------------------------------------------------------------------------------------------------------
 
+@dataclass(frozen=True, eq=False, kw_only=True)
+class Centring:
+    """The centring map M over the latent columns: block-diagonal, an orthogonal factor's Pi on its columns
+    (`declarations.Orthogonal`) and the identity elsewhere, so the centred effects are M D x. Not comparable with
+    `==`: it holds arrays."""
+
+    matrix: sp.csr_matrix                          #: M
+    blocks: tuple[Int[np.ndarray, "L"], ...]       #: each orthogonal factor's columns, where M is not the identity
+
+    def apply(self, x: Float[np.ndarray, "*b n"]) -> Float[np.ndarray, "*b n"]:
+        """M x over the last axis: exactly x on an identity block."""
+        x = np.asarray(x, dtype=np.float64)
+        if x.ndim == 1:
+            return np.asarray(self.matrix @ x)
+        return np.asarray((self.matrix @ x.reshape(-1, x.shape[-1]).T).T.reshape(x.shape))
+
+    def times(self, rhs: Float[np.ndarray, "n *k"]) -> Float[np.ndarray, "n *k"]:
+        """M rhs over the first axis."""
+        rhs = np.asarray(rhs, dtype=np.float64)
+        return np.asarray((self.matrix @ rhs.reshape(rhs.shape[0], -1)).reshape(rhs.shape))
+
+    def transpose(self, rhs: Float[np.ndarray, "n *k"]) -> Float[np.ndarray, "n *k"]:
+        """M^T rhs over the first axis."""
+        rhs = np.asarray(rhs, dtype=np.float64)
+        return np.asarray((self.matrix.T @ rhs.reshape(rhs.shape[0], -1)).reshape(rhs.shape))
+
+
 @dataclass(frozen=True, kw_only=True)
 class Newton:
     """The inner fit: Newton with backtracking, stopped when half the squared Newton decrement (the objective's
@@ -267,7 +298,8 @@ class LatentModel:
     likelihood: Likelihood
     treatments: Treatment
     spreads: tuple[str, ...]                       #: the treatments' spreads, in their order
-    unit: sp.csr_matrix                            #: J at every spread 1
+    unit: sp.csr_matrix                            #: J M at every spread 1 (`Centring`)
+    centring: Centring
     spread_of: Int[np.ndarray, "n"]                #: each column's spread in `spreads`, -1 for a fixed column
     precision: Float[np.ndarray, "n"]              #: Q's diagonal
     offsets: tuple[int, ...]                       #: where each factor's columns start
@@ -304,6 +336,8 @@ class LatentModel:
         ones = {h: 1.0 for h in design.hyperparameters}
         p = design.fixed.x.shape[1]
         blocks_j = [sp.csr_matrix(design.fixed.x)]
+        blocks_m = [sp.identity(p, format="csr", dtype=np.float64)]
+        projected: list[np.ndarray] = []
         spread_of = [np.full(p, -1, dtype=np.int64)]
         offsets = []
         at = p
@@ -317,12 +351,20 @@ class LatentModel:
                                      "fit does not read yet")
                 per_level[lv] = s
             spread_of.append(np.array([index[f.spreads[s]] for s in per_level.tolist()], dtype=np.int64))
-            blocks_j.append(f.observed(ones))
+            observed = f.observed(ones)
+            if f.projection is None:
+                blocks_m.append(sp.identity(len(f.levels), format="csr", dtype=np.float64))
+            else:                                  # J_F Pi: a raw factor's block is left as it was, bit for bit
+                observed = sp.csr_matrix(observed @ f.projection)
+                blocks_m.append(sp.csr_matrix(f.projection))
+                projected.append(np.arange(at, at + len(f.levels), dtype=np.int64))
+            blocks_j.append(observed)
             at += len(f.levels)
         unit = sp.csr_matrix(sp.hstack(blocks_j, format="csr"))
+        centring = Centring(matrix=sp.csr_matrix(sp.block_diag(blocks_m, format="csr")), blocks=tuple(projected))
         sd = np.array([p_.sd for p_ in design.fixed.priors if isinstance(p_, Normal)], dtype=np.float64)
         precision = np.concatenate([1.0 / sd ** 2, np.ones(at - p)])
-        return cls(design=design, likelihood=likelihood, treatments=t, spreads=spreads, unit=unit,
+        return cls(design=design, likelihood=likelihood, treatments=t, spreads=spreads, unit=unit, centring=centring,
                    spread_of=np.concatenate(spread_of), precision=precision, offsets=tuple(offsets))
 
     @property
@@ -338,8 +380,12 @@ class LatentModel:
         return np.zeros(self.n)
 
     def scale(self, sigma: Float[np.ndarray, "s"]) -> Float[np.ndarray, "n"]:
-        """Each column's spread (1 for a fixed column): the centred effects are this times the latent field."""
+        """Each column's spread (1 for a fixed column), D: the centred effects are M D x (`effects`)."""
         return np.where(self.spread_of >= 0, sigma[np.maximum(self.spread_of, 0)], 1.0)
+
+    def effects(self, sigma: Float[np.ndarray, "s"], latent: Float[np.ndarray, "n"]) -> Float[np.ndarray, "n"]:
+        """The centred effects of `latent` at spreads `sigma`, M D x."""
+        return self.centring.apply(self.scale(sigma) * latent)
 
     def named(self, spreads: Mapping[str, float]) -> Float[np.ndarray, "s"]:
         """`spreads` in this model's order; it must name exactly the spreads the design reads."""
@@ -427,8 +473,9 @@ class LaplaceFit:
         return self.model.named(self.spreads)
 
     def effects(self) -> Float[np.ndarray, "n"]:
-        """The centred effects: each factor level's spread times its latent value, and the fixed effects."""
-        return self.model.scale(self.sigma) * self.mode.latent
+        """The centred effects: each factor level's spread times its latent value, centred (`Centring`), and the
+        fixed effects."""
+        return self.model.effects(self.sigma, self.mode.latent)
 
 
 @one_blas_thread

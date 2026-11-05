@@ -19,7 +19,7 @@ import pytest
 
 from epistemetry.models.declarations import (
     AbsentLevel, Categorical, Covariate, Declarations, Factor, FinitePoolScale, FixedEffect, Flat, GroupedSpread,
-    Intercept, Normal, Observation, Ordered, Part, PowerScale, ScaledSpread, Spread,
+    Intercept, Normal, Observation, Ordered, Part, PowerScale, Raw, ScaledSpread, Spread,
 )
 from epistemetry.models.kernels import Exponential, FinitePoolNesting, Identity, Log2, SquaredExponential
 from epistemetry.models.lgm import QUIET, CarryAll, Design, ExactGaussian, FoldCheapest, Quiet, fit_reml
@@ -36,17 +36,17 @@ SIZE = Ordered(name="size", coordinate=Log2(), absent=AbsentLevel())
 def _declarations(*, draw: bool, normal: bool) -> Declarations:
     size_se = Part(attribute="size", kernel=SquaredExponential(length="size_length"))
     factors = [
-        Factor(name="arm", parts=(Part(attribute="arm", kernel=Identity()), size_se), spread=Spread(name="arm_sd")),
-        Factor(name="venue", parts=(Part(attribute="venue", kernel=Identity()),), spread=Spread(name="venue_sd")),
+        Factor(name="arm", parts=(Part(attribute="arm", kernel=Identity()), size_se), spread=Spread(name="arm_sd"), centring=Raw()),
+        Factor(name="venue", parts=(Part(attribute="venue", kernel=Identity()),), spread=Spread(name="venue_sd"), centring=Raw()),
         Factor(name="interaction", parts=(Part(attribute="arm", kernel=Identity()),
                                           Part(attribute="venue", kernel=Identity()), size_se),
-               spread=Spread(name="interaction_sd")),
+               spread=Spread(name="interaction_sd"), centring=Raw()),
     ]
     if draw:
         factors.append(Factor(name="draw", parts=(Part(attribute="venue", kernel=Identity()),
                                                   Part(attribute="seed", kernel=Identity()),
                                                   Part(attribute="size", kernel=Exponential(length="draw_length"))),
-                              spread=Spread(name="draw_sd")))
+                              spread=Spread(name="draw_sd"), centring=Raw()))
     fixed = [FixedEffect(name="mean", columns=Intercept(), prior=Flat())]
     if normal:
         fixed.append(FixedEffect(name="slope", columns=Covariate(name="x"), prior=Normal(sd=0.5)))
@@ -238,7 +238,7 @@ def _scaled(scale: FinitePoolScale | PowerScale, kernel: FinitePoolNesting | Exp
     base = _declarations(draw=False, normal=True)
     draw = Factor(name="draw", parts=(Part(attribute="venue", kernel=Identity()), Part(attribute="seed", kernel=Identity()),
                                       Part(attribute="size", kernel=kernel)),
-                  spread=ScaledSpread(spread=Spread(name="draw_sd"), scale=scale))
+                  spread=ScaledSpread(spread=Spread(name="draw_sd"), scale=scale), centring=Raw())
     declarations = Declarations(attributes=base.attributes, implications=(), nestings=(),
                                 factors=(*base.factors, draw), fixed=base.fixed, covariates=base.covariates)
     rows = OBSERVED_ROWS + TARGET_ROWS

@@ -3,7 +3,8 @@ together, sampled by `epistemetry.stats.nuts`.
 
 **Non-centred.** The position is [the treatments' coordinates | z], z the latent field at unit scale: a factor
 level's effect is its spread times its z, a fixed effect its prior sd times its z, so every z is N(0, 1) a priori and
-eta = J(1) (scale * z). The log density is the likelihood's, -z^T z / 2, and the treatments' log prior with its
+eta = J(1) M (scale * z), M the centring map (`models.laplace.Centring`, the identity but on an orthogonal factor's
+columns). The log density is the likelihood's, -z^T z / 2, and the treatments' log prior with its
 Jacobians (`models.spread_priors`), up to a constant; its gradient in the treatments' coordinates is the treatments'
 own with the likelihood's gradient in each log spread pulled back, so a new factor costs a bincount. Built over `models.laplace.LatentModel`, so for the designs that reads.
 
@@ -119,9 +120,10 @@ class Draws:
         return np.exp(self.target.model.treatments.log_spreads(self.coordinates()))
 
     def effects(self) -> Float[np.ndarray, "D n"]:
-        """Each draw's centred effects: a factor level's spread times its z, a fixed effect its sd times its z."""
+        """Each draw's centred effects: a factor level's spread times its z, a fixed effect its sd times its z, each
+        orthogonal factor's then centred (`models.laplace.Centring`)."""
         logs = self.target.model.treatments.log_spreads(self.coordinates())
-        return np.asarray(self.target.scale(logs) * self.flat[:, self.target.n_coords:])
+        return self.target.model.centring.apply(self.target.scale(logs) * self.flat[:, self.target.n_coords:])
 
     @property
     def divergences(self) -> int:

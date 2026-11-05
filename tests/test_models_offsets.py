@@ -17,7 +17,7 @@ from scipy.stats import norm
 
 from epistemetry.models.declarations import (
     AbsentLevel, Categorical, Declarations, Factor, FixedEffect, Flat, Intercept, NotApplicable, Observation, Ordered,
-    Part, ShiftedPart, Spread,
+    Part, Raw, ShiftedPart, Spread,
 )
 from epistemetry.models.kernels import Coordinate, Exponential, Identity, Log2, SquaredExponential, Table
 from epistemetry.models.lgm import CarryAll, Design, ExactGaussian, FoldCheapest, fit_reml
@@ -45,17 +45,17 @@ def _declarations(*, shifted: bool, coordinate: Coordinate) -> Declarations:
         implications=(), nestings=(),
         factors=(Factor(name="arm", parts=(Part(attribute="arm", kernel=Identity()),
                                            size_part(shifted=shifted, kernel=se)),
-                        spread=Spread(name="arm_sd")),
+                        spread=Spread(name="arm_sd"), centring=Raw()),
                  Factor(name="interaction", parts=(Part(attribute="arm", kernel=Identity()),
                                                    Part(attribute="venue", kernel=Identity()),
                                                    size_part(shifted=shifted, kernel=se)),
-                        spread=Spread(name="interaction_sd")),
+                        spread=Spread(name="interaction_sd"), centring=Raw()),
                  Factor(name="draw", parts=(Part(attribute="venue", kernel=Identity()),
                                             Part(attribute="seed", kernel=Identity()),
                                             size_part(shifted=shifted, kernel=Exponential(length="draw_length"))),
-                        spread=Spread(name="draw_sd")),
+                        spread=Spread(name="draw_sd"), centring=Raw()),
                  Factor(name="venue", parts=(Part(attribute="venue", kernel=Identity()),),
-                        spread=Spread(name="venue_sd"))),
+                        spread=Spread(name="venue_sd"), centring=Raw())),
         fixed=(FixedEffect(name="mean", columns=Intercept(), prior=Flat()),), covariates=())
 
 
@@ -206,7 +206,7 @@ def _curves() -> ExactGaussian:
                      factors=(Factor(name="curve", parts=(ShiftedPart(attribute="size",
                                                                       kernel=SquaredExponential(length="length"),
                                                                       by="venue", offsets="shift", prior="shift_sd"),),
-                                     spread=Spread(name="curve_sd")),),
+                                     spread=Spread(name="curve_sd"), centring=Raw()),),
                      fixed=(FixedEffect(name="mean", columns=Intercept(), prior=Flat()),), covariates=())
     logs = np.arange(17) / 4
     rows = [{"venue": v, "size": repr(float(2 ** x))} for v in ("v1", "v2") for x in logs]
@@ -243,7 +243,7 @@ def test_the_fit_needs_a_positive_floor_under_the_prior_sd() -> None:
 
 def _one(part: Part | ShiftedPart, *attributes: Categorical | Ordered) -> Declarations:
     return Declarations(attributes=attributes, implications=(), nestings=(),
-                        factors=(Factor(name="f", parts=(part,), spread=Spread(name="s")),), fixed=(), covariates=())
+                        factors=(Factor(name="f", parts=(part,), spread=Spread(name="s"), centring=Raw()),), fixed=(), covariates=())
 
 
 SIZE = Ordered(name="size", coordinate=Log2(), absent=AbsentLevel())
@@ -268,8 +268,8 @@ def test_one_family_of_offsets_shifts_one_attribute_by_one_group_under_one_prior
     for other in (shift("V"), shift("size", by="arm"), shift("size", prior="other_sd")):
         with pytest.raises(ValueError, match="offsets 'shift'"):
             Declarations(attributes=(SIZE, v, cat("venue"), cat("arm")), implications=(), nestings=(),
-                         factors=(Factor(name="f", parts=(shift("size"),), spread=Spread(name="s")),
-                                  Factor(name="g", parts=(other,), spread=Spread(name="t"))),
+                         factors=(Factor(name="f", parts=(shift("size"),), spread=Spread(name="s"), centring=Raw()),
+                                  Factor(name="g", parts=(other,), spread=Spread(name="t"), centring=Raw())),
                          fixed=(), covariates=())
     with pytest.raises(ValueError, match=r"\["):
         shift("size", offsets="shift[x")
@@ -288,7 +288,7 @@ def test_a_unit_the_factor_applies_to_must_record_its_group() -> None:
 
 def test_an_offset_another_hyperparameter_spells_is_refused() -> None:
     d = Declarations(attributes=(SIZE, cat("venue")), implications=(), nestings=(),
-                     factors=(Factor(name="f", parts=(shift("size"),), spread=Spread(name="shift[venue=v1]")),),
+                     factors=(Factor(name="f", parts=(shift("size"),), spread=Spread(name="shift[venue=v1]"), centring=Raw()),),
                      fixed=(), covariates=())
     with pytest.raises(ValueError, match=r"shift\[venue=v1\]"):
         Design.of(d, units([{"size": "2", "venue": "v1"}, {"size": "8", "venue": "v2"}]))

@@ -73,12 +73,12 @@ from epistemetry._shape import Float, Int
 from epistemetry.models._threads import one_blas_thread
 from epistemetry.models.declarations import (
     AbsentLevel, ByCovariate, Categorical, Composed, Composite, Constant, Declarations, Factor, FixedEffect,
-    GroupedSpread, Implied, Itself, Member, Nesting, Normal, NotApplicable, Observation, Ordered, Part, PerLevel,
-    PerLevelTimes, Read, ShiftedPart, Tree,
+    GroupedSpread, Implied, Itself, Member, Nesting, Normal, NotApplicable, Observation, Ordered, Orthogonal, Part,
+    PerDistinct, PerLevel, PerLevelTimes, Raw, Read, ShiftedPart, Tree,
 )
 from epistemetry.models.declarations import Spread as SpreadName
 from epistemetry.models.kernels import Identity
-from epistemetry.models.laplace import Curvature, Elimination, LatentModel, Mode, Newton, Optimiser
+from epistemetry.models.laplace import Centring, Curvature, Elimination, LatentModel, Mode, Newton, Optimiser
 from epistemetry.models.laplace import fit as laplace_fit
 from epistemetry.models.lgm import Aliasing, Design, Structure
 from epistemetry.models.likelihoods import BernoulliContrast
@@ -111,6 +111,10 @@ _TERM_FACTORS = ("u", "v", "w", "z")
 #: Names a quality factor may not take: the model's own factors and attributes.
 _RESERVED = frozenset({_EPSILON, *_TERM_FACTORS, _ITEM, _INSTRUMENT, _PAIR})
 
+#: An orthogonal quality factor's weights over the rated items, each counted once however often it was compared (E10
+#: amended): `Orthogonal(weights=PER_ITEM)`.
+PER_ITEM = PerDistinct(attribute=_ITEM)
+
 #: The residual's spread, and the total W the quality's spreads divide.
 RESIDUAL = "residual"
 TOTAL = "W"
@@ -141,13 +145,17 @@ class Comparison(NamedTuple):
 class QualityFactor:
     """One factor an item's quality decomposes over: a tuple of the item's attributes (`parts`, one for a main factor,
     several for a joint factor, which the model shrinks toward additivity), its spread `factor_spread(name)`, read as
-    the first item's level minus the second's. The model names the spread, so a caller cannot misname it."""
+    the first item's level minus the second's, centred as `centring` states (`Raw`, or `Orthogonal` over its
+    constituents, weighted `PER_ITEM` for an average over the rated items). The model names the spread, so a caller
+    cannot misname it."""
 
     name: str
     parts: tuple[Part | ShiftedPart, ...]
+    centring: Raw | Orthogonal
 
     def declared(self) -> Composed:
-        return Composed(factor=Factor(name=self.name, parts=self.parts, spread=SpreadName(name=factor_spread(self.name))),
+        return Composed(factor=Factor(name=self.name, parts=self.parts, spread=SpreadName(name=factor_spread(self.name)),
+                                      centring=self.centring),
                         reads=_CONTRAST)
 
 
@@ -167,7 +175,7 @@ class Decomposition:
     levels: tuple[Mapping[str, str], ...]
 
     def __post_init__(self) -> None:
-        names = [a.name for a in self.attributes] + [f.name for f in self.factors]
+        names = [a.name for a in self.attributes] + [f.name for f in self.factors] + [k for r in self.levels for k in r]
         reserved = sorted(_RESERVED & set(names))
         if reserved:
             raise ValueError(f"name(s) {reserved} are the model's own")
@@ -176,20 +184,29 @@ class Decomposition:
             raise ValueError(f"attribute(s) {free} may not apply to an item, but every item has a quality: an item "
                              "that does not record one is at its level `absent` (`AbsentLevel`)")
         try:
-            self.declarations().resolve([Observation(levels=r, covariates={}) for r in self.levels])
+            self.declarations().resolve(self._items())
         except ValueError as e:
             raise ValueError(f"the decomposition: {e}") from None
 
+    def _attributes(self) -> tuple[Categorical | Ordered, ...]:
+        """The items' attributes, and the item itself (what `PER_ITEM` counts)."""
+        return Categorical(name=_ITEM, absent=NotApplicable()), *self.attributes
+
+    def _items(self) -> list[Observation]:
+        """One row per item, its own level of the item as the comparison model's members record it."""
+        return [Observation(levels={_ITEM: str(t), **r}, covariates={}) for t, r in enumerate(self.levels)]
+
     def declarations(self) -> Declarations:
         """The items' attributes and the quality factors as declarations, without the model's own terms."""
-        return Declarations(attributes=self.attributes, implications=self.implications, nestings=self.nestings,
+        return Declarations(attributes=self._attributes(), implications=self.implications, nestings=self.nestings,
                             factors=tuple(f.declared() for f in self.factors), fixed=(), covariates=())
 
     def _per_item(self) -> Design:
-        """The quality factors compiled plain over one row per item (a comparison reads two items)."""
-        plain = Declarations(attributes=self.attributes, implications=self.implications, nestings=self.nestings,
+        """The quality factors compiled plain over one row per item (a comparison reads two items): an orthogonal
+        factor's Pi is the comparison model's where it weighs `PER_ITEM`, since each item is one row here."""
+        plain = Declarations(attributes=self._attributes(), implications=self.implications, nestings=self.nestings,
                              factors=tuple(f.declared().factor for f in self.factors), fixed=(), covariates=())
-        return Design.of(plain, [Observation(levels=r, covariates={}) for r in self.levels])
+        return Design.of(plain, self._items())
 
     def aliasing(self, *, threshold: float) -> Aliasing:
         """Which levels these items cannot separate, read from their levels alone before any comparison is spent
@@ -218,7 +235,8 @@ class Decomposition:
         """Each name a categorical attribute, absent where an item does not record it, and a main factor of its own."""
         return cls(attributes=tuple(Categorical(name=n, absent=AbsentLevel()) for n in names), implications=(),
                    nestings=(),
-                   factors=tuple(QualityFactor(name=n, parts=(Part(attribute=n, kernel=Identity()),)) for n in names),
+                   factors=tuple(QualityFactor(name=n, parts=(Part(attribute=n, kernel=Identity()),), centring=Raw())
+                                 for n in names),
                    levels=tuple(MappingProxyType(dict(sorted(r.items()))) for r in levels))
 
     def canonical(self) -> tuple[str, tuple[tuple[tuple[str, str], ...], ...]]:
@@ -396,14 +414,16 @@ def declarations(decomposition: Decomposition, n_inst: int, *, bias_sd: float) -
                     Categorical(name=_PAIR, absent=NotApplicable())),
         implications=decomposition.implications, nestings=decomposition.nestings,
         factors=(
-            Composed(factor=Factor(name=_EPSILON, parts=(item,), spread=SpreadName(name=RESIDUAL)), reads=_CONTRAST),
+            Composed(factor=Factor(name=_EPSILON, parts=(item,), spread=SpreadName(name=RESIDUAL), centring=Raw()),
+                     reads=_CONTRAST),
             *quality,
-            Composed(factor=Factor(name="u", parts=(item, instrument), spread=per_instrument(0)), reads=_CONTRAST),
-            Composed(factor=Factor(name="v", parts=(item, instrument), spread=per_instrument(1)),
+            Composed(factor=Factor(name="u", parts=(item, instrument), spread=per_instrument(0), centring=Raw()),
+                     reads=_CONTRAST),
+            Composed(factor=Factor(name="v", parts=(item, instrument), spread=per_instrument(1), centring=Raw()),
                      reads=(Read(of=FIRST, weight=Constant(value=1.0)),)),
-            Composed(factor=Factor(name="w", parts=(pair, instrument), spread=per_instrument(2)),
+            Composed(factor=Factor(name="w", parts=(pair, instrument), spread=per_instrument(2), centring=Raw()),
                      reads=(Read(of=Itself(), weight=ByCovariate(name=_ORIENTATION)),)),
-            Factor(name="z", parts=(pair, instrument), spread=per_instrument(3)),
+            Factor(name="z", parts=(pair, instrument), spread=per_instrument(3), centring=Raw()),
         ),
         fixed=(FixedEffect(name="alpha", columns=PerLevel(attribute=_INSTRUMENT), prior=Normal(sd=bias_sd)),
                FixedEffect(name="gamma", columns=PerLevelTimes(attribute=_INSTRUMENT, covariate=_AFFINITY),
@@ -588,24 +608,36 @@ class InstrumentTerms(NamedTuple):
 
 @dataclass(frozen=True, eq=False, kw_only=True)
 class CentredCurvature:
-    """The posterior precision of the centred effects at the mode, H_c = D^-1 H D^-1 with D each column's scale
-    (its spread; 1 for a fixed column) and H the latent field's (`models.laplace.Curvature`): what `solve` and
-    `leverages` read, so the covariance is D H^-1 D."""
+    """The curvature of the centred effects M D x at the mode, with D each column's scale (its spread; 1 for a fixed
+    column), M the centring map (`models.laplace.Centring`) and H the latent field's (`models.laplace.Curvature`):
+    their covariance is M D H^-1 D M^T, which `solve`, `leverages` and `inverse_diagonal` read."""
 
     curvature: Curvature
     scale: Float[np.ndarray, "n"]
+    centring: Centring
 
     def solve(self, rhs: Float[np.ndarray, "n *k"]) -> Float[np.ndarray, "n *k"]:
+        """M D H^-1 D M^T rhs."""
         d = self.scale.reshape(-1, *([1] * (rhs.ndim - 1)))
-        return np.asarray(d * self.curvature.solve(d * rhs))
+        return self.centring.times(d * self.curvature.solve(d * self.centring.transpose(rhs)))
 
     def leverages(self, rows: sp.csr_matrix) -> Float[np.ndarray, "m"]:
-        """x H_c^-1 x^T for each row x."""
-        return self.curvature.leverages(sp.csr_matrix(rows @ sp.diags(self.scale)))
+        """x M D H^-1 D M^T x^T for each row x."""
+        return self.curvature.leverages(sp.csr_matrix(rows @ (self.centring.matrix @ sp.diags(self.scale))))
 
     @cached_property
     def inverse_diagonal(self) -> Float[np.ndarray, "n"]:
-        return np.asarray(self.scale ** 2 * self.curvature.inverse_diagonal)
+        """The covariance's diagonal: scale^2 times H^-1's on an identity column, and on an orthogonal factor's
+        columns C exactly, Pi D_C (H^-1)_CC D_C Pi."""
+        out = np.asarray(self.scale ** 2 * self.curvature.inverse_diagonal)
+        for cols in self.centring.blocks:
+            unit = np.zeros((len(self.scale), len(cols)))
+            unit[cols, np.arange(len(cols))] = 1.0
+            d = self.scale[cols]
+            inner = d[:, None] * self.curvature.solve(unit)[cols] * d[None, :]
+            pi = self.centring.matrix[cols][:, cols].toarray()
+            out[cols] = np.einsum("ij,jk,ik->i", pi, inner, pi)
+        return out
 
 
 @dataclass(frozen=True, eq=False, kw_only=True)
@@ -626,11 +658,11 @@ class PairwiseFit(Generic[Item, Instrument]):
     @cached_property
     def theta(self) -> Float[np.ndarray, "n"]:
         """The centred effects at the mode, in the latent model's columns."""
-        return np.asarray(self.scale * self.mode.latent)
+        return self.model.latent.effects(self.sigma, self.mode.latent)
 
     @cached_property
     def curvature(self) -> CentredCurvature:
-        return CentredCurvature(curvature=self.mode.curvature, scale=self.scale)
+        return CentredCurvature(curvature=self.mode.curvature, scale=self.scale, centring=self.model.latent.centring)
 
     def spread(self, name: str) -> float:
         return float(self.sigma[self.model.spread_index(name)])

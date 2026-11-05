@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from epistemetry.models.declarations import AbsentLevel, Categorical, Implied, NotApplicable, Otherwise, Part
+from epistemetry.models.declarations import AbsentLevel, Categorical, Implied, NotApplicable, Otherwise, Part, Raw
 from epistemetry.models.kernels import Identity
 from epistemetry.ratings.pairwise import (
     BradleyTerry, Comparison, ComparisonData, Decomposition, PairwiseFit, QualityFactor, fit, refit_parameters,
@@ -71,13 +71,15 @@ def test_the_decomposition_checks_itself() -> None:
         Decomposition.categorical(("a", "a"), [{"a": "x"}, {"a": "y"}])
     with pytest.raises(ValueError, match="the model's own"):
         Decomposition.categorical(("u",), [{"u": "x"}, {"u": "y"}])
+    with pytest.raises(ValueError, match="the model's own"):
+        Decomposition.categorical(("a",), [{"a": "x", "item": "0"}, {"a": "y"}])
     with pytest.raises(ValueError, match="not declared attributes"):
         Decomposition.categorical(("a",), [{"a": "x"}, {"b": "y"}])
     with pytest.raises(ValueError, match="'absent'"):
         Decomposition.categorical(("a",), [{"a": "x"}, {"a": "absent"}])
     with pytest.raises(ValueError, match="may not apply to an item"):
         Decomposition(attributes=(Categorical(name="a", absent=NotApplicable()),), implications=(), nestings=(),
-                      factors=(QualityFactor(name="a", parts=(Part(attribute="a", kernel=Identity()),)),),
+                      factors=(QualityFactor(name="a", parts=(Part(attribute="a", kernel=Identity()),), centring=Raw()),),
                       levels=({"a": "x"}, {}))
     with pytest.raises(ValueError, match="items"):
         ComparisonData.of(("i0", "i1", "i2"), ("s",), [Comparison(0, 0, 1, 1.0, 0.0, 0.0)],
@@ -165,8 +167,8 @@ def _two_way(levels: list[dict[str, str]], *, implications: tuple[Implied, ...] 
     names = ("a", "b", *implied)
     return Decomposition(attributes=tuple(Categorical(name=n, absent=AbsentLevel()) for n in names),
                          implications=implications, nestings=(),
-                         factors=(*(QualityFactor(name=n, parts=(part(n),)) for n in names),
-                                  QualityFactor(name="a:b", parts=(part("a"), part("b")))),
+                         factors=(*(QualityFactor(name=n, parts=(part(n),), centring=Raw()) for n in names),
+                                  QualityFactor(name="a:b", parts=(part("a"), part("b")), centring=Raw())),
                          levels=tuple(levels))
 
 

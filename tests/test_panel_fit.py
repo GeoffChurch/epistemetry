@@ -22,7 +22,7 @@ import scipy.stats
 
 from epistemetry.models import panel_fit as pf
 from epistemetry.models.declarations import (
-    Categorical, Declarations, Factor, FixedEffect, Flat, Loading, NotApplicable, Observation, Part, PerLevel,
+    Categorical, Declarations, Factor, FixedEffect, Flat, Loading, NotApplicable, Observation, Part, PerLevel, Raw,
 )
 from epistemetry.models.kernels import Identity
 from epistemetry.models.lgm import CarryAll, Design, ExactGaussian, fit_reml
@@ -166,7 +166,7 @@ def _declared(panel: pf.Panel, residual: int) -> tuple[Declarations, list[Observ
     items read with each instrument's signed loading, the offsets flat per instrument."""
     names = [str(f) for f in range(panel.instruments)]
     factors = tuple(Factor(name=f"latent{k}", parts=(Part(attribute="item", kernel=Identity()),),
-                           spread=Loading(by="instrument", names=tuple((g, f"l{k}[{g}]") for g in names)))
+                           spread=Loading(by="instrument", names=tuple((g, f"l{k}[{g}]") for g in names)), centring=Raw())
                     for k in range(1 + residual))
     d = Declarations(attributes=(Categorical(name="instrument", absent=NotApplicable()),
                                  Categorical(name="item", absent=NotApplicable())),

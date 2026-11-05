@@ -320,14 +320,14 @@ instance with inference of its own, the fitted panel model (`panel_fit`).
 
 ```python
 from epistemetry.models.declarations import (Categorical, Declarations, Factor, NotApplicable, Observation, Part,
-                                             Spread, Tree)
+                                             Raw, Spread, Tree)
 from epistemetry.models.kernels import Identity
 from epistemetry.models.lgm import Design
 
 tree = Tree(name="arm", source="arm", parent=(("cap90", "old_kernel"), ("cap99", "cap90")))
 d = Declarations(attributes=(Categorical(name="arm", absent=NotApplicable()),), implications=(tree,), nestings=(),
                  factors=tuple(Factor(name=a, parts=(Part(attribute=a, kernel=Identity()),),
-                                      spread=Spread(name="arm_sd" if k == 0 else "shift_sd"))
+                                      spread=Spread(name="arm_sd" if k == 0 else "shift_sd"), centring=Raw())
                                for k, a in enumerate(tree.depths)),
                  fixed=(), covariates=())
 units = [Observation(levels={"arm": a}, covariates={}) for a in ("old_kernel", "cap90", "cap99", "shipped")]

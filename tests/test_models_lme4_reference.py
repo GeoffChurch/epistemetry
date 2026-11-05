@@ -30,7 +30,7 @@ import pytest
 
 from epistemetry.models.declarations import (
     AbsentLevel, Categorical, Covariate, Declarations, Factor, FixedEffect, Flat, Intercept, Observation, Part,
-    Spread,
+    Raw, Spread,
 )
 from epistemetry.models.kernels import Identity
 from epistemetry.models.lgm import CarryAll, Design, ExactGaussian, FoldCheapest, fit_reml
@@ -81,7 +81,7 @@ def _rows(case: str) -> list[dict[str, str]]:
 def _declarations(groups: Sequence[str], slope: bool) -> Declarations:
     attributes = sorted({a for g in groups for a in g.split(":")})
     factors = tuple(Factor(name=g, parts=tuple(Part(attribute=a, kernel=Identity()) for a in g.split(":")),
-                           spread=Spread(name=spread_name(g)))
+                           spread=Spread(name=spread_name(g)), centring=Raw())
                     for g in groups)
     fixed = [FixedEffect(name="(Intercept)", columns=Intercept(), prior=Flat())]
     if slope:

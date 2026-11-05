@@ -8,13 +8,18 @@ factor at one level, scaled by the spread its group names, or not at all where t
 absent under `NotApplicable`); the observation's reading is its rows' readings summed with their weights
 (`CompiledFactor.observed`). The exact Gaussian Strategy reads plain factors only.
 
+**Centring** (E10): a factor declared `Orthogonal` has its effects constrained to average to zero over each of its
+constituents' levels, its correlation over its levels Pi (`declarations.Orthogonal`), set once the factors are
+compiled; a `Raw` one has none.
+
 **The drop rule** (§2.3), applied once per compilation:
 - an ordered part at one level among the units the factor applies to drops out of the factor's tuple, not the
   factor (on a design at one V, consumer's factors keep their curves over size); a shifted part's level is its
   coordinate in its group, since the groups' offsets move them apart;
 - a factor whose units fall into fewer than two classes is left out, a unit the factor does not apply to counting as
-  a class of its own (a depth of the arm tree with one applicable arm still adds its shift to that arm);
-- factors with one structure (the partition, kernels and spread grouping, `_signature`) whose sum is again a factor
+  a class of its own (a depth of the arm tree with one applicable arm still adds its shift to that arm), and so is an
+  orthogonal factor whose Pi has rank 0, as adding no direction beyond its constituents;
+- factors with one structure (the partition, kernels, spread grouping and Pi, `_signature`) whose sum is again a factor
   of that structure (`_sums_to_one`: no covariance between spread groups) are merged into one compiled factor, the first main factor among them or else the first declared, which carries the others' names
   (`CompiledFactor.merged`): the comparisons see only their sum, so kept apart they would take a share of the spread
   each and leave the sampler a ridge between them (consumer's `concept.draws:topic`, which was `topic`). One share per
@@ -51,7 +56,7 @@ import scipy.sparse as sp
 from epistemetry._shape import Float, Int
 from epistemetry.models.declarations import (
     ABSENT, Composed, Composite, Declarations, Factor, Flat, Itself, Loading, Member, Nesting, Normal, Observation,
-    Part, Scale, ScaledSpread, ShiftedPart,
+    Orthogonal, Part, Raw, Scale, ScaledSpread, ShiftedPart,
 )
 from epistemetry.models._threads import one_blas_thread
 from epistemetry.models.kernels import Identity, Kernel
@@ -207,6 +212,10 @@ class CompiledFactor:
     scale_at: Float[np.ndarray, "S"]             #: the distinct coordinates the scale reads
     scale_of: Int[np.ndarray, "n"]               #: each row's in `scale_at`, -1 where it does not apply
     composition: Own | Readings                  #: how its rows make the observations' readings
+    centring: Raw | Orthogonal                   #: as declared
+    #: Pi over its levels for an orthogonal factor (`declarations.Orthogonal`), its correlation in place of the kernels'
+    #: identity; None for a raw one. Set by `Design.of`, which knows its constituents.
+    projection: Float[np.ndarray, "L L"] | None
     #: The declared factors of its structure compiled into it, in declaration order (`Design.of`): their names read it.
     merged: tuple[CompiledFactor, ...]
 
@@ -236,7 +245,10 @@ class CompiledFactor:
     def _correlation(self, a: Int[np.ndarray, "i"], b: Int[np.ndarray, "j"],
                      theta: Mapping[str, float]) -> Float[np.ndarray, "i j"]:
         """The product of its parts' kernels between levels `a` and levels `b` (a kernel is a function of each pair
-        of values, so this is the full correlation's block), each read where its shift puts the levels."""
+        of values, so this is the full correlation's block), each read where its shift puts the levels; Pi's block
+        for an orthogonal factor, whose kernels are the identity."""
+        if self.projection is not None:
+            return np.asarray(self.projection[np.ix_(a, b)])
         k = np.ones((len(a), len(b)))
         for kernel, v, shift in zip(self.kernels, self.values, self.shifts, strict=True):
             at = shift.at(v, theta=theta)
@@ -247,6 +259,8 @@ class CompiledFactor:
                          theta: Mapping[str, float]) -> Float[np.ndarray, "p"]:
         """The product of its parts' kernels between level `a[i]` and level `b[i]`, for each i: `_correlation`'s
         entries at those pairs, bit for bit (each kernel's `pairs`, multiplied in the same order)."""
+        if self.projection is not None:
+            return np.asarray(self.projection[a, b])
         k = np.ones(len(a))
         for kernel, v, shift in zip(self.kernels, self.values, self.shifts, strict=True):
             at = shift.at(v, theta=theta)
@@ -373,8 +387,9 @@ def _signature(f: CompiledFactor) -> Hashable:
     """What makes two factors the same random effect over these units: the partition, each part's kernel and what it
     reads at each level (its value and the offset moving it, in the partition's order; a part constant over the
     levels multiplies by 1, so a tuple with a constant part is its other parts' factor; and a factor of categorical
-    identities alone is the identity over its levels, so only its partition counts), the spreads' grouping, and the
-    scale with what it reads."""
+    identities alone is the identity over its levels, so only its partition counts), the spreads' grouping, the
+    scale with what it reads, and an orthogonal factor's Pi (rounded, in the partition's order): two factors over one
+    partition with different constituents are different effects, and a raw one is never an orthogonal one."""
     order = list(dict.fromkeys(int(k) for k in f.level_of if k >= 0))
     parts = []
     for kernel, v, ordered, shift in zip(f.kernels, f.values, f.ordered, f.shifts, strict=True):
@@ -392,9 +407,11 @@ def _signature(f: CompiledFactor) -> Hashable:
     if all(isinstance(k, Identity) and not o for k, o in zip(f.kernels, f.ordered, strict=True)) \
             and len({tuple(float(v[k]) for v in f.values) for k in order}) == len(order):
         parts = []
+    projection = None if f.projection is None else \
+        tuple((np.round(f.projection[np.ix_(order, order)], 12) + 0.0).ravel().tolist())
     return (_canonical([int(k) for k in f.level_of]), frozenset(parts),
             _canonical([int(s) for s in f.spread_of]), f.scale,
-            tuple(None if k < 0 else float(f.scale_at[k]) for k in f.scale_of), f.composition.key())
+            tuple(None if k < 0 else float(f.scale_at[k]) for k in f.scale_of), f.composition.key(), projection)
 
 
 def _sums_to_one(f: CompiledFactor) -> bool:
@@ -429,12 +446,18 @@ def _row(of: Itself | Member) -> str:
     return "itself" if isinstance(of, Itself) else f"member {of.name!r}"
 
 
+def _rows(f: Factor | Composed,
+          resolved: Mapping[Itself | Member, Sequence[Mapping[str, str]]]) -> list[Mapping[str, str]]:
+    """`f`'s rows: its reads in turn, each over every observation (`resolved`, by the row it is)."""
+    return [r for read in f.reads for r in resolved[read.of]]
+
+
 def _compile_factor(f: Factor | Composed, declarations: Declarations,
                     resolved: Mapping[Itself | Member, Sequence[Mapping[str, str]]],
                     covariates: Sequence[Mapping[str, float]]) -> CompiledFactor:
-    """`f` over its rows: its reads in turn, each over every observation (`resolved`, by the row it is)."""
+    """`f` over its rows (`_rows`), its projection unset (`Design.of` sets it)."""
     n = len(covariates)
-    rows = [r for read in f.reads for r in resolved[read.of]]
+    rows = _rows(f, resolved)
     composition: Own | Readings = Own()
     if isinstance(f, Composed):
         composition = Readings(
@@ -499,7 +522,25 @@ def _compile_factor(f: Factor | Composed, declarations: Declarations,
         levels=tuple(levels), values=tuple(a.values([lv[k] for lv in levels]) for k, a in enumerate(kept)),
         shifts=shifts, level_of=level_of, spreads=tuple(spreads), spread_of=np.array(spread_of, dtype=np.int64),
         signed=isinstance(f.spread, Loading), scale=scale, scale_at=np.array(list(at), dtype=np.float64),
-        scale_of=np.array(scale_of, dtype=np.int64), composition=composition, merged=())
+        scale_of=np.array(scale_of, dtype=np.int64), composition=composition, centring=f.centring, projection=None,
+        merged=())
+
+
+def _centred(k: int, declared: Sequence[Factor | Composed], compiled: Sequence[CompiledFactor],
+             reads: Sequence[Hashable], resolved: Mapping[Itself | Member, Sequence[Mapping[str, str]]]
+             ) -> CompiledFactor:
+    """Factor k with its projection (`declarations.Centring`). Its constituents are the declared factors whose
+    attributes are a proper subset of its own and which read the same rows (one composition, `reads` each factor's
+    key): the functional ANOVA's hierarchy over what is declared, whatever the drop rule then keeps or merges."""
+    f, c = declared[k], compiled[k]
+    mine = {p.attribute for p in f.parts}
+    constituents = [g.level_of for d, g, key in zip(declared, compiled, reads, strict=True)
+                    if {p.attribute for p in d.parts} < mine and key == reads[k]]
+    try:
+        projection = f.centring.projection(level_of=c.level_of, rows=_rows(f, resolved), constituents=constituents)
+    except ValueError as e:
+        raise ValueError(f"factor {f.name!r}: {e}") from None
+    return replace(c, projection=projection)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -568,7 +609,12 @@ class Design:
         rows = every[:n]
         covariates = [o.covariates for o in observations]
         compiled = [_compile_factor(f, declarations, resolved, covariates) for f in declarations.factors]
-        separating = [c for c in compiled if len(set(_canonical([int(k) for k in c.level_of]))) >= 2]
+        reads = [c.composition.key() for c in compiled]
+        compiled = [_centred(k, declarations.factors, compiled, reads, resolved) for k in range(len(compiled))]
+        # Fewer than two classes separates nothing; nor does an orthogonal factor with no direction beyond its
+        # constituents (Pi of rank 0, E10).
+        separating = [c for c in compiled if len(set(_canonical([int(k) for k in c.level_of]))) >= 2
+                      and (c.projection is None or np.trace(c.projection) > 0.5)]
         left_out = tuple(c.name for c in compiled if not any(c is s for s in separating))
         alike: dict[Hashable, list[CompiledFactor]] = {}
         for c in separating:                     # a factor whose sum with its like is no factor merges with none
@@ -734,6 +780,8 @@ def _level_components(f: CompiledFactor, reference: Mapping[str, float]) -> Int[
     from scipy.sparse.csgraph import connected_components
 
     n = len(f.levels)
+    if f.projection is not None:                 # Pi relates the levels its non-zeros join
+        return np.asarray(connected_components(csr_matrix(f.projection != 0), directed=False)[1], dtype=np.int64)
     identity = [k for k, kernel in enumerate(f.kernels) if isinstance(kernel, Identity)]
     other = [k for k in range(len(f.kernels)) if k not in identity]
     if identity:
@@ -851,9 +899,10 @@ class FoldCheapest:
 
 class _CellPairs(NamedTuple):
     """The pairs of latent cells a carried factor can relate: both cells read it, at equal values of its identity
-    parts. Every other pair's covariance is exactly zero (a cell the factor does not apply to reads it with weight 0,
-    and an identity kernel is 0 between unequal values while every kernel is finite), so adding the factor at these
-    pairs alone adds what its whole `cross` adds, bit for bit. Each pair's row and column cell, its entry in the cells'
+    parts (an orthogonal factor's: at levels its Pi joins). Every other pair's covariance is exactly zero (a cell the
+    factor does not apply to reads it with weight 0, an identity kernel is 0 between unequal values while every kernel
+    is finite, and Pi is 0 between levels it does not join), so adding the factor at these pairs alone adds what its
+    whole `cross` adds, bit for bit. Each pair's row and column cell, its entry in the cells'
     covariance (row-major, ascending), and its levels as one of the distinct level pairs (`level_row`, `level_col`)."""
 
     row: Int[np.ndarray, "P"]
@@ -872,7 +921,9 @@ def _cell_pairs(f: CompiledFactor, representative: Int[np.ndarray, "c"]) -> _Cel
     lv = f.level_of[representative]
     on = np.flatnonzero(lv >= 0)
     identity = [k for k, kernel in enumerate(f.kernels) if isinstance(kernel, Identity)]
-    if identity and on.size:
+    if f.projection is not None:                 # Pi relates unequal levels: group by the levels it joins
+        group = _level_components(f, {})[lv[on]]
+    elif identity and on.size:
         codes = [np.asarray(np.unique(f.values[k][lv[on]], return_inverse=True)[1], dtype=np.int64).reshape(-1)
                  for k in identity]
         group = _unique_rows(np.column_stack(codes))[1]

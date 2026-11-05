@@ -16,6 +16,9 @@ a level) and generalised:
   (tying). A loading is a grouped spread that may be negative: each group's signed weight on a shared factor (the
   panel-evaluation spec's instruments, each with its loading on the items' quality). An ordered part may be shifted: each group of units reads its coordinate moved by the group's own offset,
   a hyperparameter under a normal prior (consumer's venues along shared size curves).
+- **Centring** is declared per factor (E10): `Raw`, centred at zero and free to overlap its constituents, or
+  `Orthogonal`, its effects averaging to zero over each constituent's levels under stated weights (a level's rows,
+  or its distinct units of an attribute), the functional ANOVA's decomposition.
 - **Fixed effects** are design columns with a required prior (§2.6).
 - **Reads**: an observation may read several units (a Bradley-Terry verdict reads its two items, with weights +1 and
   -1), declared per factor as which rows it reads and with what weight (brms's `mm()`). A plain `Factor` reads its
@@ -37,7 +40,7 @@ from typing import Protocol, runtime_checkable
 import numpy as np
 
 from epistemetry._shape import Float
-from epistemetry.models.kernels import Coordinate, Kernel, Log2
+from epistemetry.models.kernels import Coordinate, Identity, Kernel, Log2
 
 #: The level an observation without an attribute has; no recorded or implied level may spell it.
 ABSENT = "absent"
@@ -542,15 +545,110 @@ class ShiftedPart:
         return f"{self.offsets}[{self.by}={group}]"
 
 
+@runtime_checkable
+class UnitWeight(Protocol):
+    """How much a level's rows weigh in an orthogonal factor's averages (`Orthogonal`)."""
+
+    def of(self, rows: Sequence[Mapping[str, str]]) -> float:
+        """The weight of a level read by `rows` (each a resolved row's levels)."""
+        ...
+
+
+@dataclass(frozen=True, kw_only=True)
+class PerRow:
+    """Each row the factor reads counts once: a level weighs its count of rows."""
+
+    def of(self, rows: Sequence[Mapping[str, str]]) -> float:
+        return float(len(rows))
+
+
+@dataclass(frozen=True, kw_only=True)
+class PerDistinct:
+    """A level weighs its count of distinct values of `attribute` among its rows: an item read by many verdicts
+    counts once (E10 amended: the average is over the rated items, not the comparisons)."""
+
+    attribute: str
+
+    def of(self, rows: Sequence[Mapping[str, str]]) -> float:
+        held = {r[self.attribute] for r in rows}
+        if ABSENT in held:
+            raise ValueError(f"a level is weighed per distinct {self.attribute!r}, which a row it reads does not "
+                             "record")
+        return float(len(held))
+
+
+@runtime_checkable
+class Centring(Protocol):
+    def projection(self, *, level_of: np.ndarray, rows: Sequence[Mapping[str, str]],
+                   constituents: Sequence[np.ndarray]) -> Float[np.ndarray, "L L"] | None:
+        """Pi over the factor's levels, its covariance's factor beside the kernels' (None for none): `level_of` each
+        row's level (-1 where the factor does not apply), `rows` their levels, `constituents` each constituent
+        factor's level per row, over the same rows."""
+        ...
+
+
+@dataclass(frozen=True, kw_only=True)
+class Raw:
+    """Centred at zero with no constraint: a joint factor overlaps its constituents' span, the levels exchangeable
+    draws whose average is the constituents' to explain."""
+
+    def projection(self, *, level_of: np.ndarray, rows: Sequence[Mapping[str, str]],
+                   constituents: Sequence[np.ndarray]) -> Float[np.ndarray, "L L"] | None:
+        return None
+
+
+@dataclass(frozen=True, kw_only=True)
+class Orthogonal:
+    """The factor's effects average to zero over every level of each constituent, the averages weighted by `weights`
+    (the functional ANOVA's decomposition; Durrande et al. 2013, Lu, Boukouvalas and Hensman 2022): conditioning on
+    B^T W beta = 0, B the constant and each constituent's level indicators over its levels, W each level's weight,
+    gives the covariance sigma^2 Pi with Pi the projector onto null(B^T W) (at an identity kernel). The constituents
+    are the constant and every declared factor whose attributes are a proper subset of its own, read over the same
+    rows (`models.lgm.Design.of`). A level no unit holds is not a level, so a combination nobody made is not
+    constrained. Its parts are categorical identities, unshifted, at one plain spread: what makes Pi the whole
+    covariance's correlation."""
+
+    weights: PerRow | PerDistinct
+
+    def projection(self, *, level_of: np.ndarray, rows: Sequence[Mapping[str, str]],
+                   constituents: Sequence[np.ndarray]) -> Float[np.ndarray, "L L"] | None:
+        levels = int(level_of.max()) + 1 if level_of.size else 0
+        if not levels:
+            return np.zeros((0, 0))
+        at: list[list[Mapping[str, str]]] = [[] for _ in range(levels)]
+        for r, lv in zip(rows, level_of.tolist(), strict=True):
+            if lv >= 0:
+                at[lv].append(r)
+        w = np.array([self.weights.of(a) for a in at], dtype=np.float64)
+        columns = [np.ones((levels, 1))]
+        on = level_of >= 0
+        for g in constituents:
+            both = on & (g >= 0)
+            pairs = np.unique(np.column_stack([level_of[both], g[both]]), axis=0)
+            if len(np.unique(pairs[:, 0])) != len(pairs):
+                raise AssertionError("a constituent's level is not a function of the factor's: its attributes are "
+                                     "not a subset of the factor's")
+            held, column = np.unique(pairs[:, 1], return_inverse=True)
+            b = np.zeros((levels, len(held)))
+            b[pairs[:, 0], np.asarray(column).reshape(-1)] = 1.0
+            columns.append(b)
+        a = (np.hstack(columns) * w[:, None]).T             # B^T W
+        _, s, vt = np.linalg.svd(a, full_matrices=True)
+        rank = int(np.sum(s > max(a.shape) * np.finfo(np.float64).eps * (s.max() if s.size else 0.0)))
+        null = vt[rank:].T
+        return np.asarray(null @ null.T)
+
+
 @dataclass(frozen=True, kw_only=True)
 class Factor:
     """A declared tuple of attributes (spec §2.3): a main factor is a tuple of one, a joint factor of several, centred
     at zero with its own spread and no constituents added for it. Its covariance over its levels is the product of
-    its parts' kernels, scaled by its spread."""
+    its parts' kernels, scaled by its spread, and constrained by its centring (`Raw` or `Orthogonal`)."""
 
     name: str
     parts: tuple[Part | ShiftedPart, ...]
     spread: Spread | GroupedSpread | ScaledSpread | Loading
+    centring: Raw | Orthogonal
 
     def __post_init__(self) -> None:
         if not self.parts:
@@ -559,6 +657,20 @@ class Factor:
         twice = sorted({n for n in names if names.count(n) > 1})
         if twice:
             raise ValueError(f"factor {self.name!r} names attribute(s) {twice} twice among its parts")
+        if isinstance(self.centring, Orthogonal):
+            # Pi is the correlation only where the kernels' product is the identity over the levels and one spread
+            # scales every reading; anything else would need Pi K Pi and a spread per group.
+            shifted = [p.attribute for p in self.parts if isinstance(p, ShiftedPart)]
+            if shifted:
+                raise ValueError(f"factor {self.name!r} is orthogonal, and shifts {shifted}: its parts must be "
+                                 "unshifted categorical identities")
+            kernels = [p.attribute for p in self.parts if not isinstance(p.kernel, Identity)]
+            if kernels:
+                raise ValueError(f"factor {self.name!r} is orthogonal, and places a kernel other than Identity on "
+                                 f"{kernels}")
+            if not isinstance(self.spread, Spread):
+                raise ValueError(f"factor {self.name!r} is orthogonal, and its spread is a "
+                                 f"{type(self.spread).__name__}: it needs one plain Spread")
 
     @property
     def main(self) -> bool:
@@ -684,6 +796,10 @@ class Composed:
     @property
     def main(self) -> bool:
         return self.factor.main
+
+    @property
+    def centring(self) -> Raw | Orthogonal:
+        return self.factor.centring
 
     @property
     def hyperparameters(self) -> tuple[str, ...]:
@@ -881,7 +997,7 @@ def _ordered_implications(implications: Sequence[Implication],
 class Declarations:
     """A model's declarations, validated once: every name they use is declared, implications are acyclic and each
     attribute implied once, kernels suit their attributes, a shift moves an ordered attribute by a categorical one,
-    and each family of offsets is one shift."""
+    each family of offsets is one shift, and an orthogonal factor's weights read a declared attribute."""
 
     attributes: tuple[Categorical | Ordered, ...]
     implications: tuple[Implied | Tree, ...]
@@ -944,6 +1060,10 @@ class Declarations:
                                          f"and {(p.attribute, p.by, p.prior)} in factor {f.name!r}")
             for a in f.spread.reads:
                 known(a, f"factor {f.name!r}'s spread")
+            # An orthogonal factor's parts are categorical already: it places only Identity, which refuses an ordered
+            # attribute above.
+            if isinstance(f.centring, Orthogonal) and isinstance(f.centring.weights, PerDistinct):
+                known(f.centring.weights.attribute, f"factor {f.name!r}'s weights")
             if isinstance(f.spread, ScaledSpread):
                 try:
                     f.spread.scale.check(attribute[f.spread.scale.attribute].coordinate)

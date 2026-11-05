@@ -99,6 +99,7 @@ files = [
     "tests/test_models_mixture.py",
     "tests/test_models_lme4_reference.py",
     "tests/test_models_loading.py",
+    "tests/test_models_orthogonal.py",
     "tests/test_panel_fit.py",
     "tests/data/lme4/make_cases.py",
     "tests/test_viz_slice.py",
