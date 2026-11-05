@@ -221,14 +221,23 @@ def test_choose_refuses_a_batch_of_nothing_and_returns_nothing_from_no_candidate
     assert choose(f, target, [], 3) == ()
 
 
-def _rich_posterior() -> tuple[ComparisonData[str, str], Posterior[str, str]]:
+#: For a test whose claim holds for any draws (a refusal of an unrated item): the sampler only has to run.
+TINY = Sampling(chains=1, warmup=20, draws=8, target_accept=0.9, max_depth=10)
+Rich = tuple[ComparisonData[str, str], Posterior[str, str]]
+
+
+@pytest.fixture(scope="module")
+def rich() -> Rich:
+    """Eight items, 400 judgments, sampled once for the module rather than by each of its eight tests. Its size is
+    the top-k test's, which misses the 24-of-25 standard at every size tried (see it); the percentile curvature
+    check alone passes 25/25, its fault caught 25/25, down to one chain of 100."""
     cs, _ = simulate(np.random.default_rng(11), 8, ((0.3, 0.0, 9),), 400, sq=0.4)
     data = data_of(cs, 8, 1)
     return data, sampled(data, Sampling(chains=2, warmup=300, draws=300, target_accept=0.9, max_depth=10))
 
 
-def test_the_percentile_level_is_the_mean_half_width_of_the_draws() -> None:
-    data, post = _rich_posterior()
+def test_the_percentile_level_is_the_mean_half_width_of_the_draws(rich: Rich) -> None:
+    data, post = rich
     items = data.items
     _, d = post.percentile_draws(0, items)
     lo, hi = np.percentile(d, [2.5, 97.5], axis=0)
@@ -236,31 +245,34 @@ def test_the_percentile_level_is_the_mean_half_width_of_the_draws() -> None:
     assert abs(got - float(np.mean((hi - lo) / 2))) < 1e-12
 
 
-def test_the_percentile_level_agrees_with_the_curvature_where_the_data_are_plentiful() -> None:
-    data, post = _rich_posterior()
+def test_the_percentile_level_agrees_with_the_curvature_where_the_data_are_plentiful(rich: Rich) -> None:
+    data, post = rich
     target = PercentileVariance(instrument="instrument0", items=data.items)
     mode = level(fit(data), target)
     assert 0.6 < target.posterior_level(post) / mode < 1.6
 
 
-def test_the_top_k_level_is_the_expected_misordered_pairs_of_the_draws() -> None:
-    data, post = _rich_posterior()
+def test_the_top_k_level_is_the_expected_misordered_pairs_of_the_draws(rich: Rich) -> None:
+    data, post = rich
     items, k = data.items, 3
     q = post.quality_draws(0, items)
     order = np.argsort(-q.mean(axis=0), kind="stable")
     expect = sum(float(np.mean(q[:, j] > q[:, i])) for i in order[:k] for j in order[k:])
     assert abs(TopKMisorder(instrument="instrument0", items=items, k=k).posterior_level(post) - expect) < 1e-12
     mode = level(fit(data), TopKMisorder(instrument="instrument0", items=items, k=k))
+    # Over the store's seed 11 and 24 others (2026-11-05) this ratio passes 23/25 (0.95 to 2.28), and a posterior
+    # twice too wide about its means is caught 20/25; neither rate moves with the sampler (one chain of 50 to two of
+    # 300), so the misses are the stores' and the size is kept.
     assert 0.5 < expect / mode < 2.0
 
 
-def test_a_level_is_infinite_while_an_item_is_unrated() -> None:
+def test_a_level_is_infinite_while_an_item_is_unrated(rich: Rich) -> None:
     """An item the instrument never compared (another did) is not one whose rating is uncertain but one that
     has none, so no level is met. So is an instrument the fit has not seen."""
-    data, post = _rich_posterior()
+    data, post = rich
     cs = [Comparison(0, a, b, 1.0, 0.0, 0.0) for a, b in ((0, 1), (1, 2), (2, 3), (0, 3))]
     cs += [Comparison(1, a, b, 1.0, 0.0, 0.0) for a, b in ((3, 4), (4, 5), (5, 0))]   # rated by the other only
-    sparse = sampled(data_of(cs, 6, 2), Sampling(chains=2, warmup=200, draws=200, target_accept=0.9, max_depth=10))
+    sparse = sampled(data_of(cs, 6, 2), TINY)
     items = tuple(f"item{i:03d}" for i in range(6))            # items 4 and 5 are unrated
     assert PercentileVariance(instrument="instrument0", items=items).posterior_level(sparse) == math.inf
     assert TopKMisorder(instrument="instrument0", items=items, k=2).posterior_level(sparse) == math.inf
@@ -272,8 +284,8 @@ def _uniform(n: int) -> np.ndarray:
     return np.full((1, n), 1.0 / n)
 
 
-def test_a_percentile_loss_is_the_mean_weighted_variance() -> None:
-    data, post = _rich_posterior()
+def test_a_percentile_loss_is_the_mean_weighted_variance(rich: Rich) -> None:
+    data, post = rich
     t = PercentileVariance(instrument="instrument0", items=data.items)
     x = t.loss_draws(post)
     assert x.shape == (post.n_draws, len(data.items))
@@ -285,8 +297,8 @@ def test_a_percentile_loss_is_the_mean_weighted_variance() -> None:
     assert abs(float(t.losses(x, w[None])[0]) - expect) < 1e-12
 
 
-def test_a_top_k_loss_is_the_expected_misorders_under_the_weights() -> None:
-    data, post = _rich_posterior()
+def test_a_top_k_loss_is_the_expected_misorders_under_the_weights(rich: Rich) -> None:
+    data, post = rich
     t = TopKMisorder(instrument="instrument0", items=data.items, k=3)
     q = t.loss_draws(post)
     assert abs(float(t.losses(q, _uniform(post.n_draws))[0]) - t.posterior_level(post)) < 1e-12
@@ -297,8 +309,8 @@ def test_a_top_k_loss_is_the_expected_misorders_under_the_weights() -> None:
     assert abs(float(t.losses(q, w[None])[0]) - expect) < 1e-12
 
 
-def test_a_level_reading_is_the_posterior_level_with_a_batch_means_error() -> None:
-    data, post = _rich_posterior()
+def test_a_level_reading_is_the_posterior_level_with_a_batch_means_error(rich: Rich) -> None:
+    data, post = rich
     for t in (PercentileVariance(instrument="instrument0", items=data.items),
               TopKMisorder(instrument="instrument0", items=data.items, k=3)):
         r = level_reading(post, t)
@@ -310,7 +322,7 @@ def test_a_level_reading_is_the_posterior_level_with_a_batch_means_error() -> No
 def test_an_unrated_item_is_named_and_its_level_is_infinite() -> None:
     cs = [Comparison(0, a, b, 1.0, 0.0, 0.0) for a, b in ((0, 1), (1, 2), (2, 3), (0, 3))]
     cs += [Comparison(1, a, b, 1.0, 0.0, 0.0) for a, b in ((3, 4), (4, 5), (5, 0))]   # rated by the other only
-    post = sampled(data_of(cs, 6, 2), Sampling(chains=2, warmup=200, draws=200, target_accept=0.9, max_depth=10))
+    post = sampled(data_of(cs, 6, 2), TINY)
     t = PercentileVariance(instrument="instrument0", items=tuple(f"item{i:03d}" for i in range(6)))
     assert not covers(post, t)
     with pytest.raises(Unrated, match="item004"):
@@ -318,8 +330,8 @@ def test_an_unrated_item_is_named_and_its_level_is_infinite() -> None:
     assert level_reading(post, t) == Reading(math.inf, 0.0)
 
 
-def test_target_diagnostics_read_only_the_target_draws() -> None:
-    data, post = _rich_posterior()
+def test_target_diagnostics_read_only_the_target_draws(rich: Rich) -> None:
+    data, post = rich
     d = target_diagnostics(post, PercentileVariance(instrument="instrument0", items=data.items))
     assert d.r_hat_worst.startswith("target") and d.ess_worst.startswith("target")
     assert d.divergences == post.divergences
@@ -378,8 +390,10 @@ def test_contrast_variance_scores_as_the_dense_posterior_does() -> None:
 
 
 def test_a_contrast_level_is_the_weighted_half_width_of_the_draws() -> None:
-    data, _ = factor_store(n=300)
-    post = sampled(data, Sampling(chains=2, warmup=300, draws=300, target_accept=0.9, max_depth=10))
+    """An identity, so any posterior shows it. At 100 judgments and one chain of 20 draws it passed on 25 of 25
+    `factor_store` seeds (0, 200-223), and half-widths averaged without the factors' weights failed 25 of 25."""
+    data, _ = factor_store(n=100)
+    post = sampled(data, Sampling(chains=1, warmup=50, draws=20, target_accept=0.9, max_depth=10))
     target = ContrastVariance(instrument=INST, items=data.items, contrasts=CONTRASTS)
     x = target.loss_draws(post)
     assert x.shape == (post.n_draws, 4)
