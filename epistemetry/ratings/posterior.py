@@ -31,6 +31,8 @@ from scipy.special import expit
 from epistemetry.models.posterior import Sampling
 from epistemetry.models.posterior import sample as sample_latent
 from epistemetry.ratings.candidate import Candidate
+from epistemetry.ratings import main_effects
+from epistemetry.ratings.main_effects import Weighting
 from epistemetry.ratings.pairwise import (
     RESIDUAL,
     TERMS,
@@ -316,6 +318,12 @@ class Posterior(Generic[Item, Instrument]):
         levels = self.model.levels[factor]
         labels = tuple(sorted(levels, key=levels.__getitem__))
         return labels, self._eff[:, [levels[lv] for lv in labels]]
+
+    def main_effect_draws(self, factor: str, *, over: str, weighting: Weighting) -> tuple[tuple[str, ...], np.ndarray]:
+        """A quality factor's levels, and its main effect at each under every draw, its interactions with attribute
+        `over` averaged out under `weighting` (`ratings.main_effects`)."""
+        return main_effects.draws(model=self.model, decomposition=self.data.decomposition, effects=self._eff,
+                                  spreads=self._spreads, factor=factor, over=over, weighting=weighting)
 
     def residual_draws(self) -> np.ndarray:
         """epsilon: each item's quality beyond its levels' effects, under every draw."""

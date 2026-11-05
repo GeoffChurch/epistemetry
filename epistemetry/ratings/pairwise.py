@@ -196,6 +196,10 @@ class Decomposition:
         """One row per item, its own level of the item as the comparison model's members record it."""
         return [Observation(levels={_ITEM: str(t), **r}, covariates={}) for t, r in enumerate(self.levels)]
 
+    def resolved(self) -> tuple[Mapping[str, str], ...]:
+        """Each item's level of every declared attribute: recorded, absent or implied."""
+        return self.declarations().resolve(self._items())
+
     def declarations(self) -> Declarations:
         """The items' attributes and the quality factors as declarations, without the model's own terms."""
         return Declarations(attributes=self._attributes(), implications=self.implications, nestings=self.nestings,
