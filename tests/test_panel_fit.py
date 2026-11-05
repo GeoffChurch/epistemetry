@@ -667,6 +667,9 @@ def test_two_camps_are_conflict_and_a_scatter_is_difficulty() -> None:
 
 
 def test_a_panel_with_no_persistent_structure_reports_conflict_not_identified() -> None:
+    # Seed robustness (2026-11-05, 25 other seeds): 24 pass at this size (and at 1,000 steps), 23 at 1,000 items or with
+    # 3 folds, 22 at 600 items, so this size is the smallest that holds the suite's 24 of 25 and is kept. A panel with
+    # camps fails it on all 25.
     y, _, scatter = _camps_and_scatter(np.random.default_rng(20), camps=False)
     n = y.shape[1]
     fit = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((n, 0)), scales=_exact(len(y))), model=FULL_RESIDUAL, orientation=SUM,
@@ -928,9 +931,13 @@ FAMILY_RESIDUAL = pf.Model(residual=1, families=FAMILIES, noise=FULL.noise, diff
 
 
 def test_with_families_declared_conflict_recovers_camps_that_cross_them() -> None:
-    y, camp, scatter = _families_panel(np.random.default_rng(32), camps=True, items=2000)
+    # A panel with no camps fails it on 25 of 25 seeds at every size tried. Correct code passes 22 of 25 at 600 items
+    # (3 folds), 25 at 800 (2 folds, 1,000 steps), and 25 at this size, one step up; at its former 2,000 items, 5 folds
+    # and 2,000 steps it passed only 23 (2026-11-05).
+    y, camp, scatter = _families_panel(np.random.default_rng(32), camps=True, items=1000)
     fit = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((y.shape[1], 0)), scales=_exact(len(y))), model=FAMILY_RESIDUAL, orientation=SUM,
-                 identification=HELD, starts=ONE_START, support=SUPPORT, max_iterations=2000, tolerance=1e-6)
+                 identification=pf.HeldOutItems(folds=3, seed=0), starts=ONE_START, support=SUPPORT, max_iterations=1000,
+                 tolerance=1e-6)
     ident = fit.identification()
     assert ident is not None and ident.identified
     v = fit.verdict(level=0.9)
@@ -1083,6 +1090,9 @@ def test_the_log_posterior_s_gradient_is_exact(model: pf.Model, covariates: int,
 
 
 def test_a_short_posterior_agrees_with_the_mode_and_reports_its_diagnostics() -> None:
+    # Seed robustness (2026-11-05, 25 other seeds, the sampler's seed with the panel's): 19 pass at this size, 20 at 30
+    # warmup / 30 draws, 16 at 30 items, below the suite's 24 of 25; every failure is the scores' correlation with the
+    # mode's (> 0.95). Kept at these seeds and this size, not shrunk. A gate that passes anything fails it on all 25.
     rng = np.random.default_rng(24)
     y, q, *_ = _simulate(rng, instruments=5, items=40, residual=np.array([0.5, 0.5, 0.0, -0.5, -0.5]))
     panel = pf.Panel.of(scores=y, covariates=np.zeros((40, 0)), scales=_exact(len(y)))
