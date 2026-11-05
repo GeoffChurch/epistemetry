@@ -20,7 +20,11 @@ SMALL = Sampling(chains=2, warmup=400, draws=400, target_accept=0.9, max_depth=1
 
 @pytest.fixture(scope="module")
 def factors_post():  # type: ignore[no-untyped-def]
-    data, truth = factor_store()
+    """400 comparisons, not `factor_store`'s 1500: its readers' claims held on 25 of 25 sampler seeds at 400 (and
+    at 200 draws a chain); at 200 comparisons the residual share's prior mass stayed under 0.8 on 19 of 25. Level
+    columns read in reverse fail the coverage, and a prior mass taken over the posterior's own draws fails the
+    residual share's, on 25 of 25 (fault-injected 2026-11-05)."""
+    data, truth = factor_store(n=400)
     return data, truth, sampled(data, SMALL)
 
 
@@ -77,9 +81,14 @@ def test_adding_a_null_factor_leaves_the_other_contrasts() -> None:
     prior share: over three factors instead of two, each one's prior share of the rest goes
     from Beta(1, 1) to Beta(1, 2), the factors' median spreads fall (0.71 to 0.65) and the
     residual's rises (0.40 to 0.44), and the level contrasts are less pinned down. At this
-    test's SMALL sampling, re-seeding alone moves a width ratio to between 0.78 and 1.04."""
-    one, _ = factor_store()
-    two, _ = factor_store(noise=True)
+    test's SMALL sampling, re-seeding alone moves a width ratio to between 0.78 and 1.04.
+
+    The means are asserted on 400 comparisons, not 1500 (the widths above were measured on 1500): they held on 25 of
+    25 sampler seeds at 400, 22 of 25 at 200, and a's level columns read out of order once a third factor is added
+    fails it on 25 of 25 (fault-injected 2026-11-05). Making the null factor an alias of b is not such a fault: the
+    model merges factors that always change together, and it passed 25 of 25."""
+    one, _ = factor_store(n=400)
+    two, _ = factor_store(n=400, noise=True)
     p1, p2 = sampled(one, SMALL), sampled(two, SMALL)
     ratios = {}
     for name in ("a", "b"):
@@ -104,8 +113,8 @@ def test_a_share_the_data_cannot_see_keeps_its_prior_mass() -> None:
 
 
 def test_a_share_the_data_determine_has_little_prior_mass(factors_post) -> None:  # type: ignore[no-untyped-def]
-    """On 1500 comparisons the data pin the residual's share down: its interval holds
-    little of the prior (measured 0.375)."""
+    """On 400 comparisons the data pin the residual's share down: its interval holds
+    little of the prior (measured 0.467; 0.25 on 1500)."""
     data, _, post = factors_post
     mass = post.share_prior_mass()
     assert len(mass) == 1 + len(tuple(f.name for f in data.decomposition.factors))
