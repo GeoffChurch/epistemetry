@@ -628,7 +628,7 @@ class CentredCurvature:
     @cached_property
     def inverse_diagonal(self) -> Float[np.ndarray, "n"]:
         """The covariance's diagonal: scale^2 times H^-1's on an identity column, and on an orthogonal factor's
-        columns C exactly, Pi D_C (H^-1)_CC D_C Pi."""
+        columns C exactly, M_C D_C (H^-1)_CC D_C M_C."""
         out = np.asarray(self.scale ** 2 * self.curvature.inverse_diagonal)
         for cols in self.centring.blocks:
             unit = np.zeros((len(self.scale), len(cols)))

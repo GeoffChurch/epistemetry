@@ -35,7 +35,7 @@ import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import Protocol, runtime_checkable
+from typing import NamedTuple, Protocol, runtime_checkable
 
 import numpy as np
 
@@ -577,11 +577,36 @@ class PerDistinct:
         return float(len(held))
 
 
+class Projection(NamedTuple):
+    """An orthogonal factor's correlation over its levels, `gain` times `projector` Pi, the projector onto the
+    directions its constituents leave. The gain is 1 / tr(W Pi), W the levels' weights normalised to sum to 1, so the
+    spread's square is the prior's expected weighted mean square of the effects (their weighted variance: the constant
+    is a constituent), as a raw factor's is to within its levels' weights' sum of squares. Without it the spread
+    overstates the effects' variance by about L / rank, which inflates the total the prior divides and with it every
+    other factor's spread (measured on consumer's store, 2026-11-05: up to 24 times). At rank 0 the gain is 0."""
+
+    projector: Float[np.ndarray, "L L"]
+    gain: float
+
+    @property
+    def correlation(self) -> Float[np.ndarray, "L L"]:
+        return self.gain * self.projector
+
+    @property
+    def root(self) -> Float[np.ndarray, "L L"]:
+        """M with M M^T the correlation: sqrt(gain) Pi, Pi being symmetric and idempotent."""
+        return math.sqrt(self.gain) * self.projector
+
+    @property
+    def rank(self) -> float:
+        return float(np.trace(self.projector))
+
+
 @runtime_checkable
 class Centring(Protocol):
     def projection(self, *, level_of: np.ndarray, rows: Sequence[Mapping[str, str]],
-                   constituents: Sequence[np.ndarray]) -> Float[np.ndarray, "L L"] | None:
-        """Pi over the factor's levels, its covariance's factor beside the kernels' (None for none): `level_of` each
+                   constituents: Sequence[np.ndarray]) -> Projection | None:
+        """The factor's correlation over its levels in place of the kernels' (None for none): `level_of` each
         row's level (-1 where the factor does not apply), `rows` their levels, `constituents` each constituent
         factor's level per row, over the same rows."""
         ...
@@ -593,7 +618,7 @@ class Raw:
     draws whose average is the constituents' to explain."""
 
     def projection(self, *, level_of: np.ndarray, rows: Sequence[Mapping[str, str]],
-                   constituents: Sequence[np.ndarray]) -> Float[np.ndarray, "L L"] | None:
+                   constituents: Sequence[np.ndarray]) -> Projection | None:
         return None
 
 
@@ -602,7 +627,8 @@ class Orthogonal:
     """The factor's effects average to zero over every level of each constituent, the averages weighted by `weights`
     (the functional ANOVA's decomposition; Durrande et al. 2013, Lu, Boukouvalas and Hensman 2022): conditioning on
     B^T W beta = 0, B the constant and each constituent's level indicators over its levels, W each level's weight,
-    gives the covariance sigma^2 Pi with Pi the projector onto null(B^T W) (at an identity kernel). The constituents
+    gives a covariance proportional to Pi, the projector onto null(B^T W) (at an identity kernel), scaled so sigma^2
+    is the effects' expected weighted variance (`Projection`). The constituents
     are the constant and every declared factor whose attributes are a proper subset of its own, read over the same
     rows (`models.lgm.Design.of`). A level no unit holds is not a level, so a combination nobody made is not
     constrained. Its parts are categorical identities, unshifted, at one plain spread: what makes Pi the whole
@@ -611,10 +637,10 @@ class Orthogonal:
     weights: PerRow | PerDistinct
 
     def projection(self, *, level_of: np.ndarray, rows: Sequence[Mapping[str, str]],
-                   constituents: Sequence[np.ndarray]) -> Float[np.ndarray, "L L"] | None:
+                   constituents: Sequence[np.ndarray]) -> Projection | None:
         levels = int(level_of.max()) + 1 if level_of.size else 0
         if not levels:
-            return np.zeros((0, 0))
+            return Projection(projector=np.zeros((0, 0)), gain=0.0)
         at: list[list[Mapping[str, str]]] = [[] for _ in range(levels)]
         for r, lv in zip(rows, level_of.tolist(), strict=True):
             if lv >= 0:
@@ -636,7 +662,9 @@ class Orthogonal:
         _, s, vt = np.linalg.svd(a, full_matrices=True)
         rank = int(np.sum(s > max(a.shape) * np.finfo(np.float64).eps * (s.max() if s.size else 0.0)))
         null = vt[rank:].T
-        return np.asarray(null @ null.T)
+        pi = np.asarray(null @ null.T)
+        weighted = float(np.diag(pi) @ (w / w.sum()))
+        return Projection(projector=pi, gain=1.0 / weighted if null.shape[1] else 0.0)
 
 
 @dataclass(frozen=True, kw_only=True)

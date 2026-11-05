@@ -96,9 +96,11 @@ def test_on_a_balanced_grid_pi_is_the_anova_s() -> None:
     ab = d.factor("a:b")
     assert ab.levels == tuple((f"a{i}", f"b{j}") for i in range(3) for j in range(4))
     assert ab.projection is not None
-    assert np.allclose(ab.projection, np.kron(centring(3), centring(4)), rtol=0, atol=1e-12)
+    assert np.allclose(ab.projection.projector, np.kron(centring(3), centring(4)), rtol=0, atol=1e-12)
+    assert ab.projection.gain == pytest.approx(12 / 6)          # each level's weight 1/12, rank (3-1)(4-1)
     alone = design(("a", "b"), (joint("a", "a", centring=Orthogonal(weights=PerRow())),), rows).factor("a")
-    assert alone.projection is not None and np.allclose(alone.projection, centring(3), rtol=0, atol=1e-12)
+    assert alone.projection is not None
+    assert np.allclose(alone.projection.projector, centring(3), rtol=0, atol=1e-12)
 
 
 def test_the_covariance_averages_to_zero_over_each_constituent() -> None:
@@ -110,13 +112,15 @@ def test_the_covariance_averages_to_zero_over_each_constituent() -> None:
         d = design(("item", "a", "b"), (main("a"), main("b"), joint("a:b", "a", "b", centring=Orthogonal(weights=weights))),
                    rows)
         ab = d.factor("a:b")
-        pi = ab.projection
-        assert pi is not None
+        assert ab.projection is not None
+        pi = ab.projection.projector
         w = per_row(ab) if isinstance(weights, PerRow) else per_distinct(ab, rows, "item")
         bw = constraints(ab, w)
         assert np.allclose(bw @ pi, 0.0, atol=1e-12)
         assert np.allclose(pi, pi.T, atol=1e-14) and np.allclose(pi @ pi, pi, atol=1e-12)
         assert round(float(np.trace(pi))) == len(ab.levels) - np.linalg.matrix_rank(bw) > 0
+        # sigma^2 is the effects' expected weighted variance: tr(W K) = 1, W the weights normalised
+        assert (w / w.sum()) @ np.diag(ab.projection.correlation) == pytest.approx(1.0, abs=1e-12)
     cov = design(("item", "a", "b"), (main("a"), main("b"), joint("a:b", "a", "b", centring=Orthogonal(weights=PerRow()))),
                  rows).covariance({"a_sd": 0.0, "b_sd": 0.0, "a:b_sd": 1.3})
     assert np.trace(cov) > 1.0
@@ -153,7 +157,8 @@ def test_factors_merge_only_at_equal_pi() -> None:
                                     joint("a:b raw", "a", "b", centring=Raw())), rows)
     assert d.structure.factors == (("a",), ("b",), ("a:b", "a:b again"), ("a:b per item",), ("a:b raw",))
     by_row, by_item = d.factor("a:b").projection, d.factor("a:b per item").projection
-    assert by_row is not None and by_item is not None and not np.allclose(by_row, by_item, atol=1e-6)
+    assert by_row is not None and by_item is not None
+    assert not np.allclose(by_row.correlation, by_item.correlation, atol=1e-6)
 
 
 def test_what_an_orthogonal_factor_cannot_read_is_refused() -> None:
@@ -280,7 +285,7 @@ def test_one_row_per_item_gives_the_comparison_model_s_pi() -> None:
     compared = BradleyTerry.of(data, PRIORS).latent.design.factor("a:b")
     assert per_item.levels == compared.levels
     assert per_item.projection is not None and compared.projection is not None
-    assert np.allclose(per_item.projection, compared.projection, rtol=0, atol=1e-12)
+    assert np.allclose(per_item.projection.correlation, compared.projection.correlation, rtol=0, atol=1e-12)
 
 
 def test_the_evidence_s_gradient_is_its_derivative_with_an_orthogonal_factor() -> None:

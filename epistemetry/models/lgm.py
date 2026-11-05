@@ -9,8 +9,8 @@ absent under `NotApplicable`); the observation's reading is its rows' readings s
 (`CompiledFactor.observed`). The exact Gaussian Strategy reads plain factors only.
 
 **Centring** (E10): a factor declared `Orthogonal` has its effects constrained to average to zero over each of its
-constituents' levels, its correlation over its levels Pi (`declarations.Orthogonal`), set once the factors are
-compiled; a `Raw` one has none.
+constituents' levels, its correlation over its levels gain times Pi (`declarations.Projection`), set once the factors
+are compiled; a `Raw` one has none.
 
 **The drop rule** (§2.3), applied once per compilation:
 - an ordered part at one level among the units the factor applies to drops out of the factor's tuple, not the
@@ -19,7 +19,7 @@ compiled; a `Raw` one has none.
 - a factor whose units fall into fewer than two classes is left out, a unit the factor does not apply to counting as
   a class of its own (a depth of the arm tree with one applicable arm still adds its shift to that arm), and so is an
   orthogonal factor whose Pi has rank 0, as adding no direction beyond its constituents;
-- factors with one structure (the partition, kernels, spread grouping and Pi, `_signature`) whose sum is again a factor
+- factors with one structure (the partition, kernels, spread grouping and correlation, `_signature`) whose sum is again a factor
   of that structure (`_sums_to_one`: no covariance between spread groups) are merged into one compiled factor, the first main factor among them or else the first declared, which carries the others' names
   (`CompiledFactor.merged`): the comparisons see only their sum, so kept apart they would take a share of the spread
   each and leave the sampler a ridge between them (consumer's `concept.draws:topic`, which was `topic`). One share per
@@ -56,7 +56,7 @@ import scipy.sparse as sp
 from epistemetry._shape import Float, Int
 from epistemetry.models.declarations import (
     ABSENT, Composed, Composite, Declarations, Factor, Flat, Itself, Loading, Member, Nesting, Normal, Observation,
-    Orthogonal, Part, Raw, Scale, ScaledSpread, ShiftedPart,
+    Orthogonal, Part, Projection, Raw, Scale, ScaledSpread, ShiftedPart,
 )
 from epistemetry.models._threads import one_blas_thread
 from epistemetry.models.kernels import Identity, Kernel
@@ -213,9 +213,9 @@ class CompiledFactor:
     scale_of: Int[np.ndarray, "n"]               #: each row's in `scale_at`, -1 where it does not apply
     composition: Own | Readings                  #: how its rows make the observations' readings
     centring: Raw | Orthogonal                   #: as declared
-    #: Pi over its levels for an orthogonal factor (`declarations.Orthogonal`), its correlation in place of the kernels'
-    #: identity; None for a raw one. Set by `Design.of`, which knows its constituents.
-    projection: Float[np.ndarray, "L L"] | None
+    #: An orthogonal factor's correlation over its levels (`declarations.Projection`: gain times Pi), in place of the
+    #: kernels' identity; None for a raw one. Set by `Design.of`, which knows its constituents.
+    projection: Projection | None
     #: The declared factors of its structure compiled into it, in declaration order (`Design.of`): their names read it.
     merged: tuple[CompiledFactor, ...]
 
@@ -245,10 +245,10 @@ class CompiledFactor:
     def _correlation(self, a: Int[np.ndarray, "i"], b: Int[np.ndarray, "j"],
                      theta: Mapping[str, float]) -> Float[np.ndarray, "i j"]:
         """The product of its parts' kernels between levels `a` and levels `b` (a kernel is a function of each pair
-        of values, so this is the full correlation's block), each read where its shift puts the levels; Pi's block
+        of values, so this is the full correlation's block), each read where its shift puts the levels; gain times Pi's block
         for an orthogonal factor, whose kernels are the identity."""
         if self.projection is not None:
-            return np.asarray(self.projection[np.ix_(a, b)])
+            return np.asarray(self.projection.gain * self.projection.projector[np.ix_(a, b)])
         k = np.ones((len(a), len(b)))
         for kernel, v, shift in zip(self.kernels, self.values, self.shifts, strict=True):
             at = shift.at(v, theta=theta)
@@ -260,7 +260,7 @@ class CompiledFactor:
         """The product of its parts' kernels between level `a[i]` and level `b[i]`, for each i: `_correlation`'s
         entries at those pairs, bit for bit (each kernel's `pairs`, multiplied in the same order)."""
         if self.projection is not None:
-            return np.asarray(self.projection[a, b])
+            return np.asarray(self.projection.gain * self.projection.projector[a, b])
         k = np.ones(len(a))
         for kernel, v, shift in zip(self.kernels, self.values, self.shifts, strict=True):
             at = shift.at(v, theta=theta)
@@ -408,7 +408,7 @@ def _signature(f: CompiledFactor) -> Hashable:
             and len({tuple(float(v[k]) for v in f.values) for k in order}) == len(order):
         parts = []
     projection = None if f.projection is None else \
-        tuple((np.round(f.projection[np.ix_(order, order)], 12) + 0.0).ravel().tolist())
+        tuple((np.round(f.projection.correlation[np.ix_(order, order)], 12) + 0.0).ravel().tolist())
     return (_canonical([int(k) for k in f.level_of]), frozenset(parts),
             _canonical([int(s) for s in f.spread_of]), f.scale,
             tuple(None if k < 0 else float(f.scale_at[k]) for k in f.scale_of), f.composition.key(), projection)
@@ -614,7 +614,7 @@ class Design:
         # Fewer than two classes separates nothing; nor does an orthogonal factor with no direction beyond its
         # constituents (Pi of rank 0, E10).
         separating = [c for c in compiled if len(set(_canonical([int(k) for k in c.level_of]))) >= 2
-                      and (c.projection is None or np.trace(c.projection) > 0.5)]
+                      and (c.projection is None or c.projection.rank > 0.5)]
         left_out = tuple(c.name for c in compiled if not any(c is s for s in separating))
         alike: dict[Hashable, list[CompiledFactor]] = {}
         for c in separating:                     # a factor whose sum with its like is no factor merges with none
@@ -781,7 +781,7 @@ def _level_components(f: CompiledFactor, reference: Mapping[str, float]) -> Int[
 
     n = len(f.levels)
     if f.projection is not None:                 # Pi relates the levels its non-zeros join
-        return np.asarray(connected_components(csr_matrix(f.projection != 0), directed=False)[1], dtype=np.int64)
+        return np.asarray(connected_components(csr_matrix(f.projection.projector != 0), directed=False)[1], dtype=np.int64)
     identity = [k for k, kernel in enumerate(f.kernels) if isinstance(kernel, Identity)]
     other = [k for k in range(len(f.kernels)) if k not in identity]
     if identity:

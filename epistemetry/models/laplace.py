@@ -20,9 +20,9 @@ observation are eliminated by Schur complement (`EliminateSmallBlocks`: Bradley-
 two), and the rest is factorised densely; `Dense` eliminates
 nothing. Neither changes a number beyond rounding.
 
-**Orthogonal factors** (E10) keep one non-centred column per level: the design's block is J_F Pi and the centred
-effects Pi D x (`Centring`), so nothing above changes but `unit`, J M at every spread 1. A null direction of Pi is a
-column the likelihood never reads, left at its N(0, 1) prior.
+**Orthogonal factors** (E10) keep one non-centred column per level: the design's block is J_F M_F, M_F = sqrt(gain) Pi
+(`declarations.Projection.root`), and the centred effects M D x (`Centring`), so nothing above changes but `unit`,
+J M at every spread 1. A null direction of Pi is a column the likelihood never reads, left at its N(0, 1) prior.
 
 **Built for what step 3's consumer reads**: factors with identity kernels, each level read at one spread, no scale, no
 shift, no loading, and fixed effects under normal priors. Anything else is refused by name: kernel lengths as
@@ -229,8 +229,8 @@ _ROUNDING = 64 * float(np.finfo(np.float64).eps)
 
 @dataclass(frozen=True, eq=False, kw_only=True)
 class Centring:
-    """The centring map M over the latent columns: block-diagonal, an orthogonal factor's Pi on its columns
-    (`declarations.Orthogonal`) and the identity elsewhere, so the centred effects are M D x. Not comparable with
+    """The centring map M over the latent columns: block-diagonal, an orthogonal factor's sqrt(gain) Pi on its columns
+    (`declarations.Projection.root`, M M^T its correlation) and the identity elsewhere, so the centred effects are M D x. Not comparable with
     `==`: it holds arrays."""
 
     matrix: sp.csr_matrix                          #: M
@@ -354,9 +354,9 @@ class LatentModel:
             observed = f.observed(ones)
             if f.projection is None:
                 blocks_m.append(sp.identity(len(f.levels), format="csr", dtype=np.float64))
-            else:                                  # J_F Pi: a raw factor's block is left as it was, bit for bit
-                observed = sp.csr_matrix(observed @ f.projection)
-                blocks_m.append(sp.csr_matrix(f.projection))
+            else:                                  # J_F M_F: a raw factor's block is left as it was, bit for bit
+                observed = sp.csr_matrix(observed @ f.projection.root)
+                blocks_m.append(sp.csr_matrix(f.projection.root))
                 projected.append(np.arange(at, at + len(f.levels), dtype=np.int64))
             blocks_j.append(observed)
             at += len(f.levels)
