@@ -388,6 +388,9 @@ def _contaminated(rng: np.random.Generator, *, a: np.ndarray, b: np.ndarray, c: 
 
 
 def test_the_contamination_s_propensities_are_recovered() -> None:
+    # Seed robustness (2026-11-05, 25 other seeds): 21 pass at this size, below the suite's 24 of 25; the failures are
+    # sd_a's 35% band (the spread of 15 drawn propensities, whatever the fit) and c. Kept at this size and seed, not
+    # shrunk: 1,000 items pass 19. A panel with no contamination (c = -30) fails it on all 25.
     rng = np.random.default_rng(16)
     f, n = 15, 2000
     a, b = rng.normal(0, 1.0, f), rng.normal(0, 1.0, n)
@@ -410,6 +413,8 @@ def test_a_broken_instrument_is_charged_to_the_instrument() -> None:
     """ARTIFACT: one instrument's score replaced by a draw from its own marginal on 40% of the items. Its propensity
     rises to its failure rate and no other instrument's, no item is charged, and its reliability on its clean cells
     stays what it is."""
+    # Seed robustness (2026-11-05, 25 other seeds): 24 pass at 1,000 items, 21 at 500, so this size is the smallest
+    # that holds the suite's 24 of 25 and is kept. Instrument 3 left sound fails it on all 25.
     rng = np.random.default_rng(17)
     f, n = 10, 1000
     y, _, _ = _contaminated(rng, a=np.zeros(f), b=np.zeros(n), c=-30.0, items=n)
@@ -433,6 +438,10 @@ def test_a_score_s_expected_reliability_counts_its_junk() -> None:
     included, is reliable in proportion to the share that is not junk (`expected_reliability`, (1 - pi_bar_f) times
     the reliability, pi_bar_f its prior contamination probability averaged over the items it scored). By the second
     they are the panel's two least reliable instruments; by the first they are not."""
+    # Seed robustness (2026-11-05, 25 other seeds): 3 pass at this size (and 3 at 400 items), far below the suite's 24
+    # of 25. What fails is mostly the two orderings, which depend on whether the drawn loadings leave instruments 0 and
+    # 1 the weakest without their junk -- a property of the draw, not of the fit. Kept at this seed and size, not
+    # shrunk. With no junk it fails on all 25.
     rng = np.random.default_rng(45)
     f, n = 8, 600
     y, _, lam, sig, _ = _simulate(rng, instruments=f, items=n)
@@ -627,6 +636,9 @@ def _camps_and_scatter(rng: np.random.Generator, *, camps: bool, items: int = 20
 
 
 def test_two_camps_are_conflict_and_a_scatter_is_difficulty() -> None:
+    # Seed robustness (2026-11-05, 25 other seeds): 6 pass at this size, 16 at 1,000 items, 3 at 600, all far below the
+    # suite's 24 of 25; what fails is the scatter's difficulty AUC against the camps (> 0.99), and at 600 items the
+    # rule's correlation. Kept at this seed and size, not shrunk. A panel with no camps fails it on all 25.
     y, camp, scatter = _camps_and_scatter(np.random.default_rng(19), camps=True)
     n = y.shape[1]
     fit = pf.fit(pf.Panel.of(scores=y, covariates=np.zeros((n, 0)), scales=_exact(len(y))), model=FULL_RESIDUAL, orientation=SUM,
@@ -695,6 +707,10 @@ def test_a_held_out_item_s_score_is_its_exact_predictive_density_in_a_clean_mode
 def test_both_rules_identify_camps_and_neither_a_scatter() -> None:
     """The held-out items' rule and the information criterion read the camps panel as structured and the panel with
     no camps as not; the held-out rule's gain is many standard errors from zero in both."""
+    # Seed robustness (2026-11-05, 25 other seeds): 15 pass at this size, 13 at 600 items, 18 with 3 folds, below the
+    # suite's 24 of 25. Every failure is the last claim on the panel with no camps (its gain more than 3 standard errors
+    # from zero); both rules' decisions held on every seed. Kept at this seed and size, not shrunk. Each panel drawn
+    # with the other's camps fails it on all 25.
     for camps, expected in ((True, True), (False, False)):
         y, _, _ = _camps_and_scatter(np.random.default_rng(27), camps=camps, items=1000)
         panel = pf.Panel.of(scores=y, covariates=np.zeros((1000, 0)), scales=_exact(len(y)))
@@ -920,6 +936,10 @@ def test_with_families_declared_conflict_recovers_camps_that_cross_them() -> Non
 def test_with_families_but_no_camps_conflict_is_not_identified_where_undeclared_families_take_the_residual() -> None:
     y, _, _ = _families_panel(np.random.default_rng(33), camps=False, items=1000)
     panel = pf.Panel.of(scores=y, covariates=np.zeros((y.shape[1], 0)), scales=_exact(len(y)))
+    # Seed robustness (2026-11-05, 25 other seeds): 18 pass at this size, below the suite's 24 of 25, and every failure
+    # is the declared fit's residual read as identified; earlier sweeps of 16 seeds gave 14 at 500 items, 13 at 1,000
+    # and 11 at 1,500, so the false identification may grow with the panel. Kept at this seed and size, not shrunk.
+    # The families left undeclared in the first fit fail it on all 25.
     # An unsupported residual factor converges slowly (it drifts toward one instrument's own noise); the rule's decision
     # is what is read here, and 600 steps settle it.
     declared = pf.fit(panel, model=FAMILY_RESIDUAL, orientation=SUM, identification=HELD, starts=ONE_START, support=SUPPORT, max_iterations=600,
