@@ -35,14 +35,17 @@ def test_pooled_draws_share_a_population_and_have_its_centre() -> None:
 
 
 def test_pooling_pulls_a_data_poor_instruments_offset_spread_toward_the_population() -> None:
-    """Five instruments see 8 items about 250 times each with a true offset spread of 1.2; a sixth
+    """Five instruments see 8 items about 25 times each with a true offset spread of 1.2; a sixth
     judged 12 times. Its own data say little about its offsets; the penalized-complexity prior
-    says they are small; the pooled prior says they are like its peers'."""
+    says they are small; the pooled prior says they are like its peers'.
+
+    150 comparisons and 2 chains of 200: it held on 25 of 25 sampler seeds there, at 100 and at 150 with 150 draws;
+    the pooled fit given the penalized-complexity prior fails it 25 of 25 (2026-11-05)."""
     cs, _ = simulate(np.random.default_rng(3), 8, tuple((0.0, 0.0, 9) for _ in range(6)),
-                     1500, su=1.2)
+                     150, su=1.2)
     poor = [c for c in cs if c.instrument == 5][:12]
     data = data_of([c for c in cs if c.instrument != 5] + poor, 8, 6)
-    s = Sampling(chains=2, warmup=400, draws=400, target_accept=0.9, max_depth=10)
+    s = Sampling(chains=2, warmup=200, draws=200, target_accept=0.9, max_depth=10)
     pc = sampled(data, s).terms(5).spreads.quality_offset
     pooled = sample(data, sampling=s, priors=priors_with(POOLED), seed=None).terms(5).spreads.quality_offset
     assert pc is not None and pooled is not None     # six instruments: the offsets are in the model

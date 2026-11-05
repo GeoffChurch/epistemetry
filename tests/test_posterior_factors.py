@@ -60,8 +60,9 @@ def test_a_null_factor_takes_little_of_the_variance() -> None:
     """Read off a fit whose chains mixed. One sampler seed in twenty left a chain stuck, diverging on 368 of its 400
     transitions with the shares inverted (R-hat 2.23); the gate refuses that fit and the retry mixes. Over 40 seeds
     the null factor's median share stayed below `a`'s by 0.18 at the least, and the retry mixed every first fit
-    the gate refused."""
-    data, _ = factor_store(noise=True)
+    the gate refused. (Both measured on 1500 comparisons. On the 75 it has now it held on 25 of 25 sampler seeds,
+    and on 40; the null factor's share read in a's place fails it 25 of 25, 2026-11-05.)"""
+    data, _ = factor_store(n=75, noise=True)
     post = sample_gated(data, sampling=SMALL, priors=PRIORS, gate=GATE, check=Posterior.diagnostics)
     s = post.share_draws()
     names = tuple(f.name for f in data.decomposition.factors)
