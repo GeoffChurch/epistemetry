@@ -26,6 +26,7 @@ Consumers pin a commit: `epistemetry @ git+https://github.com/GeoffChurch/episte
 `pip install -e '.[shapecheck,dev,viz]'` (or `uv sync --all-extras`), then `pytest` and `mypy`, which CI runs too.
 `pytest --shapecheck` also enforces the shape annotations at runtime, as CI does; it is off by default because it
 slows the suite from about 4.5 minutes to 10.
+`pytest -n auto --dist worksteal` (the `dev` extra's pytest-xdist) runs it on every core, as CI does.
 
 `panel` re-exports its public names, so `from epistemetry.panel import Consensus` works whichever module defines
 `Consensus`; `viz` re-exports `plot` and the slice's spec (`from epistemetry import viz; viz.plot(...)`). The other parts are imported by module: `from epistemetry.ratings.pairwise import fit`,

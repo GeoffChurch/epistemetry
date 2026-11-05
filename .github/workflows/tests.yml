@@ -3,15 +3,30 @@
 # go unenforced (measured -- an unresolvable `Float` makes beartype skip the annotation silently).
 # So CI installs the extra and asserts it imported, which is what makes the annotations a contract
 # rather than decoration.
+#
+# Cost (#16): a run is about 30 min of the account's private-repo minutes, which ran out on 2026-11-05.
+# So a branch is tested when its PR opens, not on every WIP push, and a push supersedes its branch's
+# run in progress. The private-repo runner has 2 vCPUs (OpenBLAS reports num_threads 2), so the
+# suite runs on one xdist worker per vCPU, each BLAS single-threaded so the workers don't contend,
+# and work-stealing, because the default `load` split leaves the heavy panel_fit tests on one worker
+# (measured locally on 4 workers: 12m10s with `load`, 9m36s with `worksteal`).
 name: tests
 
 on:
   push:
+    branches: [master]
   pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test:
     runs-on: ubuntu-latest
+    env:
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -26,4 +41,4 @@ jobs:
           python -c "import numpy; numpy.show_runtime()"
       - name: the annotations py.typed publishes are checked
         run: mypy
-      - run: pytest -q -rs --shapecheck
+      - run: pytest -q -rs --shapecheck -n auto --dist worksteal --durations=25
