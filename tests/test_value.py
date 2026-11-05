@@ -27,6 +27,10 @@ from epistemetry.ratings.selection import (
 from tests.pairwise_sim import data_of, factor_store, sampled, simulate
 
 S = Sampling(chains=2, warmup=300, draws=1000, target_accept=0.9, max_depth=10)
+#: For a claim that holds at any posterior (an identity, the picks' bookkeeping). Twenty draws is the floor (a value's
+#: error is over ten blocks of two); one chain of 20 passed every such test on 25 of 25 stores and failed it under its
+#: fault on 25 of 25, while 20 warm-up steps did not (enumeration: 20 to 23 of 25). This is a step above.
+SMALL = Sampling(chains=1, warmup=50, draws=50, target_accept=0.9, max_depth=10)
 
 
 #: Every pair of six items but (0, 5), which the store never compares.
@@ -105,7 +109,11 @@ def _refit_agreement(which: str, sampling: Sampling, allowance: float) -> None:
 def test_the_reweighted_value_agrees_with_refitting_for_each_verdict(which: str) -> None:
     """At test size the refits' own error is large next to the value (percentile: about 85%
     of it), so this catches only gross disagreement; the slow variant below is the oracle. The
-    15% allowance is the slow variant's structural term with room for the small sample."""
+    15% allowance is the slow variant's structural term with room for the small sample.
+    Measured 2026-11-05 over stores 21 and 200-223: it passes 25/25 at this size and down to one
+    chain of 100, but a value of 0 (win probabilities flat across draws, so reweighting moves
+    nothing) fails it on only 1/25 (percentile) and 5/25 (top3) stores, 0-1/25 at smaller sizes.
+    It misses the 24-of-25 standard at every size, so its size is kept."""
     _refit_agreement(which, S, 0.15)
 
 
@@ -140,10 +148,11 @@ def _p(post: Posterior[str, str], picks: list[Candidate[str, str]]) -> np.ndarra
 @pytest.mark.parametrize("which", ["percentile", "top3", "contrast"])
 def test_a_short_horizon_is_the_enumeration_of_its_verdict_patterns(which: str) -> None:
     """Horizon 4 is exact: every one of its picks' 16 verdict patterns, each weighted by its
-    posterior predictive probability (the mean over draws of its likelihood)."""
+    posterior predictive probability (the mean over draws of its likelihood). With the patterns
+    counted equally instead, it fails on 25 of 25 stores for each target (2026-11-05)."""
     cs, data = _store_for(which)
     target = _target(which, data.items)
-    post = sampled(data, S)
+    post = sampled(data, SMALL)
     look = value_of_calls(post, target, _seen(cs, data.items))
     h4 = look.horizons[0]
     assert (h4.requested, h4.calls) == (4, 4) and math.isfinite(h4.se)
@@ -160,29 +169,33 @@ def test_a_short_horizon_is_the_enumeration_of_its_verdict_patterns(which: str) 
 def test_the_picks_are_not_valued_on_the_patterns_that_chose_them() -> None:
     """The winner's curse: greedy picks scored on the patterns that selected them look better
     than they are (top-3, horizon 8: +58% before the fix, 2.9 reported standard errors). The
-    reported value must agree with the same picks re-valued on 4,000 fresh patterns, averaged
+    reported value must agree with the same picks re-valued on 1,000 fresh patterns, averaged
     over four seeds. Both read the same draws, so the difference is pattern error alone and
-    the reported standard errors (which include the draws' own) are a conservative bound."""
+    the reported standard errors (which include the draws' own) are a conservative bound.
+    Valuing the picks on the patterns that chose them (the code before the fix) fails it on 25
+    of 25 stores (21, 200-223) at this size; it caught 24/25 at two chains of 150 warm-up, 21/25
+    at one chain of 100, and 22/25 over two seeds rather than four. It passed 25/25 throughout."""
     cs, data = _store()
     target = _target("top3", data.items)
-    post = sampled(data, S)
+    post = sampled(data, Sampling(chains=2, warmup=300, draws=300, target_accept=0.9, max_depth=10))
     x = target.loss_draws(post)
     D = x.shape[0]
+    fresh_n = 1000
     diffs, variances = [], []
     for seed in range(4):
         look = value_of_calls(post, target, _seen(cs, data.items), seed=seed)
         h8 = look.horizons[1]
         p = _p(post, list(look.picks[:8]))
         rng = np.random.default_rng(100 + seed)
-        truth = rng.integers(0, D, 4000)
-        verdicts = rng.random((4000, 8)) < p[truth]
-        logw = np.zeros((4000, D))
+        truth = rng.integers(0, D, fresh_n)
+        verdicts = rng.random((fresh_n, 8)) < p[truth]
+        logw = np.zeros((fresh_n, D))
         for j in range(8):
             logw += np.where(verdicts[:, j:j + 1], np.log(p[:, j])[None], np.log1p(-p[:, j])[None])
         w = np.exp(logw - logw.max(axis=1, keepdims=True))
         losses = target.losses(x, w / w.sum(axis=1, keepdims=True))
         fresh = (look.loss_now - float(losses.mean())) / 8
-        fresh_se = float(losses.std(ddof=1)) / math.sqrt(4000) / 8
+        fresh_se = float(losses.std(ddof=1)) / math.sqrt(fresh_n) / 8
         print(f"seed {seed}: reported {h8.value_per_call:.6f} +- {h8.se:.6f}; "
               f"fresh {fresh:.6f} +- {fresh_se:.6f}")
         diffs.append(h8.value_per_call - fresh)
@@ -191,13 +204,17 @@ def test_the_picks_are_not_valued_on_the_patterns_that_chose_them() -> None:
 
 
 def test_a_pair_judged_many_times_is_worth_less_than_one_never_judged() -> None:
+    """Valued by its verdict's predictive variance (uncertainty sampling) instead of the loss it removes, the pair
+    judged 40 times ranks above the one never judged: caught on 25 of 25 seeds (5, 200-223) at this sampler and at
+    one chain of 20 draws, 23 to 24 of 25 at larger ones; it passed on 25 of 25 at every size. (A value of 0 for
+    both, from flat win probabilities, is caught only by float noise in the strict `<`: 8 to 23 of 25.)"""
     rng = np.random.default_rng(5)
     q = np.array([0.8, 0.4, 0.0, -0.4, -0.8])
     cs = [Comparison(0, 0, 1, float(rng.random() < 1 / (1 + math.exp(q[1] - q[0]))), 0.0, 0.0)
           for _ in range(40)]
     cs += [Comparison(0, a, b, 1.0, 0.0, 0.0) for a, b in ((1, 2), (2, 3), (3, 4))]
     data = data_of(cs, 5, 1)
-    post = sampled(data, S)
+    post = sampled(data, SMALL)
     target = PercentileVariance(instrument="instrument0", items=data.items)
     often = Candidate(instrument="instrument0", first="item000", second="item001",
                       first_affine=0.0, second_affine=0.0)
@@ -209,8 +226,9 @@ def test_a_pair_judged_many_times_is_worth_less_than_one_never_judged() -> None:
 
 
 def test_values_are_not_negative_beyond_their_error() -> None:
+    """Passed on 25 of 25 stores down to one chain of 20 draws; with the value's sign flipped it failed on 25 of 25."""
     _, data = _store()
-    post = sampled(data, S)
+    post = sampled(data, SMALL)
     target = PercentileVariance(instrument="instrument0", items=data.items)
     cands = [Candidate(instrument="instrument0", first=a, second=b, first_affine=0.0,
                        second_affine=0.0) for a in data.items for b in data.items if a != b]
@@ -221,8 +239,9 @@ def test_values_are_not_negative_beyond_their_error() -> None:
 
 
 def test_the_picks_are_distinct_and_in_greedy_order() -> None:
+    """Greedy picks drawn with replacement, or patterns from an unseeded stream, fail it on 25 of 25 stores."""
     _, data = _store()
-    post = sampled(data, S)
+    post = sampled(data, SMALL)
     target = PercentileVariance(instrument="instrument0", items=data.items)
     cands = [Candidate(instrument="instrument0", first=a, second=b, first_affine=0.0,
                        second_affine=0.0) for a in data.items for b in data.items if a != b]
@@ -235,9 +254,9 @@ def test_the_picks_are_distinct_and_in_greedy_order() -> None:
 
 
 def test_a_horizon_longer_than_the_candidates_uses_the_calls_there_are() -> None:
-    """Review Focus 2."""
+    """Review Focus 2. Horizons not capped at the calls there are fail it on 25 of 25 stores."""
     _, data = _store()
-    post = sampled(data, S)
+    post = sampled(data, SMALL)
     target = PercentileVariance(instrument="instrument0", items=data.items)
     cands = [Candidate(instrument="instrument0", first="item000", second=b, first_affine=0.0,
                        second_affine=0.0) for b in data.items[1:4]]
@@ -262,10 +281,12 @@ def test_collapsed_weights_give_an_infinite_standard_error() -> None:
 def test_a_horizon_whose_weights_collapse_reports_an_infinite_error() -> None:
     """The guard's wiring: on a thin posterior (twelve comparisons) sixteen informative calls
     leave the draws' mean effective share under `COLLAPSE`, so horizon 16 must not report a
-    finite error, while horizon 4 still does."""
+    finite error, while horizon 4 still does. Without the guard it fails on 25 of 25 stores (21,
+    200-223); it passes on 24 of 25 from one chain of 150 warm-up and 300 draws up (the 25th store
+    leaves an item uncompared), 23 of 25 at one chain of 100. One chain of 300 is the step above."""
     cs, _ = simulate(np.random.default_rng(21), 6, ((0.3, 0.0, 9),), 12, sq=0.8)
     data = data_of(cs, 6, 1)
-    post = sampled(data, S)
+    post = sampled(data, Sampling(chains=1, warmup=300, draws=300, target_accept=0.9, max_depth=10))
     target = PercentileVariance(instrument="instrument0", items=data.items)
     cands = [Candidate(instrument="instrument0", first=a, second=b, first_affine=0.0,
                        second_affine=0.0) for a in data.items for b in data.items if a != b]
