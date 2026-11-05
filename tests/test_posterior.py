@@ -17,6 +17,8 @@ from epistemetry.stats.diagnostics import Diagnostics, Gate
 from tests.pairwise_sim import FITTING, GATE, PRIORS, data_of, sampled, simulate, true_percentiles
 
 SMALL = Sampling(chains=2, warmup=300, draws=300, target_accept=0.9, max_depth=10)
+#: For a test whose claim holds for any draws (an identity, a lookup, a refusal): the sampler only has to run.
+TINY = Sampling(chains=1, warmup=20, draws=8, target_accept=0.9, max_depth=10)
 
 
 @pytest.fixture(scope="module")
@@ -29,13 +31,16 @@ def rich() -> tuple[ComparisonData[str, str], Posterior[str, str]]:
 
 
 def test_a_fit_is_a_function_of_its_inputs() -> None:
+    """Two chains of 8 draws, so each chain's own seed is exercised: a sampler seeded at random fails the equality, and
+    a digest that ignores `draws` fails the inequality (both fault-injected 2026-11-05)."""
     cs, _ = simulate(np.random.default_rng(0), 6, ((0.3, 0.0, 9),), 60)
     data = data_of(cs, 6, 1)
-    a, b = sampled(data, SMALL), sampled(data, SMALL)
+    short = Sampling(chains=2, warmup=20, draws=8, target_accept=0.9, max_depth=10)
+    a, b = sampled(data, short), sampled(data, short)
     assert a.digest == b.digest
     assert np.array_equal(a.percentile_draws(0)[1], b.percentile_draws(0)[1])
-    c = sampled(data, Sampling(chains=2, warmup=300, draws=301, target_accept=0.9, max_depth=10))
-    assert c.digest != a.digest and c.sampling.draws == 301
+    c = sampled(data, Sampling(chains=2, warmup=20, draws=9, target_accept=0.9, max_depth=10))
+    assert c.digest != a.digest and c.sampling.draws == 9
 
 
 def test_it_agrees_with_the_fit_at_the_mode_where_the_data_are_plentiful(rich) -> None:  # type: ignore[no-untyped-def]
@@ -170,7 +175,7 @@ def test_under_plain_bradley_terry_it_is_the_plain_percentile() -> None:
     each item's mean over the others of expit(q_a - q_b), in every draw. The terms are zeroed in
     the draws themselves."""
     cs, _ = simulate(np.random.default_rng(3), 12, ((0.0, 0.0, 9),), 400)
-    post = sampled(data_of(cs, 12, 1), SMALL)
+    post = sampled(data_of(cs, 12, 1), TINY)
     others = np.ones(post._eff.shape[1], dtype=bool)
     others[post.model.epsilon] = False
     post._eff[:, others] = 0.0                               # every term but quality zeroed
@@ -231,7 +236,7 @@ def test_an_instrument_that_rated_two_items_still_gets_percentiles() -> None:
     rng = np.random.default_rng(9)
     cs, _ = simulate(rng, 10, ((0.0, 0.0, 9), (0.0, 0.0, 8)), 300)
     cs = [c for c in cs if c.instrument == 0] + [Comparison(1, 0, 1, 1.0, 0.0, 0.0)]
-    est = sampled(data_of(cs, 10, 2), SMALL).percentiles(1)
+    est = sampled(data_of(cs, 10, 2), TINY).percentiles(1)      # strict intervals: 25 of 25 sampler seeds
     assert len(est) == 2
     for e in est.values():
         assert 0.0 < e.value < 1.0 and e.lo < e.value < e.hi
@@ -244,7 +249,7 @@ def test_labels_are_opaque_and_looked_up_by_label() -> None:
     cs, _ = simulate(rng, 6, ((0.0, 0.0, 9), (0.0, 0.0, 9)), 300)
     items = tuple(("q", k) for k in range(6))
     instruments = (("grader", "a"), ("grader", "b"))
-    post = sampled(ComparisonData.of(items, instruments, cs, Decomposition.none(len(items))), SMALL)
+    post = sampled(ComparisonData.of(items, instruments, cs, Decomposition.none(len(items))), TINY)
     assert_type(post, Posterior[tuple[str, int], tuple[str, str]])
     i = post.index(("grader", "b"))
     assert i == 1 and post.count(i) == sum(1 for c in cs if c.instrument == 1)
@@ -255,13 +260,12 @@ def test_labels_are_opaque_and_looked_up_by_label() -> None:
 
 def test_a_percentile_needs_two_rated_items_and_names_the_instrument() -> None:
     cs = [Comparison(0, 0, 1, 1.0, 0.0, 0.0), Comparison(1, 1, 0, 0.0, 0.0, 0.0)]
-    post = sampled(data_of(cs, 2, 2), SMALL)
+    post = sampled(data_of(cs, 2, 2), TINY)
     with pytest.raises(ValueError, match="instrument1"):
         post.percentile_draws(1, ["item000"])
 
 
 # --- sample_gated: a fit is used only if its chains mixed ---------------------------------------
-TINY = Sampling(chains=1, warmup=20, draws=8, target_accept=0.9, max_depth=10)
 
 
 def _tiny_data() -> ComparisonData[str, str]:
