@@ -23,11 +23,12 @@ TINY = Sampling(chains=1, warmup=20, draws=8, target_accept=0.9, max_depth=10)
 
 @pytest.fixture(scope="module")
 def rich() -> tuple[ComparisonData[str, str], Posterior[str, str]]:
-    """Two instruments over ten items, 1,000 judgments: plenty. Agreement with the mode (to 0.02) and `predict`'s
-    seen and unseen pairs held on 25 of 25 sampler seeds at 1,000 and at 600, 7 of 25 at 400; a percentile that reads
-    only the shown-first order fails them 25 of 25 (2026-11-05)."""
+    """Two instruments over ten items, 2,000 judgments: plenty. Over 25 redrawn stores (each sampled at its digest's
+    seed), agreement with the mode (to 0.02) held on 24 at 2,000 and at 1,500 and 19 at 1,000; `predict`'s seen and
+    unseen pairs on 25 of 25 at 1,000. A percentile that reads only the shown-first order fails agreement on 25 of 25
+    (2026-11-06)."""
     rng = np.random.default_rng(3)
-    cs, _ = simulate(rng, 10, ((0.4, 0.0, 9), (0.0, 0.0, 9)), 1000, su=0.3, sv=0.2)
+    cs, _ = simulate(rng, 10, ((0.4, 0.0, 9), (0.0, 0.0, 9)), 2000, su=0.3, sv=0.2)
     data = data_of(cs, 10, 2)
     return data, sampled(data, Sampling(chains=2, warmup=400, draws=400, target_accept=0.9, max_depth=10))
 
@@ -79,9 +80,10 @@ def test_an_instrument_that_never_compared_across_affinity_has_no_bonus() -> Non
 
 
 def test_the_order_advantage_is_recovered_within_its_interval() -> None:
-    """180 comparisons: it held on 25 of 25 sampler seeds there and at 120, and the order advantage taken with the
-    wrong sign fails it 25 of 25 (2026-11-05)."""
-    cs, _ = simulate(np.random.default_rng(5), 8, ((0.8, 0.0, 9),), 180)
+    """350 comparisons: it held on 25 of 25 redrawn stores there and at 250, 23 at 500 and 22 at 180 (the interval
+    misses the truth now and then at any size), and the order advantage taken with the wrong sign fails it 25 of 25
+    (2026-11-06)."""
+    cs, _ = simulate(np.random.default_rng(5), 8, ((0.8, 0.0, 9),), 350)
     t = sampled(data_of(cs, 8, 1), SMALL).terms(0)
     assert t.order_advantage.lo < 0.8 < t.order_advantage.hi
     assert abs(t.order_advantage.value - 0.8) < 0.35
@@ -101,9 +103,10 @@ def test_the_prior_mass_marks_a_spread_the_data_did_not_move() -> None:
     nothing can be learned about a pair's own deviation, and the spread's interval keeps the prior's mass (0.906 at
     the least over 200 sampler seeds). Large deviations, each pair judged about a dozen times by each instrument: the
     spread is pinned far from where the prior puts it (0.043 at 4 chains of 1000 draws; 0.042 median, 0.048 at most
-    over 100 seeds at SMALL, both on 700 comparisons). On the 550 it has now, about ten a pair, it held on 25 of 25
-    sampler seeds, and at 450; on 5 of 25 at 400. A prior mass taken over the posterior's own draws fails it 25 of 25
-    (2026-11-05).
+    over 100 seeds at SMALL, both on 700 comparisons). On the 1,200 it has now, about twenty a pair, it held on 25 of
+    25 redrawn stores; on 23 at 1,500 and 900 and 21 at 700. Every failure at 1,200 and above, and one at 700 and at
+    900, was `NotMixed`: about one moved store in 25 the gate refuses after its retry. A prior mass taken over the
+    posterior's own draws fails it 25 of 25 (2026-11-06).
 
     The moved store used to be large quality offsets seen by two instruments, read at index 0, and that spread is
     not pinned: the shared quality absorbs the instruments' mean offset and the data fix only the sum of their offset
@@ -113,7 +116,7 @@ def test_the_prior_mass_marks_a_spread_the_data_did_not_move() -> None:
     cs, _ = simulate(np.random.default_rng(6), 12, ((0.0, 0.0, 9), (0.0, 0.0, 9)), 130)
     unmoved = _mixed(data_of(cs, 12, 2)).spread_prior_mass(0)[2]
     assert unmoved is not None and unmoved > 0.8
-    cs, _ = simulate(np.random.default_rng(7), 8, ((0.0, 0.0, 9), (0.0, 0.0, 9)), 550, sw=2.0)
+    cs, _ = simulate(np.random.default_rng(7), 8, ((0.0, 0.0, 9), (0.0, 0.0, 9)), 1200, sw=2.0)
     moved = _mixed(data_of(cs, 8, 2)).spread_prior_mass(0)[2]
     assert moved is not None and moved < 0.1
 
@@ -136,8 +139,8 @@ def test_predict_draws_unseen_effects_from_their_prior(rich) -> None:  # type: i
 
 def test_the_gate_refuses_an_under_run_chain_and_passes_an_adequate_one(rich) -> None:  # type: ignore[no-untyped-def]
     """Adequate is 2 chains of 300 warmup and 500 draws on the rich store: the default gate passed it on 25 of 25
-    sampler seeds, and 250 and 400 too; 200 and 300 passed on 22 and 23 of 25 (stores of 400 and 600). A gate that
-    passes everything fails the short run (2026-11-05)."""
+    redrawn stores of 2,000 and of 1,500, 23 of 25 of 2,500. A gate that passes everything fails the short run
+    (2026-11-06)."""
     data, _ = rich
     short = sampled(data, Sampling(chains=2, warmup=20, draws=8, target_accept=0.9, max_depth=10))
     assert GATE.violations(short.diagnostics())
@@ -195,15 +198,16 @@ def test_under_plain_bradley_terry_it_is_the_plain_percentile() -> None:
 
 def test_removing_the_affinity_bonus_moves_percentiles_as_simulated() -> None:
     """Prototype: bonus 1.491 for a true 1.5; mean error to the bonus-free truth 0.027, to the
-    biased one 0.117. On 2,500 comparisons and 2 chains of 200, not 4,000 and SMALL: it held on 25 of 25 sampler
-    seeds there and at 2,000, on 23 of 25 at 1,500 (300 draws); a percentile that keeps the bonus fails it 25 of 25
-    (2026-11-05)."""
+    biased one 0.117. On 2,500 comparisons and 2 chains of 200, not 4,000 and SMALL. Over 25 redrawn stores the bonus
+    read 1.59 on average with a standard deviation of 0.19 (1.20 to 1.92; 0.12 at 4,000), so it is asserted within
+    0.5: that held on 25 of 25 there and at 3,000, 24 at 2,000, where within 0.3 held on 20 at 2,500 and 24 at 4,000.
+    A percentile that keeps the bonus fails it 25 of 25 (2026-11-06)."""
     rng = np.random.default_rng(6)
     grp = np.array([0] * 20 + [1] * 20)
     cs, truth = simulate(rng, 40, ((0.0, 1.5, 0), (0.0, 0.0, 1), (0.0, 0.0, 2)), 2500, group=grp)
     post = sampled(data_of(cs, 40, 3), Sampling(chains=2, warmup=200, draws=200, target_accept=0.9, max_depth=10))
     bonus = post.terms(0).affinity_bonus
-    assert bonus is not None and abs(bonus.value - 1.5) < 0.3
+    assert bonus is not None and abs(bonus.value - 1.5) < 0.5
     est = {post.data.items.index(t): e.value for t, e in post.percentiles(0).items()}
     rated = sorted(est)
     clean = true_percentiles(truth, 0, rated)

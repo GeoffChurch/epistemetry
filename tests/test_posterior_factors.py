@@ -20,11 +20,11 @@ SMALL = Sampling(chains=2, warmup=400, draws=400, target_accept=0.9, max_depth=1
 
 @pytest.fixture(scope="module")
 def factors_post():  # type: ignore[no-untyped-def]
-    """400 comparisons, not `factor_store`'s 1500: its readers' claims held on 25 of 25 sampler seeds at 400 (and
-    at 200 draws a chain); at 200 comparisons the residual share's prior mass stayed under 0.8 on 19 of 25. Level
-    columns read in reverse fail the coverage, and a prior mass taken over the posterior's own draws fails the
-    residual share's, on 25 of 25 (fault-injected 2026-11-05)."""
-    data, truth = factor_store(n=400)
+    """800 comparisons, not `factor_store`'s 1500: its readers' claims held on 25 of 25 redrawn stores (each sampled
+    at its digest's seed) at 800, 24 at 600 and 1000; at 400 the residual share's prior mass stayed under 0.8 on 21.
+    Level columns read in reverse fail the coverage, and a prior mass taken over the posterior's own draws fails the
+    residual share's, on 25 of 25 (fault-injected 2026-11-06)."""
+    data, truth = factor_store(n=800)
     return data, truth, sampled(data, SMALL)
 
 
@@ -60,9 +60,9 @@ def test_a_null_factor_takes_little_of_the_variance() -> None:
     """Read off a fit whose chains mixed. One sampler seed in twenty left a chain stuck, diverging on 368 of its 400
     transitions with the shares inverted (R-hat 2.23); the gate refuses that fit and the retry mixes. Over 40 seeds
     the null factor's median share stayed below `a`'s by 0.18 at the least, and the retry mixed every first fit
-    the gate refused. (Both measured on 1500 comparisons. On the 75 it has now it held on 25 of 25 sampler seeds,
-    and on 40; the null factor's share read in a's place fails it 25 of 25, 2026-11-05.)"""
-    data, _ = factor_store(n=75, noise=True)
+    the gate refused. (Both measured on 1500 comparisons. On the 250 it has now it held on 25 of 25 redrawn stores,
+    and at 400, 24 at 150 and 23 at 75; the null factor's share read in a's place fails it 25 of 25, 2026-11-06.)"""
+    data, _ = factor_store(n=250, noise=True)
     post = sample_gated(data, sampling=SMALL, priors=PRIORS, gate=GATE, check=Posterior.diagnostics)
     s = post.share_draws()
     names = tuple(f.name for f in data.decomposition.factors)
@@ -84,10 +84,11 @@ def test_adding_a_null_factor_leaves_the_other_contrasts() -> None:
     residual's rises (0.40 to 0.44), and the level contrasts are less pinned down. At this
     test's SMALL sampling, re-seeding alone moves a width ratio to between 0.78 and 1.04.
 
-    The means are asserted on 400 comparisons, not 1500 (the widths above were measured on 1500): they held on 25 of
-    25 sampler seeds at 400, 22 of 25 at 200, and a's level columns read out of order once a third factor is added
-    fails it on 25 of 25 (fault-injected 2026-11-05). Making the null factor an alias of b is not such a fault: the
-    model merges factors that always change together, and it passed 25 of 25."""
+    The means are asserted on 400 comparisons, not 1500 (the widths above were measured on 1500), to within 0.08:
+    over 25 redrawn stores two move a mean by 0.050-0.066 at 400, 800 and 1500 alike, so within 0.05 held on 18, 23
+    and 23, and within 0.08 on 25 of 25 at 400. a's level columns read out of order once a third factor is added
+    moves one by about 0.7 and fails it on 25 of 25 (fault-injected 2026-11-06). Making the null factor an alias of b
+    is not such a fault: the model merges factors that always change together, and it passed 25 of 25."""
     one, _ = factor_store(n=400)
     two, _ = factor_store(n=400, noise=True)
     p1, p2 = sampled(one, SMALL), sampled(two, SMALL)
@@ -96,7 +97,7 @@ def test_adding_a_null_factor_leaves_the_other_contrasts() -> None:
         (_, e1), (_, e2) = p1.effect_draws(name), p2.effect_draws(name)
         for i, j in itertools.combinations(range(e1.shape[1]), 2):
             c1, c2 = expit(e1[:, i] - e1[:, j]), expit(e2[:, i] - e2[:, j])
-            assert abs(float(c1.mean() - c2.mean())) < 0.05
+            assert abs(float(c1.mean() - c2.mean())) < 0.08
             w1 = float(np.subtract(*np.percentile(c1, [97.5, 2.5])))
             w2 = float(np.subtract(*np.percentile(c2, [97.5, 2.5])))
             ratios[f"{name}{i}-{name}{j}"] = round(w2 / w1, 3)
@@ -114,8 +115,8 @@ def test_a_share_the_data_cannot_see_keeps_its_prior_mass() -> None:
 
 
 def test_a_share_the_data_determine_has_little_prior_mass(factors_post) -> None:  # type: ignore[no-untyped-def]
-    """On 400 comparisons the data pin the residual's share down: its interval holds
-    little of the prior (measured 0.467; 0.25 on 1500)."""
+    """On 800 comparisons the data pin the residual's share down: its interval holds
+    little of the prior (measured 0.329; 0.25 on 1500)."""
     data, _, post = factors_post
     mass = post.share_prior_mass()
     assert len(mass) == 1 + len(tuple(f.name for f in data.decomposition.factors))
