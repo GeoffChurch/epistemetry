@@ -535,9 +535,14 @@ def test_a_swapped_instrument_is_reported_not_identified_and_the_em_stops_there(
     9.1 in 2,000 steps, never converging). `CleanSupport` names the instrument, the fit stops once everything else has
     settled, and the verdict reports it not identified rather than a reliability of a component that is not the
     instrument's; the other instruments' readouts are those of a fit that never had it swapped."""
-    panel = _sycophant(41, share=share)
+    # Seed robustness (2026-11-05, 25 other seeds, each share): 600 items and 2,000 steps pass 25 of 25 at both shares
+    # (was 1,000 and 3,000: 25 and 25). The cap is pulled two ways -- the swapped and sane fits must converge within it
+    # and the unflagged one must not -- and the rate is not monotone in size: 750 items pass 24 at share 0.5, 500 items
+    # 21 at share 0.2 (3,000 steps), 1,000 items at 1,000 steps 6 and 3. So the best measured size is kept, not one
+    # step above the smallest. The swapped start fitted without the rule fails it on all 25.
+    panel = _sycophant(41, share=share, items=600)
     swapped = pf.fit(panel, model=FULL, orientation=SUM, identification=HELD, starts=(_At(_swapped(panel)),),
-                     support=SUPPORT, max_iterations=3000, tolerance=1e-5)
+                     support=SUPPORT, max_iterations=2000, tolerance=1e-5)
     assert swapped.record.converged
     assert swapped.record.not_identified == (0,)
     v = swapped.verdict(level=0.9)
@@ -546,14 +551,14 @@ def test_a_swapped_instrument_is_reported_not_identified_and_the_em_stops_there(
         assert np.isnan(readout[0]) and np.all(np.isfinite(readout[1:]))
     assert np.all(np.isnan(v.anomaly[0])) and not np.isnan(v.anomaly[1:]).any()
     sane = pf.fit(panel, model=FULL, orientation=SUM, identification=HELD, starts=ONE_START, support=SUPPORT,
-                  max_iterations=3000, tolerance=1e-5)
+                  max_iterations=2000, tolerance=1e-5)
     assert sane.record.converged and sane.record.not_identified == ()
     assert np.isfinite(sane.verdict(level=0.9).reliability[0])
     # Without the rule (a clean share of 0 flags nothing) the same start runs to the same cap. (The rest settles
     # slowly, from either start: with one instrument far from the others' propensities the contamination's intercept
     # creeps, -3 to -6.4 over 3,000 steps, which a tolerance of 1e-6 does not meet in them.)
     unflagged = pf.fit(panel, model=FULL, orientation=SUM, identification=HELD, starts=(_At(_swapped(panel)),),
-                       support=pf.CleanSupport(clean_share=0.0), max_iterations=3000, tolerance=1e-5)
+                       support=pf.CleanSupport(clean_share=0.0), max_iterations=2000, tolerance=1e-5)
     assert not unflagged.record.converged and unflagged.record.not_identified == ()
 
 
