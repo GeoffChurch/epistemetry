@@ -1,6 +1,9 @@
 # epistemetry
 
-**Measurement under disagreement and uncertainty.**
+**Bayesian measurement from instruments that disagree.**
+
+Multilevel models over declared factors, measurement models for biased and failing instruments, and adaptive
+experimental design that decides what to measure next and when to stop.
 
 Instruments disagree, judges disagree, and learning curves forecast their own ends badly. This package is the
 numerics for working with that honestly: pooling instruments that disagree, rating items from comparisons by judges
@@ -155,10 +158,8 @@ outlier detection's attribute/class taxonomy, Dawid–Skene reliability estimati
 ensembles — three of which are strictly more developed. What survives the comparison is the
 two-way spike, the (conflict, confidence) readout, and a working implementation.
 
-Full argument and numbers: [the panel LOO-surprise
-engine](https://github.com/notes/blob/master/pages/methods/panel-loo-surprise.md)
-and [the effective size of a correlated
-panel](https://github.com/notes/blob/master/pages/methods/effective-panel-size.md).
+The full argument and its numbers are in the author's notes (`pages/methods/panel-loo-surprise.md` and
+`pages/methods/effective-panel-size.md` in notes, which is not public).
 
 ### Using it
 
@@ -473,7 +474,7 @@ functionals of the units (`docs/superpowers/specs/2026-10-11-decision-layer-desi
   it would have, and a ledger decision the data place elsewhere is refused. `replay` is `advance` on a finished design,
   so a live screen and its replay are one loop.
 - **`replay`.** The adoption test for a policy. A finished `Design` is a screen of arms against a shared base: every
-  unit's outcome under every arm (already over the base: `GeoffChurch/reblock`'s gain and extra cost, in columns),
+  unit's outcome under every arm (already over the base: `GeoffChurch/REU_Slum_Optimization`'s gain and extra cost, in columns),
   what observing each arm on each unit cost, and what the base cost there. `replay` runs a `Policy` over many orders
   of the units (`Order`s, each carrying a seed; `random_orders` makes them), each arm
   on its own prefix of the order: each `Step` names the live arms that
@@ -702,3 +703,8 @@ Specs and plans live in `docs/` here; the original Scorer-basis extraction's are
 documents dated before then use the old name and the old flat module paths (`kernelcore.pairwise` for today's
 `epistemetry.ratings.pairwise`). The *findings*, meaning what is known, what it cost and what did not work, live in
 `notes` under `pages/methods/`, `pages/` and `pages/consumer/`.
+
+Docstrings and this README name the projects each part was built for or measured on, by their GitHub names.
+GeoffChurch/REU_Slum_Optimization is public; a consumer, consumer, a consumer, a benchmark,
+tooling and notes are not, so a document cited in one of them cannot be followed from here. Every claim
+in this repository states its own numbers, and no code or test here reads anything from those projects.

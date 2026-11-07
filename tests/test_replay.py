@@ -600,10 +600,10 @@ def test_the_one_arm_going_on_is_valued_again_with_the_base() -> None:
 
 
 class _OwnStake:
-    """GeoffChurch/reblock's own-stake pricing as a target Strategy: each arm's target is the 0-1 `AdoptKeepAsk` over
-    `[rate, high]`, priced at `rate / uses / stake`, its stake |mean gain - rate x mean extra cost| over the arm's own
-    prefix, so a wrong call on an arm with more at stake is worth more measuring. It records what it was asked: the
-    arm, and how many units that arm had observed."""
+    """GeoffChurch/REU_Slum_Optimization's own-stake pricing as a target Strategy: each arm's target is the 0-1
+    `AdoptKeepAsk` over `[rate, high]`, priced at `rate / uses / stake`, its stake |mean gain - rate x mean extra cost|
+    over the arm's own prefix, so a wrong call on an arm with more at stake is worth more measuring. It records what it
+    was asked: the arm, and how many units that arm had observed."""
 
     def __init__(self, *, rate: float, high: float, uses: float) -> None:
         self.rate, self.high, self.uses = rate, high, uses
@@ -895,8 +895,8 @@ def test_a_replay_is_a_function_of_its_orders_seeds() -> None:
 def test_replay_records_compare_by_value() -> None:
     """A truth, a design, an order, a run and a replay are equal when what they hold is, arrays element by element
     and an order by its units and seed, so a guard that several policies share one truth, or that a migration
-    reproduced its runs, is `==` (GeoffChurch/reblock's fourth replay, its note 4). None but the order hashes: a value
-    holding an array is not a key."""
+    reproduced its runs, is `==` (GeoffChurch/REU_Slum_Optimization's fourth replay, its note 4). None but the order
+    hashes: a value holding an array is not a key."""
     design = _clear_design(12, 0.5)
     t = Truth.of(design, _Fixed(6), seed=(0,), drop=NoVeto())
     assert t == Truth.of(_clear_design(12, 0.5), _Fixed(6), seed=(0,), drop=NoVeto())

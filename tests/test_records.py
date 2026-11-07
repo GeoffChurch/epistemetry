@@ -1,6 +1,6 @@
 """Records (`epistemetry.stats.records`): a configuration object's record is its dataclass fields with its class's
 name, and `revive` rebuilds the object from it, so a stored verdict is re-derived from the rule's record alone
-(GeoffChurch/reblock's fourth replay, its note 5: `StopRule.record()` had no inverse)."""
+(GeoffChurch/REU_Slum_Optimization's fourth replay, its note 5: `StopRule.record()` had no inverse)."""
 from __future__ import annotations
 
 import dataclasses

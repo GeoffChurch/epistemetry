@@ -3,11 +3,12 @@ point's evidence; an escalation's outcome).
 
 A dataclass's generated `==` compares its fields with `==`, which an array answers element by element, so it cannot
 say whether two records are equal and raises instead; those records were declared `eq=False`, comparable only by
-identity, and a guard that several policies share one truth compared its fields by hand (GeoffChurch/reblock's fourth
-replay, its note 4). `ByValue` compares by what a record holds: arrays by shape, dtype and elements, a NaN equal to a
-NaN (a level never computed in both), a random generator by its bit generator's state, containers element by element,
-anything else with `==`. A record compared by value is not hashable: what it holds can be an array, which is not a
-key. A subclass is a dataclass declared `eq=False`, so the dataclass machinery leaves this `__eq__` in place.
+identity, and a guard that several policies share one truth compared its fields by hand
+(GeoffChurch/REU_Slum_Optimization's fourth replay, its note 4). `ByValue` compares by what a record holds: arrays by
+shape, dtype and elements, a NaN equal to a NaN (a level never computed in both), a random generator by its bit
+generator's state, containers element by element, anything else with `==`. A record compared by value is not hashable:
+what it holds can be an array, which is not a key. A subclass is a dataclass declared `eq=False`, so the dataclass
+machinery leaves this `__eq__` in place.
 """
 from __future__ import annotations
 

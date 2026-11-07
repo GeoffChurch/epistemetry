@@ -18,13 +18,13 @@ revived by type). Any other annotation is refused, naming the class, the field a
 rather than data; a NamedTuple would record as a bare list and lose its field names, so configuration that is a
 NamedTuple is made a recordable dataclass; and a bare `tuple`, or a `tuple[X, Y]` whose positions mean something, says
 nothing a list can be rebuilt as. A value its annotation does not describe is refused too. So a record that saves is one that revives:
-GeoffChurch/reblock's replay harness held its Monte Carlo sizes in a NamedTuple, which recorded as a list and failed
-only when the record was read back. A record is complete by construction: a field added to a class is in its record,
-with no second list of fields to keep in step. The hand-written records this replaced each named their fields again,
-under keys of their own, and `ProbabilisticRegret` recorded its target as a repr nothing could read back. A record is
-strict JSON as it stands: a non-finite number is refused at record, naming the field, since JSON has no NaN or infinity
-(a reading records one as `None`, `epistemetry.design.decide.recorded`), except an array's NaN, which is `None`; an
-array's infinity is refused. A class holding an array compares by value (`epistemetry._values.ByValue`), so
+GeoffChurch/REU_Slum_Optimization's replay harness held its Monte Carlo sizes in a NamedTuple, which recorded as a list
+and failed only when the record was read back. A record is complete by construction: a field added to a class is in its
+record, with no second list of fields to keep in step. The hand-written records this replaced each named their fields
+again, under keys of their own, and `ProbabilisticRegret` recorded its target as a repr nothing could read back. A
+record is strict JSON as it stands: a non-finite number is refused at record, naming the field, since JSON has no NaN or
+infinity (a reading records one as `None`, `epistemetry.design.decide.recorded`), except an array's NaN, which is
+`None`; an array's infinity is refused. A class holding an array compares by value (`epistemetry._values.ByValue`), so
 `revive(x.record()) == x` holds for it too.
 
 The annotations are read at a class's first record or revive, and kept, rather than when the class is defined:
@@ -33,8 +33,8 @@ annotations` an annotation is a string that may name a class its module defines 
 cannot hold a record is still refused before anything is stored.
 
 `revive` is the inverse, `revive(x.record()) == x`, so a verdict stored with its rule's record is re-derived from the
-record alone (GeoffChurch/reblock's fourth replay, its note 5). It rebuilds over every `Recordable` class: each
-registers its type when its class is defined, and a second class of the same type raises there, so a type always
+record alone (GeoffChurch/REU_Slum_Optimization's fourth replay, its note 5). It rebuilds over every `Recordable` class:
+each registers its type when its class is defined, and a second class of the same type raises there, so a type always
 means one class. A record naming no registered class (its module not imported), or with a field its class lacks or
 without one its class requires, raises, as does a nested record of a class other than the one its field is annotated
 with. The type is the class's own: renaming a class changes its records, which are then migrated, never read under
@@ -45,9 +45,9 @@ class keyword: `class ValueOfInformation(Recordable, namespace="epistemetry")`. 
 without one is refused where it is defined, and a consumer declares its own (`namespace="reblock"`). Two classes of
 one name collide only within one namespace: with one flat namespace a consumer's class could not be loaded beside
 another consumer's of the same name, and a class a later epistemetry added under a consumer's name would break that
-consumer's import at a pin move (GeoffChurch/reblock's `MonteCarlo`, `Screening` and the like). A namespace is one or
-more names joined by dots. A recordable dataclass is declared without `slots=True`, which rebuilds the class without
-its class keywords.
+consumer's import at a pin move (GeoffChurch/REU_Slum_Optimization's `MonteCarlo`, `Screening` and the like). A
+namespace is one or more names joined by dots. A recordable dataclass is declared without `slots=True`, which rebuilds
+the class without its class keywords.
 """
 from __future__ import annotations
 

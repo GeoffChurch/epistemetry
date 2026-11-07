@@ -16,8 +16,8 @@ elsewhere is refused rather than recomputed, so a change shipped between two wav
 chose the earlier waves.
 
 EACH ARM STOPS ON ITS OWN. A screen of several arms against one base asks a question of each arm, and an arm whose
-answer is settled should stop costing while the others go on: charged every arm for every unit, GeoffChurch/reblock's
-many-arm screens mostly ran every arm to the end. So the screen tracks each arm:
+answer is settled should stop costing while the others go on: charged every arm for every unit,
+GeoffChurch/REU_Slum_Optimization's many-arm screens mostly ran every arm to the end. So the screen tracks each arm:
 - ARMS ON PREFIXES OF THE ONE ORDER. A step names the live arms that observe the next units, and a live arm left out
   is dropped for good, so the live arms always share one prefix and a dropped arm's prefix stops where it was dropped.
   A policy is shown each arm's prefix and nothing past it (`Arrived.seen`): an arm that stops costing must also stop
@@ -40,9 +40,9 @@ included). An arm goes on while the rule, read over every horizon's valuation, i
 one that decided: for an arm that would go on alone, the one priced with the base), and every arm observes at most
 `step` units before deciding again. EACH ARM HAS ITS OWN TARGET, chosen at each decision from what has been paid for
 (`TargetOf`; `SameTarget` is one target for all): one price for every arm cannot say what each arm's call is worth
-(GeoffChurch/reblock prices a 0-1 call by the arm's own stake), and a price computed from the data seen would otherwise
-mean a new policy at every decision. The arm's valuations, the price its rule compares a value per cost against
-(`epistemetry.design.decide.PricedTarget.price`, carried to it in the evidence) and its call all come from that
+(GeoffChurch/REU_Slum_Optimization prices a 0-1 call by the arm's own stake), and a price computed from the data seen
+would otherwise mean a new policy at every decision. The arm's valuations, the price its rule compares a value per cost
+against (`epistemetry.design.decide.PricedTarget.price`, carried to it in the evidence) and its call all come from that
 target, so a per-arm price needs no rule of its own and no rule can hold a price that disagrees with the target its
 values are of. A settled arm's value is near zero, so it stops by itself: there is no confidence threshold. This needs
 the target's risk to be the sum of the arms' own terms, and that is how it is stated rather than assumed: each arm's
@@ -193,7 +193,7 @@ class NoVeto(Recordable, namespace="epistemetry"):
 @dataclass(frozen=True, kw_only=True)
 class VetoBelow(Recordable, namespace="epistemetry"):
     """seqscreen's collapse veto: an arm whose outcome's `column` on a unit falls below `threshold` is dropped at once
-    and called `call` (GeoffChurch/reblock's: a gain over the base below -0.1 keeps the base, `KEEP`)."""
+    and called `call` (GeoffChurch/REU_Slum_Optimization's: a gain over the base below -0.1 keeps the base, `KEEP`)."""
 
     threshold: float
     column: int
@@ -445,7 +445,7 @@ class MeanSoFar(Recordable, namespace="epistemetry"):
 class ProportionalTo(Recordable, namespace="epistemetry"):
     """Each upcoming unit costs its `covariate` times the ratio of the costs observed to the covariate on the units
     observed, for each arm and for the base: a cost proportional to a size known for every unit before any is run
-    (GeoffChurch/reblock's: an arm's GPU-seconds on a block against the base's on it)."""
+    (GeoffChurch/REU_Slum_Optimization's: an arm's GPU-seconds on a block against the base's on it)."""
 
     covariate: str
 

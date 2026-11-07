@@ -17,14 +17,14 @@ near-tie risks little). A target a stopping rule reads has a PRICE, what a unit 
 (`PricedTarget`). The evidence a rule reads carries the priced target its values are of (`Evidence.target`), set by
 whoever builds the evidence, and every rule reads the decision from there: `ValueOfInformation` its price (recorded in
 its reading), `ProbabilisticRegret` its regret, `AtLevel` its risk. No rule holds a target or a price of its own, so
-none can be paired with another target's (GeoffChurch/reblock once priced a stop at a per-use rate beside a target whose
-risk was over 820 uses, and its screens ran past their stops), and a verdict is still re-derived from the rule's record
-and its reading alone. A rule's tolerances (`AtLevel.level`, `ProbabilisticRegret.epsilon`) are in its target's units,
-stated for a kind of target as a margin is. For the first four targets the price is the owner's to state, a preference
-between a unit of cost and a unit of risk, stated beside the target by `Priced`; `AdoptKeepAskByStake`'s loss already
-holds the owner's exchange between gain and cost, so it derives its own price from its rates and is priced as it stands.
-A target that only decides or computes a risk (`kg_star`, `value`, an escalation's `outcome`) takes a plain
-`DrawTarget`, with no price to state.
+none can be paired with another target's (GeoffChurch/REU_Slum_Optimization once priced a stop at a per-use rate beside
+a target whose risk was over 820 uses, and its screens ran past their stops), and a verdict is still re-derived from the
+rule's record and its reading alone. A rule's tolerances (`AtLevel.level`, `ProbabilisticRegret.epsilon`) are in its
+target's units, stated for a kind of target as a margin is. For the first four targets the price is the owner's to
+state, a preference between a unit of cost and a unit of risk, stated beside the target by `Priced`;
+`AdoptKeepAskByStake`'s loss already holds the owner's exchange between gain and cost, so it derives its own price from
+its rates and is priced as it stands. A target that only decides or computes a risk (`kg_star`, `value`, an escalation's
+`outcome`) takes a plain `DrawTarget`, with no price to state.
 
 Every target, stopping rule and escalation rule here records itself as data and is rebuilt from that record
 (`epistemetry.stats.records`), so a verdict stored with its rule's record is re-derived from it alone.
@@ -231,10 +231,10 @@ class AdoptKeepAsk(Recordable, namespace="epistemetry"):
 @dataclass(frozen=True, kw_only=True)
 class AdoptKeepAskByStake(Recordable, namespace="epistemetry"):
     """`AdoptKeepAsk`'s calls, judged by what a wrong call loses rather than by whether it is wrong
-    (GeoffChurch/reblock's realized loss, its item 7). At rate r an arm's net value is v_r = g_j - r c_j; the right call
-    at r is `ADOPT` when v_r > 0, else `KEEP`, and a wrong one loses |v_r|. The owner's rate is known only within a
-    bracket, given as weighted points (`rates`, increasing, and `weights`, summing to 1: a log-uniform bracket is
-    points spaced evenly in log rate, equally weighted).
+    (GeoffChurch/REU_Slum_Optimization's realized loss, its item 7). At rate r an arm's net value is v_r = g_j - r c_j;
+    the right call at r is `ADOPT` when v_r > 0, else `KEEP`, and a wrong one loses |v_r|. The owner's rate is known
+    only within a bracket, given as weighted points (`rates`, increasing, and `weights`, summing to 1: a log-uniform
+    bracket is points spaced evenly in log rate, equally weighted).
 
     An ask is free and queued: it records the question, leaves the default as it is, and the owner answers it at the
     true rate from the screen's posterior means. So at each rate the call is the Bayes action under linear loss

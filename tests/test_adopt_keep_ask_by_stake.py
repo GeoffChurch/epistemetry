@@ -1,7 +1,7 @@
 """`AdoptKeepAskByStake`: `AdoptKeepAsk`'s calls judged by what a wrong call loses, the arm's net value |g - r c| at
 each rate of the owner's bracket, averaged over the bracket's weighted rate points; an ask is free and queued, the
-owner answering it at the true rate from the screen's posterior means (GeoffChurch/reblock's realized loss, its item
-7)."""
+owner answering it at the true rate from the screen's posterior means (GeoffChurch/REU_Slum_Optimization's realized
+loss, its item 7)."""
 from __future__ import annotations
 
 import math

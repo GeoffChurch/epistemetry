@@ -1,7 +1,7 @@
 [project]
 name = "epistemetry"
 version = "0.1.0"
-description = "Measurement under disagreement and uncertainty: panels of instruments, pairwise ratings, sequential experiment design."
+description = "Bayesian measurement from instruments that disagree: multilevel models over declared factors, measurement models for biased and failing instruments, and adaptive experimental design."
 requires-python = ">=3.12"
 dependencies = ["numpy", "scipy", "threadpoolctl"]
 

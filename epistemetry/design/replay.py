@@ -38,10 +38,10 @@ from epistemetry.stats.records import Recordable
 @dataclass(frozen=True, eq=False, kw_only=True)
 class Design(ByValue):
     """A finished screen of k arms against a shared base, over u units: `outcomes[i, j]` is arm j's outcome on unit i
-    in c columns (GeoffChurch/reblock's: its gain over the base and its extra cost, `AdoptKeepAsk`'s pair),
-    `costs[i, j]` what observing arm j on unit i cost, and `base_costs[i]` what observing the base on unit i cost (zero
-    where its runs exist already). Each arm's outcome is already over the base, so the base has no outcome of its own.
-    A design whose costs are per unit states how they split among its arms (one arm whose columns are every variant
+    in c columns (GeoffChurch/REU_Slum_Optimization's: its gain over the base and its extra cost, `AdoptKeepAsk`'s
+    pair), `costs[i, j]` what observing arm j on unit i cost, and `base_costs[i]` what observing the base on unit i cost
+    (zero where its runs exist already). Each arm's outcome is already over the base, so the base has no outcome of its
+    own. A design whose costs are per unit states how they split among its arms (one arm whose columns are every variant
     takes them whole). `covariates` are what is known of every unit before any is observed, by name, each array's
     leading axis the units (the base's GPU-seconds on each block, which a cost model scales by: `ProportionalTo`); a
     design with none states `{}`. Compared by value, its arrays element by element (`ByValue`)."""
