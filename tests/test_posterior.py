@@ -10,7 +10,7 @@ from scipy.special import expit
 
 from epistemetry.ratings.candidate import Candidate
 from epistemetry.models.posterior import Sampling
-from epistemetry.ratings.pairwise import Comparison, ComparisonData, Estimate, Decomposition, fit
+from epistemetry.ratings.pairwise import TERMS, Comparison, ComparisonData, Estimate, Decomposition, fit, instrument_spread
 from epistemetry.ratings.posterior import NotMixed, Posterior, sample, sample_gated
 from epistemetry.ratings.selection import PercentileVariance, Space
 from epistemetry.stats.diagnostics import Diagnostics, Gate
@@ -19,6 +19,79 @@ from tests.pairwise_sim import FITTING, GATE, PRIORS, data_of, sampled, simulate
 SMALL = Sampling(chains=2, warmup=300, draws=300, target_accept=0.9, max_depth=10)
 #: For a test whose claim holds for any draws (an identity, a lookup, a refusal): the sampler only has to run.
 TINY = Sampling(chains=1, warmup=20, draws=8, target_accept=0.9, max_depth=10)
+#: For an identity over draws that must differ from one another (an interval's ends): 20 draws after 50 warm-up steps
+#: move, where TINY's 8 can all be the first.
+FEW = Sampling(chains=1, warmup=50, draws=20, target_accept=0.9, max_depth=10)
+
+
+@pytest.fixture(scope="module")
+def every_term() -> Posterior[str, str]:
+    """Two instruments, every term of the model in play: an order advantage, an affinity bonus that instrument 0 earns
+    across the affinity groups, offsets, sensitivities and pair terms. Sampled for FEW draws, so what reads it is an
+    identity, a lookup or a refusal, which holds for any draws."""
+    grp = np.array([0] * 4 + [1] * 4)
+    cs, _ = simulate(np.random.default_rng(11), 8, ((0.6, 1.0, 0), (-0.4, 0.0, 9)), 300,
+                     su=0.5, sv=0.5, sw=0.5, sz=0.5, group=grp)
+    post = sampled(data_of(cs, 8, 2), FEW)
+    m = post.model
+    assert not m.left_out and m.w and m.z and m.v and m.u
+    return post
+
+
+def _eta(post: Posterior[str, str], d: int, i: int, x: int, y: int) -> float:
+    """The linear predictor of item x shown first against item y by instrument i under draw d, the affinity bonus left
+    out, written from the model's definition: qualities, offsets, the order advantage, x's sensitivity, and the pair's
+    terms, w signed by which of the two is the lower index."""
+    m, e = post.model, post._eff[d]
+    lo, hi = min(x, y), max(x, y)
+    kw, kz = m.w.get((lo, hi, i)), m.z.get((lo, hi, i))
+    pair = (0.0 if kw is None else (1.0 if x == lo else -1.0) * e[kw]) + (0.0 if kz is None else e[kz])
+    return float(post._q[d, x] + post._offset(x, i)[d] - post._q[d, y] - post._offset(y, i)[d] + e[m.alpha[i]]
+                 + post._sensitivity(x, i)[d] + pair)
+
+
+def test_a_percentile_is_the_mean_win_over_the_others_both_orders_averaged_and_the_bonus_left_out(every_term) -> None:  # type: ignore[no-untyped-def]
+    """Draw by draw and pair by pair, against `_percentile_block`'s vectorized blocks. A percentile read from the
+    shown-first order alone, or one that keeps the affinity bonus, is 0.26 or 0.27 off here (fault-injected
+    2026-11-07); the plain Bradley-Terry identity below zeroes both terms, so it cannot see either."""
+    post = every_term
+    for i in range(2):
+        items, drawn = post.percentile_draws(i)
+        idx = [post.data.items.index(t) for t in items]
+        want = np.array([[np.mean([0.5 * (expit(_eta(post, d, i, t, r)) + 1.0 - expit(_eta(post, d, i, r, t)))
+                                   for r in idx if r != t]) for t in idx] for d in range(post.n_draws)])
+        assert float(np.max(np.abs(drawn - want))) < 1e-12
+
+
+def test_a_seen_pair_s_win_draws_are_its_linear_predictor_with_the_bonus(every_term) -> None:  # type: ignore[no-untyped-def]
+    """A candidate whose items and pair the data hold reads every term from the draws, the bonus included at the
+    candidates' affinity flags. A prediction that draws a seen pair's terms from their prior, ignoring the fitted
+    ones, is 0.26 off here (fault-injected 2026-11-07)."""
+    post = every_term
+    m = post.model
+    seen = sorted(m.w)[:6]
+    assert len(seen) == 6
+    cands = [Candidate(instrument=post.data.instruments[s], first=post.data.items[b], second=post.data.items[a],
+                       first_affine=float(b < 4), second_affine=float(a < 4)) for a, b, s in seen]
+    drawn = post.win_draws(cands, np.random.default_rng(0))
+    for n, (a, b, s) in enumerate(seen):
+        bonus = post._eff[:, m.gamma[s]] * (cands[n].first_affine - cands[n].second_affine)
+        want = expit(np.array([_eta(post, d, s, b, a) for d in range(post.n_draws)]) + bonus)
+        assert float(np.max(np.abs(drawn[:, n] - want))) < 1e-12
+
+
+def test_a_spread_s_prior_mass_is_the_prior_s_probability_of_its_central_interval(every_term) -> None:  # type: ignore[no-untyped-def]
+    """Over FEW's 20 draws the intervals have width. A mass taken over the posterior's own draws, or over its central
+    90%, is 0.20 or 0.18 off here (fault-injected 2026-11-07)."""
+    post = every_term
+    prior = post._prior()
+    for i in range(2):
+        want = []
+        for k in range(len(TERMS)):
+            lo, hi = np.percentile(post._sig[:, k, i], [2.5, 97.5])
+            p = prior[:, post.model.spread_index(instrument_spread(k, i))]
+            want.append(float(np.mean((p >= lo) & (p <= hi))))
+        assert post.spread_prior_mass(i) == tuple(want)
 
 
 @pytest.fixture(scope="module")
@@ -46,6 +119,7 @@ def test_a_fit_is_a_function_of_its_inputs() -> None:
     assert c.digest != a.digest and c.sampling.draws == 9
 
 
+@pytest.mark.slow
 def test_it_agrees_with_the_fit_at_the_mode_where_the_data_are_plentiful(rich) -> None:  # type: ignore[no-untyped-def]
     data, post = rich
     mode = fit(data, priors=PRIORS, fitting=FITTING)
@@ -71,12 +145,14 @@ def test_one_judgment_leaves_the_pair_undetermined() -> None:
 
 
 def test_an_instrument_that_never_compared_across_affinity_has_no_bonus() -> None:
+    """Which instruments have a bonus is the data's design, not the draws'; that the bonus is recovered is
+    `test_removing_the_affinity_bonus_moves_percentiles_as_simulated`'s (slow)."""
     grp = np.array([0] * 6 + [1] * 6)
     cs, _ = simulate(np.random.default_rng(4), 12, ((0.0, 1.0, 0), (0.0, 0.0, 9)), 800, group=grp)
-    post = sampled(data_of(cs, 12, 2), SMALL)
+    post = sampled(data_of(cs, 12, 2), TINY)
     assert post.terms(1).affinity_bonus is None
     bonus = post.terms(0).affinity_bonus
-    assert bonus is not None and bonus.lo < bonus.value < bonus.hi and abs(bonus.value - 1.0) < 0.7
+    assert bonus is not None and bonus.lo <= bonus.value <= bonus.hi
 
 
 def test_the_order_advantage_is_recovered_within_its_interval() -> None:
@@ -98,6 +174,7 @@ def _mixed(data: ComparisonData[str, str]) -> Posterior[str, str]:
     return sample_gated(data, sampling=SMALL, priors=PRIORS, gate=GATE, check=Posterior.diagnostics)
 
 
+@pytest.mark.slow
 def test_the_prior_mass_marks_a_spread_the_data_did_not_move() -> None:
     """One spread, intransitivity (a pair's own deviation), unmoved and then moved. Every pair judged about once:
     nothing can be learned about a pair's own deviation, and the spread's interval keeps the prior's mass (0.906 at
@@ -121,6 +198,7 @@ def test_the_prior_mass_marks_a_spread_the_data_did_not_move() -> None:
     assert moved is not None and moved < 0.1
 
 
+@pytest.mark.slow
 def test_predict_draws_unseen_effects_from_their_prior(rich) -> None:  # type: ignore[no-untyped-def]
     data, post = rich
     pct = post.percentiles(0)
@@ -132,36 +210,44 @@ def test_predict_draws_unseen_effects_from_their_prior(rich) -> None:  # type: i
         Candidate(instrument="instrument0", first="item998", second="item999", first_affine=0.0,
                   second_affine=0.0)])
     assert p_seen > 0.7 and abs(p_unseen - 0.5) < 0.15
+
+
+def test_predict_names_an_instrument_not_in_the_data(every_term) -> None:  # type: ignore[no-untyped-def]
     with pytest.raises(ValueError, match="instrument"):
-        post.predict([Candidate(instrument="nobody", first=best, second=worst, first_affine=0.0,
-                                second_affine=0.0)])
+        every_term.predict([Candidate(instrument="nobody", first="item000", second="item001", first_affine=0.0,
+                                      second_affine=0.0)])
 
 
-def test_the_gate_refuses_an_under_run_chain_and_passes_an_adequate_one(rich) -> None:  # type: ignore[no-untyped-def]
-    """Adequate is 2 chains of 300 warmup and 500 draws on the rich store: the default gate passed it on 25 of 25
-    redrawn stores of 2,000 and of 1,500, 23 of 25 of 2,500. A gate that passes everything fails the short run
+def test_the_gate_refuses_an_under_run_chain(every_term) -> None:  # type: ignore[no-untyped-def]
+    """Two chains of 8 draws: no effective sample size reaches the gate's 100. A gate that passes everything fails it
     (2026-11-06)."""
-    data, _ = rich
-    short = sampled(data, Sampling(chains=2, warmup=20, draws=8, target_accept=0.9, max_depth=10))
+    short = sampled(every_term.data, Sampling(chains=2, warmup=20, draws=8, target_accept=0.9, max_depth=10))
     assert GATE.violations(short.diagnostics())
+
+
+@pytest.mark.slow
+def test_the_gate_passes_an_adequate_chain(rich) -> None:  # type: ignore[no-untyped-def]
+    """Adequate is 2 chains of 300 warmup and 500 draws on the rich store: the default gate passed it on 25 of 25
+    redrawn stores of 2,000 and of 1,500, 23 of 25 of 2,500 (2026-11-06)."""
+    data, _ = rich
     adequate = sampled(data, Sampling(chains=2, warmup=300, draws=500, target_accept=0.9, max_depth=10))
     assert GATE.violations(adequate.diagnostics()) == []
 
 
-def test_a_percentile_needs_two_items_and_they_must_be_rated(rich) -> None:  # type: ignore[no-untyped-def]
-    _, post = rich
+def test_a_percentile_needs_two_items_and_they_must_be_rated(every_term) -> None:  # type: ignore[no-untyped-def]
+    post = every_term
     with pytest.raises(ValueError, match="share of the others"):
         post.percentile_draws(0, ("item000",))
     with pytest.raises(ValueError, match="not rated"):
         post.percentile_draws(0, ("item000", "item999"))
 
 
-def test_unseen_effects_are_drawn_once_per_effect(rich) -> None:  # type: ignore[no-untyped-def]
+def test_unseen_effects_are_drawn_once_per_effect(every_term) -> None:  # type: ignore[no-untyped-def]
     """Two candidates naming the same unseen item share its draw, so a batch's verdicts are
     jointly the posterior predictive's: the same candidate twice gives the same column.
     FAULT INJECTION: drawing unseen effects per candidate, as `predict` did before -> the two
     columns differ."""
-    _, post = rich
+    post = every_term
     c = Candidate(instrument="instrument0", first="item998", second="item000", first_affine=0.0,
                   second_affine=0.0)
     w = post.win_draws([c, c], np.random.default_rng(0))
@@ -169,8 +255,8 @@ def test_unseen_effects_are_drawn_once_per_effect(rich) -> None:  # type: ignore
     assert np.array_equal(w[:, 0], w[:, 1])
 
 
-def test_predict_is_the_mean_of_the_win_draws(rich) -> None:  # type: ignore[no-untyped-def]
-    _, post = rich
+def test_predict_is_the_mean_of_the_win_draws(every_term) -> None:  # type: ignore[no-untyped-def]
+    post = every_term
     cs = [Candidate(instrument="instrument0", first="item000", second="item001",
                     first_affine=0.0, second_affine=0.0),
           Candidate(instrument="instrument1", first="item002", second="item998",
@@ -196,6 +282,7 @@ def test_under_plain_bradley_terry_it_is_the_plain_percentile() -> None:
     assert float(np.max(np.abs(drawn - plain))) < 1e-12
 
 
+@pytest.mark.slow
 def test_removing_the_affinity_bonus_moves_percentiles_as_simulated() -> None:
     """Prototype: bonus 1.491 for a true 1.5; mean error to the bonus-free truth 0.027, to the
     biased one 0.117. On 2,500 comparisons and 2 chains of 200, not 4,000 and SMALL. Over 25 redrawn stores the bonus
@@ -219,6 +306,7 @@ def test_removing_the_affinity_bonus_moves_percentiles_as_simulated() -> None:
     assert to_clean < to_biased / 2
 
 
+@pytest.mark.slow
 def test_a_pair_compared_many_times_converges_to_its_observed_rate() -> None:
     """Prototype: fitted 0.786, observed 0.800, the qualities alone predict 0.383. The fitted
     rate is the posterior predictive of the pair, both presentation orders averaged."""

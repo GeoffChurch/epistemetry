@@ -10,7 +10,7 @@ from scipy.special import expit
 
 import epistemetry.ratings.posterior as posterior
 from epistemetry.models.posterior import Sampling
-from epistemetry.ratings.pairwise import Decomposition
+from epistemetry.ratings.pairwise import RESIDUAL, Decomposition, factor_spread
 from epistemetry.ratings.posterior import Posterior, input_digest, sample_gated
 from epistemetry.stats.diagnostics import Diagnostics, diagnose
 from tests.pairwise_sim import GATE, PRIORS, factor_store, sampled
@@ -18,18 +18,25 @@ from tests.pairwise_sim import GATE, PRIORS, factor_store, sampled
 SMALL = Sampling(chains=2, warmup=400, draws=400, target_accept=0.9, max_depth=10)
 
 
-@pytest.fixture(scope="module")
-def factors_post():  # type: ignore[no-untyped-def]
-    """800 comparisons, not `factor_store`'s 1500: its readers' claims held on 25 of 25 redrawn stores (each sampled
-    at its digest's seed) at 800, 24 at 600 and 1000; at 400 the residual share's prior mass stayed under 0.8 on 21.
-    Level columns read in reverse fail the coverage, and a prior mass taken over the posterior's own draws fails the
-    residual share's, on 25 of 25 (fault-injected 2026-11-06)."""
-    data, truth = factor_store(n=800)
-    return data, truth, sampled(data, SMALL)
+#: For an identity over draws: 20 draws after 50 warm-up steps move.
+FEW = Sampling(chains=1, warmup=50, draws=20, target_accept=0.9, max_depth=10)
 
 
-def test_contrasts_cover_the_simulated_truth(factors_post) -> None:  # type: ignore[no-untyped-def]
-    _, truth, post = factors_post
+@pytest.fixture(scope="module", params=[False, True], ids=["two factors", "three factors"])
+def factors_few(request):  # type: ignore[no-untyped-def]
+    """`factor_store`'s 150 comparisons sampled for FEW draws, with and without the null third factor: what an
+    identity reads, which holds for any draws. Level columns read in reverse, a's levels read out of order once a third
+    factor is added, and the null factor's share read in a's place each fail one of them (fault-injected 2026-11-07;
+    the last two only with three factors)."""
+    data, truth = factor_store(n=150, noise=request.param)
+    return data, truth, sampled(data, FEW)
+
+
+def test_contrasts_cover_the_simulated_truth() -> None:
+    """The factor model's recovery in the fast suite. 400 comparisons: every contrast covered on 25 of 25 redrawn
+    stores (each sampled at its digest's seed), and level columns read in reverse fail it on 25 of 25 (2026-11-06)."""
+    data, truth = factor_store(n=400)
+    post = sampled(data, SMALL)
     for f, name in enumerate(("a", "b")):
         _, e = post.effect_draws(name)
         for i, j in itertools.combinations(range(e.shape[1]), 2):
@@ -37,8 +44,8 @@ def test_contrasts_cover_the_simulated_truth(factors_post) -> None:  # type: ign
             assert lo <= truth.beta[f][i] - truth.beta[f][j] <= hi
 
 
-def test_the_quality_is_the_residual_plus_the_level_effects(factors_post) -> None:  # type: ignore[no-untyped-def]
-    data, _, post = factors_post
+def test_the_quality_is_the_residual_plus_the_level_effects(factors_few) -> None:  # type: ignore[no-untyped-def]
+    data, _, post = factors_few
     rebuilt = post.residual_draws().copy()
     for name in tuple(f.name for f in data.decomposition.factors):
         labels, e = post.effect_draws(name)
@@ -47,8 +54,8 @@ def test_the_quality_is_the_residual_plus_the_level_effects(factors_post) -> Non
     assert np.allclose(rebuilt, q)
 
 
-def test_the_shares_are_the_spreads_squared_over_the_total(factors_post) -> None:  # type: ignore[no-untyped-def]
-    _, _, post = factors_post
+def test_the_shares_are_the_spreads_squared_over_the_total(factors_few) -> None:  # type: ignore[no-untyped-def]
+    _, _, post = factors_few
     s = post.share_draws()
     assert np.allclose(s.sum(axis=1), 1.0)
     w2 = post.total_spread_draws() ** 2
@@ -56,6 +63,7 @@ def test_the_shares_are_the_spreads_squared_over_the_total(factors_post) -> None
     assert np.allclose(s[:, 1:] * w2[:, None], post.factor_spread_draws() ** 2)
 
 
+@pytest.mark.slow
 def test_a_null_factor_takes_little_of_the_variance() -> None:
     """Read off a fit whose chains mixed. One sampler seed in twenty left a chain stuck, diverging on 368 of its 400
     transitions with the shares inverted (R-hat 2.23); the gate refuses that fit and the retry mixes. Over 40 seeds
@@ -69,6 +77,7 @@ def test_a_null_factor_takes_little_of_the_variance() -> None:
     assert np.median(s[:, 1 + names.index("noise")]) < np.median(s[:, 1 + names.index("a")])
 
 
+@pytest.mark.slow
 def test_adding_a_null_factor_leaves_the_other_contrasts() -> None:
     """Recording one more attribute divides the same total more finely: the other factors'
     contrasts keep their means (each moved at most 0.037 over stores 0 and 2), but their 95%
@@ -104,6 +113,24 @@ def test_adding_a_null_factor_leaves_the_other_contrasts() -> None:
     print(f"contrast width ratios, with the null factor over without: {ratios}")
 
 
+def test_a_share_s_prior_mass_is_the_prior_s_probability_of_its_central_interval(factors_few) -> None:  # type: ignore[no-untyped-def]
+    """Each share's, the residual's first, over the prior's draws of the shares. A mass taken over the posterior's own
+    draws, or over its central 90%, fails it (fault-injected 2026-11-07)."""
+    _, _, post = factors_few
+    prior, m = post._prior(), post.model
+    res = prior[:, m.spread_index(RESIDUAL)]
+    fac = prior[:, [m.spread_index(factor_spread(f)) for f in m.factors]]
+    total = res ** 2 + np.sum(fac ** 2, axis=1)
+    shares = np.column_stack([res ** 2, fac ** 2]) / total[:, None]
+    post_shares = post.share_draws()
+    want = []
+    for j in range(shares.shape[1]):
+        lo, hi = np.percentile(post_shares[:, j], [2.5, 97.5])
+        want.append(float(np.mean((shares[:, j] >= lo) & (shares[:, j] <= hi))))
+    assert post.share_prior_mass() == tuple(want)
+
+
+@pytest.mark.slow
 def test_a_share_the_data_cannot_see_keeps_its_prior_mass() -> None:
     """With few comparisons the posterior of the shares is near the prior, so each share's central 95% interval
     holds about 0.95 of the prior (measured 0.93-0.96 over seeds and 0, 10 or 30 comparisons; a store now holds
@@ -114,10 +141,13 @@ def test_a_share_the_data_cannot_see_keeps_its_prior_mass() -> None:
     assert all(abs(m - 0.95) < 0.04 for m in mass), mass
 
 
-def test_a_share_the_data_determine_has_little_prior_mass(factors_post) -> None:  # type: ignore[no-untyped-def]
-    """On 800 comparisons the data pin the residual's share down: its interval holds
-    little of the prior (measured 0.329; 0.25 on 1500)."""
-    data, _, post = factors_post
+@pytest.mark.slow
+def test_a_share_the_data_determine_has_little_prior_mass() -> None:
+    """On 800 comparisons the data pin the residual's share down: its interval holds little of the prior (measured
+    0.329; 0.25 on 1500). Under 0.8 on 25 of 25 redrawn stores at 800, 24 at 600 and 1000, 21 at 400; a prior mass
+    taken over the posterior's own draws fails it 25 of 25 (2026-11-06)."""
+    data, _ = factor_store(n=800)
+    post = sampled(data, SMALL)
     mass = post.share_prior_mass()
     assert len(mass) == 1 + len(tuple(f.name for f in data.decomposition.factors))
     assert all(0.0 <= m <= 1.0 for m in mass), mass

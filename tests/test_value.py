@@ -102,19 +102,14 @@ def _refit_agreement(which: str, sampling: Sampling, allowance: float) -> None:
     assert abs(h.value_per_call - exact) <= 3 * math.hypot(h.se, se_exact) + allowance * abs(exact)
 
 
-@pytest.mark.parametrize("which", [
-    "percentile", "top3",
-    # ~78 s, and noise-dominated at this size: run with -m slow.
-    pytest.param("contrast", marks=pytest.mark.slow)])
-def test_the_reweighted_value_agrees_with_refitting_for_each_verdict(which: str) -> None:
-    """At test size the refits' own error is large next to the value (percentile: about 85%
-    of it), so this catches only gross disagreement; the slow variant below is the oracle. The
-    15% allowance is the slow variant's structural term with room for the small sample.
-    Measured 2026-11-05 over stores 21 and 200-223: it passes 25/25 at this size and down to one
-    chain of 100, but a value of 0 (win probabilities flat across draws, so reweighting moves
-    nothing) fails it on only 1/25 (percentile) and 5/25 (top3) stores, 0-1/25 at smaller sizes.
-    It misses the 24-of-25 standard at every size, so its size is kept."""
-    _refit_agreement(which, S, 0.15)
+@pytest.mark.slow
+def test_the_reweighted_contrast_value_agrees_with_refitting() -> None:
+    """~78 s. At test size the refits' own error is large next to the value, so this catches only gross disagreement;
+    the 15% allowance is the large-refit oracle's structural term with room for the small sample. The percentile and
+    top-3 verdicts had this check too and are now only the oracle's (below): at this size a value of 0 (win
+    probabilities flat across draws, so reweighting moves nothing) failed it on only 1/25 (percentile) and 5/25 (top3)
+    stores (2026-11-05), so it caught almost nothing the oracle does not."""
+    _refit_agreement("contrast", S, 0.15)
 
 
 @pytest.mark.slow

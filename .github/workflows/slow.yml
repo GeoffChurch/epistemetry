@@ -1,0 +1,36 @@
+# The statistical tests (`-m slow`): whether the models recover what was simulated, and calibration over data drawn
+# from the prior. The push-and-PR suite (tests.yml) checks that the code computes what it says, mostly by exact
+# identities on a few draws; a modelling regression (a changed prior, a likelihood term dropped) fails here instead,
+# so this runs weekly and on demand rather than on every push (#16's minutes).
+#
+# Without --shapecheck: the code these tests run is the code tests.yml runs with shape checking on, and the checks
+# cost about 1.8x on these tests.
+name: slow
+
+on:
+  schedule:
+    - cron: "17 6 * * 1"       # Mondays 06:17 UTC
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: true
+
+jobs:
+  slow:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e '.[dev,viz]'
+      - name: the platform, because a sampled posterior agrees across CPUs only statistically
+        run: |
+          grep -m1 'model name' /proc/cpuinfo
+          python -c "import numpy; numpy.show_runtime()"
+      - run: pytest -q -rs -m slow -n auto --dist worksteal --durations=25

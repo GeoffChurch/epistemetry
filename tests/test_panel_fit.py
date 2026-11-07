@@ -391,6 +391,7 @@ def _contaminated(rng: np.random.Generator, *, a: np.ndarray, b: np.ndarray, c: 
     return y, broken, bad / (bad + good)
 
 
+@pytest.mark.slow
 def test_the_contamination_s_propensities_are_recovered() -> None:
     # Seed robustness (2026-11-05, 25 other seeds): 21 pass at this size, below the suite's 24 of 25; the failures are
     # sd_a's 35% band (the spread of 15 drawn propensities, whatever the fit) and c. Kept at this size and seed, not
@@ -436,6 +437,7 @@ def test_a_broken_instrument_is_charged_to_the_instrument() -> None:
     assert v.reliability[3] > 0.5
 
 
+@pytest.mark.slow
 def test_a_score_s_expected_reliability_counts_its_junk() -> None:
     """Two instruments whose scores are replaced on 40% of the items by a permutation of their own: on their clean cells
     each is as good as it is (`reliability`: how good it is when it works), and one score drawn from its scores, junk
@@ -529,6 +531,7 @@ class _At:
         return self.at
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("share", [0.2, 0.5])
 def test_a_swapped_instrument_is_reported_not_identified_and_the_em_stops_there(share: float) -> None:
     """From the swapped state the EM stays on its ridge (the clean offset drifting past the ceiling: measured 3.8 to
@@ -650,6 +653,7 @@ def _camps_and_scatter(rng: np.random.Generator, *, camps: bool, items: int = 20
     return y, camp, scatter
 
 
+@pytest.mark.slow
 def test_two_camps_are_conflict_and_a_scatter_is_difficulty() -> None:
     # Seed robustness (2026-11-05, 25 other seeds): 6 pass at this size, 16 at 1,000 items, 3 at 600, all far below the
     # suite's 24 of 25; what fails is the scatter's difficulty AUC against the camps (> 0.99), and at 600 items the
@@ -671,6 +675,7 @@ def test_two_camps_are_conflict_and_a_scatter_is_difficulty() -> None:
     assert abs(ident.correlation) < 0.3
 
 
+@pytest.mark.slow
 def test_a_panel_with_no_persistent_structure_reports_conflict_not_identified() -> None:
     # Seed robustness (2026-11-05, 25 other seeds): 24 pass at this size (and at 1,000 steps), 23 at 1,000 items or with
     # 3 folds, 22 at 600 items, so this size is the smallest that holds the suite's 24 of 25 and is kept. A panel with
@@ -722,23 +727,37 @@ def test_a_held_out_item_s_score_is_its_exact_predictive_density_in_a_clean_mode
         assert scores[i] == pytest.approx(multivariate_normal(mean, cov).logpdf(test.y[on, i]), rel=1e-10)
 
 
-def test_both_rules_identify_camps_and_neither_a_scatter() -> None:
-    """The held-out items' rule and the information criterion read the camps panel as structured and the panel with
-    no camps as not; the held-out rule's gain is many standard errors from zero in both."""
+def _rule_reads(rule: pf.HeldOutItems | pf.InformationCriterion, *, camps: bool) -> pf.Identification:
+    y, _, _ = _camps_and_scatter(np.random.default_rng(27), camps=camps, items=1000)
+    panel = pf.Panel.of(scores=y, covariates=np.zeros((1000, 0)), scales=_exact(len(y)))
+    ident = pf.fit(panel, model=FULL_RESIDUAL, orientation=SUM, identification=rule, starts=ONE_START, support=SUPPORT,
+                   max_iterations=2000, tolerance=1e-6).identification()
+    assert ident is not None
+    return ident
+
+
+def test_the_information_criterion_identifies_camps_and_not_a_scatter() -> None:
+    """The panel model's identification in the fast suite: two fits a panel, against the held-out rule's twelve
+    (`test_held_out_items_identify_camps_and_not_a_scatter`, slow). Its decisions held on 25 of 25 seeds; each panel
+    drawn with the other's camps fails it on all 25 (2026-11-05)."""
+    for camps in (True, False):
+        ident = _rule_reads(pf.InformationCriterion(), camps=camps)
+        assert ident.identified is camps, (camps, ident)
+
+
+@pytest.mark.slow
+def test_held_out_items_identify_camps_and_not_a_scatter() -> None:
+    """The held-out items' rule reads the camps panel as structured and the panel with no camps as not; its gain is
+    many standard errors from zero in both."""
     # Seed robustness (2026-11-05, 25 other seeds): 15 pass at this size, 13 at 600 items, 18 with 3 folds, below the
     # suite's 24 of 25. Every failure is the last claim on the panel with no camps (its gain more than 3 standard errors
-    # from zero); both rules' decisions held on every seed. Kept at this seed and size, not shrunk. Each panel drawn
+    # from zero); the rule's decisions held on every seed. Kept at this seed and size, not shrunk. Each panel drawn
     # with the other's camps fails it on all 25.
-    for camps, expected in ((True, True), (False, False)):
-        y, _, _ = _camps_and_scatter(np.random.default_rng(27), camps=camps, items=1000)
-        panel = pf.Panel.of(scores=y, covariates=np.zeros((1000, 0)), scales=_exact(len(y)))
-        for rule in (HELD, pf.InformationCriterion()):
-            ident = pf.fit(panel, model=FULL_RESIDUAL, orientation=SUM, identification=rule, starts=ONE_START, support=SUPPORT, max_iterations=2000,
-                           tolerance=1e-6).identification()
-            assert ident is not None and ident.identified is expected, (camps, rule, ident)
-            if isinstance(rule, pf.HeldOutItems):
-                assert ident.rule == "held-out items" and ident.standard_error is not None
-                assert abs(ident.gain) > 3 * ident.standard_error
+    for camps in (True, False):
+        ident = _rule_reads(HELD, camps=camps)
+        assert ident.identified is camps, (camps, ident)
+        assert ident.rule == "held-out items" and ident.standard_error is not None
+        assert abs(ident.gain) > 3 * ident.standard_error
 
 
 # -- censored readings --------------------------------------------------------------------------------------------------
@@ -935,6 +954,7 @@ def _families_panel(rng: np.random.Generator, *, camps: bool, items: int) -> tup
 FAMILY_RESIDUAL = pf.Model(residual=1, families=FAMILIES, noise=FULL.noise, difficulty=FULL.difficulty)
 
 
+@pytest.mark.slow
 def test_with_families_declared_conflict_recovers_camps_that_cross_them() -> None:
     # A panel with no camps fails it on 25 of 25 seeds at every size tried. Correct code passes 22 of 25 at 600 items
     # (3 folds), 25 at 800 (2 folds, 1,000 steps), and 25 at this size, one step up; at its former 2,000 items, 5 folds
@@ -955,6 +975,7 @@ def test_with_families_declared_conflict_recovers_camps_that_cross_them() -> Non
     assert np.all(lf[4:, 1] == 0.0) and np.all(lf[:4, 2] == 0.0) and np.all(lf[8:, 1:3] == 0.0)
 
 
+@pytest.mark.slow
 def test_with_families_but_no_camps_conflict_is_not_identified_where_undeclared_families_take_the_residual() -> None:
     y, _, _ = _families_panel(np.random.default_rng(33), camps=False, items=1000)
     panel = pf.Panel.of(scores=y, covariates=np.zeros((y.shape[1], 0)), scales=_exact(len(y)))

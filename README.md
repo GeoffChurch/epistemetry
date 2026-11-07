@@ -25,8 +25,11 @@ refactor.
 Consumers pin a commit: `epistemetry @ git+https://github.com/GeoffChurch/epistemetry@<sha>`. For development,
 `pip install -e '.[shapecheck,dev,viz]'` (or `uv sync --all-extras`), then `pytest` and `mypy`, which CI runs too.
 `pytest --shapecheck` also enforces the shape annotations at runtime, as CI does; it is off by default because it
-slows the suite from about 4.5 minutes to 10.
+slows the suite down (3 minutes with it on 2 cores, 2026-11-07).
 `pytest -n auto --dist worksteal` (the `dev` extra's pytest-xdist) runs it on every core, as CI does.
+`pytest -m slow` runs the statistical tests instead: whether each model recovers what was simulated, and calibration
+over data drawn from the prior. CI runs them weekly (`.github/workflows/slow.yml`); the suite on every push checks
+that the code computes what it says, mostly by exact identities on a few draws.
 
 `panel` re-exports its public names, so `from epistemetry.panel import Consensus` works whichever module defines
 `Consensus`; `viz` re-exports `plot` and the slice's spec (`from epistemetry import viz; viz.plot(...)`). The other parts are imported by module: `from epistemetry.ratings.pairwise import fit`,

@@ -10,6 +10,9 @@
 # suite runs on one xdist worker per vCPU, each BLAS single-threaded so the workers don't contend,
 # and work-stealing, because the default `load` split leaves the heavy panel_fit tests on one worker
 # (measured locally on 4 workers: 12m10s with `load`, 9m36s with `worksteal`).
+#
+# The statistical tests (`-m slow`) run weekly instead (slow.yml); this suite took 2m59s on 2 pinned cores
+# locally with them out (2026-11-07), against 8m09s with them in.
 name: tests
 
 on:

@@ -6,6 +6,7 @@ from __future__ import annotations
 import math
 
 import numpy as np
+import pytest
 
 from epistemetry.models.posterior import Sampling
 from epistemetry.ratings.posterior import sample
@@ -34,6 +35,7 @@ def test_pooled_draws_share_a_population_and_have_its_centre() -> None:
     assert abs(float(np.corrcoef(indep[:, 0, 0], indep[:, 0, 1])[0, 1])) < 0.05
 
 
+@pytest.mark.slow
 def test_pooling_pulls_a_data_poor_instruments_offset_spread_toward_the_population() -> None:
     """Five instruments judge 8 items, about 65 comparisons each, with a true offset spread of 1.2; a sixth
     judged 12 times. Its own data say little about its offsets; the penalized-complexity prior

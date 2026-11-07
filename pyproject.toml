@@ -117,5 +117,5 @@ ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-markers = ["slow: statistical calibration, minutes each; run with -m slow"]
+markers = ["slow: statistical (model recovery, calibration), run weekly in CI (slow.yml); run with -m slow"]
 addopts = "-m 'not slow'"
