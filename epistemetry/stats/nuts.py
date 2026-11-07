@@ -12,8 +12,12 @@ are slower on CPU than a sparse matrix-vector product; and it mixed as well (min
 sample size 154 to 183 over 89 spreads, against 86 to 195). Measured 2026-09-28.
 
 `models.jax_nuts` is the same algorithm compiled whole in JAX, for a density JAX traces: panel_fit's posterior, where
-this sampler's Python cost ~20 us a gradient over a density that cost less (2026-11-07). The pairwise model's
-density is built of Python Strategies over a sparse design, and stays here until it is measured in JAX.
+this sampler's Python cost ~20 us a gradient over a density that cost less (2026-11-07). The pairwise model stays
+here: on a consumer's store (several thousand comparisons, several thousand coordinates, a design of many nonzeros) its numpy
+density cost 472 us a gradient, against 880 us for the same density in JAX called from here and 1,875 us inside a
+compiled loop, XLA's gather and segment sum on CPU slower than scipy's sparse product (and 1,085 us with the
+product's gradient a second sorted segment sum over the transpose); the sampler's own ~20 us is noise there
+(2026-11-07, one idle core). NumPyro's NUTS lost there likewise on 2026-09-28.
 
 The criterion is symmetric in the two ends of a trajectory, so a backward extension needs no
 special case: the momenta are the physical ones, and a leapfrog step of negative size is the
