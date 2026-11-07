@@ -1107,11 +1107,10 @@ def test_the_log_posterior_s_gradient_is_exact(model: pf.Model, covariates: int,
     panel = (_censored_small_panel if censored else _small_panel)(22, missing=True, covariates=covariates)
     layout = pf._layout(panel, model)
     x = np.random.default_rng(23).normal(0, 0.4, layout.size())
-    _, grad = pf._log_density(layout, PRIOR, panel, x)
+    density = pf._Density.of(layout=layout, prior=PRIOR, panel=panel)
+    _, grad = density(x)
     eps = 1e-6
-    numeric = np.array([(pf._log_density(layout, PRIOR, panel, x + eps * e)[0]
-                         - pf._log_density(layout, PRIOR, panel, x - eps * e)[0]) / (2 * eps)
-                        for e in np.eye(len(x))])
+    numeric = np.array([(density(x + eps * e)[0] - density(x - eps * e)[0]) / (2 * eps) for e in np.eye(len(x))])
     assert np.allclose(grad, numeric, rtol=1e-5, atol=1e-6)
 
 
