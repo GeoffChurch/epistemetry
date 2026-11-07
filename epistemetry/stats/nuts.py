@@ -1,4 +1,4 @@
-"""The no-U-turn sampler (NUTS), in numpy.
+"""The no-U-turn sampler (NUTS), in numpy, for a log density written in Python.
 
 Multinomial NUTS (Betancourt, 2017) with the generalized U-turn criterion (Hoffman & Gelman,
 2014), checked at every merged subtree; a diagonal mass matrix adapted in Stan's doubling
@@ -10,6 +10,10 @@ a consumer's store (several thousand effects) this took 47 to 64 s for 4 chains 
 warmup and draws, against 85 to 88 s for the same model in JAX/NumPyro, whose gather and scatter
 are slower on CPU than a sparse matrix-vector product; and it mixed as well (minimum effective
 sample size 154 to 183 over 89 spreads, against 86 to 195). Measured 2026-09-28.
+
+`models.jax_nuts` is the same algorithm compiled whole in JAX, for a density JAX traces: panel_fit's posterior, where
+this sampler's Python cost ~20 us a gradient over a density that cost less (2026-11-07). The pairwise model's
+density is built of Python Strategies over a sparse design, and stays here until it is measured in JAX.
 
 The criterion is symmetric in the two ends of a trajectory, so a backward extension needs no
 special case: the momenta are the physical ones, and a leapfrog step of negative size is the

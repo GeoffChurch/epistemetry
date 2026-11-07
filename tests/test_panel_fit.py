@@ -1103,15 +1103,78 @@ PRIOR = pf.PanelPrior(offset_sd=2.0, loading_sd=1.0, covariate_sd=1.0, log_noise
                                             difficulty=FULL.difficulty)])
 @pytest.mark.parametrize("covariates", [0, 2])
 @pytest.mark.parametrize("censored", [False, True])
-def test_the_log_posterior_s_gradient_is_exact(model: pf.Model, covariates: int, censored: bool) -> None:
+def _oracle(layout: pf._Layout, prior: pf.PanelPrior, panel: pf.Panel, x: np.ndarray) -> float:
+    """The posterior's log density, written out in numpy cell by cell from the model's definition (the sampler's own
+    density before it moved to JAX, 2026-11-07): the reference `models.panel_density` is checked against."""
+    from scipy.stats import norm
+
+    v = layout.split(x)
+    f, n, d = layout.instruments, layout.items, layout.latents
+    delta = v["delta"].reshape(n, d)
+    z = delta.copy()
+    z[:, 0] += panel.covariates @ v["beta"]
+    spread = np.sqrt(((delta - delta.mean(axis=0)) ** 2).mean(axis=0))
+    lmat = np.where(layout.pattern, v["loadings"].reshape(f, d) / spread[None, :], 0.0)
+    alpha = v["alpha"] - lmat @ delta.mean(axis=0)
+    sd_d = math.exp(v["log_sd_d"][0]) if layout.difficulty else 0.0
+    lp = 0.0
+    for i in range(f):
+        for t in range(n):
+            if not panel.observed[i, t]:
+                continue
+            eta = alpha[i] + lmat[i] @ z[t]
+            sd = math.exp(v["log_sigma"][i] + (0.5 * sd_d * v["t"][t] if layout.difficulty else 0.0))
+            clean = (math.log(norm.cdf(panel.upper[i, t], eta, sd) - norm.cdf(panel.lower[i, t], eta, sd))
+                     if panel.censored[i, t] else norm.logpdf(panel.y[i, t], eta, sd))
+            if layout.contamination:
+                pi = 1 / (1 + math.exp(-(math.exp(v["log_sd_a"][0]) * v["a"][i] + math.exp(v["log_sd_b"][0]) * v["b"][t]
+                                         + v["c"][0])))
+                clean = math.log((1 - pi) * math.exp(clean) + pi * math.exp(panel.log_marginal[i, t]))
+            lp += clean
+    lp += norm.logpdf(alpha, 0, prior.offset_sd).sum() + norm.logpdf(lmat[layout.pattern], 0, prior.loading_sd).sum()
+    lp -= f * np.log(spread).sum()                       # the rescaling's Jacobian
+    lp += norm.logpdf(v["loadings"][~layout.pattern.ravel()]).sum()
+    lp += norm.logpdf(v["delta"]).sum() + norm.logpdf(v["beta"], 0, prior.covariate_sd).sum()
+    lp += norm.logpdf(v["log_sigma"], prior.log_noise_mean, prior.log_noise_sd).sum()
+    spreads = []
+    if layout.difficulty:
+        lp += norm.logpdf(v["t"]).sum()
+        spreads.append(("log_sd_d", prior.difficulty))
+    if layout.contamination:
+        lp += norm.logpdf(v["a"]).sum() + norm.logpdf(v["b"]).sum()
+        lp += norm.logpdf(v["c"], prior.intercept_mean, prior.intercept_sd).sum()
+        spreads += [("log_sd_a", prior.instrument_propensity), ("log_sd_b", prior.item_propensity)]
+    for name, sp in spreads:                             # exponential on the spread, Jacobian included
+        lp += math.log(sp.rate) - sp.rate * math.exp(v[name][0]) + v[name][0]
+    return float(lp)
+
+
+@pytest.mark.parametrize("model", [CLEAN, FULL, FULL_RESIDUAL,
+                                   pf.Model(residual=1, families=NO_FAMILIES, noise=pf.Clean(),
+                                            difficulty=FULL.difficulty),
+                                   pf.Model(residual=1, families=pf.Families(members=((0, 1, 2),)), noise=FULL.noise,
+                                            difficulty=FULL.difficulty)])
+@pytest.mark.parametrize("covariates", [0, 2])
+@pytest.mark.parametrize("censored", [False, True])
+def test_the_sampler_s_density_is_the_model_s_and_its_gradient_is_exact(model: pf.Model, covariates: int,
+                                                                         censored: bool) -> None:
+    """Against the oracle: the value up to its constant (the same at two points), and the autodiff gradient against
+    the oracle's central differences."""
+    import jax
+
     panel = (_censored_small_panel if censored else _small_panel)(22, missing=True, covariates=covariates)
     layout = pf._layout(panel, model)
-    x = np.random.default_rng(23).normal(0, 0.4, layout.size())
-    density = pf._Density.of(layout=layout, prior=PRIOR, panel=panel)
-    _, grad = density(x)
+    target, data = pf._target(layout, PRIOR, panel)
+    x, x2 = np.random.default_rng(23).normal(0, 0.4, (2, layout.size()))
+    with jax.enable_x64(True):
+        value_and_grad = jax.value_and_grad(lambda y: target(y, data))
+        (lp, grad), (lp2, _) = value_and_grad(x), value_and_grad(x2)
+    assert float(lp) - float(lp2) == pytest.approx(_oracle(layout, PRIOR, panel, x) - _oracle(layout, PRIOR, panel, x2),
+                                                   rel=1e-10, abs=1e-9)
     eps = 1e-6
-    numeric = np.array([(density(x + eps * e)[0] - density(x - eps * e)[0]) / (2 * eps) for e in np.eye(len(x))])
-    assert np.allclose(grad, numeric, rtol=1e-5, atol=1e-6)
+    numeric = np.array([(_oracle(layout, PRIOR, panel, x + eps * e) - _oracle(layout, PRIOR, panel, x - eps * e))
+                        / (2 * eps) for e in np.eye(len(x))])
+    assert np.allclose(np.asarray(grad), numeric, rtol=1e-5, atol=1e-6)
 
 
 def test_a_short_posterior_agrees_with_the_mode_and_reports_its_diagnostics() -> None:
@@ -1210,10 +1273,9 @@ def test_the_posterior_s_intervals_cover_on_panels_drawn_from_the_prior() -> Non
     """The quality's 90% intervals on 24 small panels drawn from the prior (6 instruments, 30 items), each from a
     posterior that passed the owner's gate (R-hat at most 1.05, bulk ESS at least 100, no divergence): near nominal.
     Not exactly a simulation-based calibration, since each panel is standardised by its own moments before the prior
-    reads it, which moves the offsets', loadings' and noise's priors a little and the quality's not at all. Each
-    panel's chains run on their own processes."""
-    from epistemetry.stats.pools import Processes
-
+    reads it, which moves the offsets', loadings' and noise's priors a little and the quality's not at all. The
+    chains run in this process, which compiles the sampler once for every panel (all of one shape): 10.5 minutes on
+    one core, against 9 on four processes, each of which compiles it again (2026-11-07)."""
     rng = np.random.default_rng(25)
     hits = []
     for p in range(24):
@@ -1222,8 +1284,7 @@ def test_the_posterior_s_intervals_cover_on_panels_drawn_from_the_prior() -> Non
         mode = pf.fit(panel, model=FULL, orientation=SUM, identification=HELD, starts=ONE_START, support=SUPPORT, max_iterations=500, tolerance=1e-7)
         post = pf.sample_gated(panel, model=FULL, prior=PRIOR, orientation=SUM, seed=p, start=mode, gate=GATE,
                                attempts=2, sampling=pf.PanelSampling(chains=4, warmup=1000, draws=2000,
-                                                                     target_accept=0.95, max_depth=10),
-                               pool=Processes(workers=4))
+                                                                     target_accept=0.95, max_depth=10))
         v = post.verdict(level=0.9, gate=GATE)
         assert not isinstance(v.lower, pf.NotCalibrated) and not isinstance(v.upper, pf.NotCalibrated)
         hits.append((v.lower < q) & (q < v.upper))

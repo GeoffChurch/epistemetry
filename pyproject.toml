@@ -3,13 +3,14 @@ name = "epistemetry"
 version = "0.1.0"
 description = "Measurement under disagreement and uncertainty: panels of instruments, pairwise ratings, sequential experiment design."
 requires-python = ">=3.12"
-dependencies = ["numpy", "scipy", "threadpoolctl"]
+dependencies = ["numpy", "scipy", "threadpoolctl", "jax"]
 
 # No DATA optional-dependency groups: this package is data-AGNOSTIC. Corpus / run-artifact loaders
 # are consumer-specific (they encode each consumer's own data layout) and live in the consumer repo,
 # not here — see README "Boundaries". numpy and scipy are today's runtime dependencies (scipy for
 # epistemetry.ratings.pairwise's sparse Cholesky and L-BFGS-B); threadpoolctl pins BLAS to one thread
-# around the pairwise fit (see `epistemetry.ratings.pairwise.one_blas_thread`); the groups below are development
+# around the pairwise fit (see `epistemetry.ratings.pairwise.one_blas_thread`); jax compiles panel_fit's posterior
+# sampler whole (`epistemetry.models.jax_nuts`), imported only when a posterior is sampled; the groups below are development
 # tooling and are never needed to consume the package.
 
 [project.scripts]

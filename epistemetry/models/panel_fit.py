@@ -66,7 +66,7 @@ import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import cached_property
-from typing import NamedTuple, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, NamedTuple, Protocol, runtime_checkable
 
 import numpy as np
 from scipy.special import log_ndtr
@@ -75,9 +75,12 @@ from epistemetry._shape import Float, Int
 from epistemetry.models.likelihoods import RESPONSIBILITY_FLOOR
 from epistemetry.stats.pools import SERIAL, Pool
 from epistemetry.stats.diagnostics import Diagnostics
-from epistemetry.stats.nuts import ChainResult, LogpGrad, run_chain
+from epistemetry.stats.nuts import ChainResult
 from epistemetry.stats.priors import pc_rate
 from epistemetry.stats.records import Recordable
+
+if TYPE_CHECKING:
+    from epistemetry.models.panel_density import PanelData, PanelTarget
 
 #: A noise variance is held at least this far from zero in standardised units (an instrument's whole variance is 1):
 #: an instrument equal to the latent drives the EM's variance toward 0 without reaching it, and its precision would
@@ -1821,180 +1824,40 @@ class _Layout(NamedTuple):
         return {name: x[..., at] for name, at in self.slices().items()}
 
 
-class _Cells(NamedTuple):
-    """The model's derived quantities at one point of the flat vector (`_cells`)."""
+def _target(layout: _Layout, prior: PanelPrior, panel: Panel) -> tuple[PanelTarget, PanelData]:
+    """The sampler's log density (`models.panel_density`): its static shape, and its data. The priors on the vector's
+    own coordinates are resolved here into arrays over it: a diagonal normal's mean and precision (the off-pattern
+    loadings' standard normal among them: an off-pattern entry of L~ reaches neither the likelihood nor the loadings'
+    prior, and the standard normal keeps the target proper there), and the spreads' penalised-complexity rates."""
+    from epistemetry.models.panel_density import PanelData, PanelTarget
 
-    z: np.ndarray                                #: (N, D) each item's latents, the covariates' effect on the first
-    alpha: np.ndarray                            #: (F,) the offsets, unsheared
-    loadings: np.ndarray                         #: (F, D) the loadings, unscaled
-    centred: np.ndarray                          #: (N, D) the latents, centred
-    spread: np.ndarray                           #: (D,) each latent's root mean square, centred
-    d_eta: np.ndarray                            #: (F, N) each cell's clean log density's derivative in its predictor
-    d_logv: np.ndarray                           #: (F, N) and in its log noise variance
-    logit: np.ndarray                            #: (F, N) its contamination logit
-    total: np.ndarray                            #: (F, N) its log density, the contamination marginalised
-    share: np.ndarray                            #: (F, N) its clean share
-
-
-def _cells(layout: _Layout, panel: Panel, v: Mapping[str, np.ndarray]) -> _Cells:
-    """The model's derived quantities at the flat vector's parts `v` (`_Layout.split`): each item's latents, each
-    cell's contamination logit, and each cell's log density (its interval's log probability where censored), its
-    derivatives in the predictor and the log variance, and its clean share."""
-    f, n, d = layout.instruments, layout.items, layout.latents
-    delta = v["delta"].reshape(n, d)
-    z = delta.copy()
-    z[:, 0] += panel.covariates @ v["beta"]
-    # The rescaled loadings and sheared offsets (`_Density`): L = L~ / s(delta), alpha = alpha~ - L mean(delta).
-    centred = delta - delta.mean(axis=0)
-    spread = np.sqrt((centred ** 2).mean(axis=0))
-    lmat = np.where(layout.pattern, v["loadings"].reshape(f, d) / spread[None, :], 0.0)
-    alpha = v["alpha"] - lmat @ delta.mean(axis=0)
-    eta = alpha[:, None] + lmat @ z.T
-    log_v = 2 * v["log_sigma"][:, None] + np.zeros((1, n))
+    at = layout.slices()
+    mean, precision = np.zeros(layout.size()), np.zeros(layout.size())
+    normal = [("delta", 0.0, 1.0), ("beta", 0.0, prior.covariate_sd),
+              ("log_sigma", prior.log_noise_mean, prior.log_noise_sd)]
+    spread: list[tuple[str, SpreadPrior]] = []
     if layout.difficulty:
-        log_v = log_v + math.exp(float(v["log_sd_d"][0])) * v["t"][None, :]
-    var = np.exp(log_v)
-    res = panel.y - eta
-    clean = -0.5 * (math.log(2 * math.pi) + log_v + res ** 2 / var)
-    # d clean / d eta and d clean / d log v: for a censored cell, of the log probability of its interval.
-    d_eta, d_logv = res / var, -0.5 + 0.5 * res ** 2 / var
-    c_ = panel.censored
-    if c_.any():
-        sd = np.sqrt(np.where(c_, var, 1.0))
-        a = (np.where(c_, panel.lower, -1.0) - np.where(c_, eta, 0.0)) / sd
-        b = (np.where(c_, panel.upper, 1.0) - np.where(c_, eta, 0.0)) / sd
-        log_z = _log_interval(a, b)
-        pa, pb = np.exp(_log_phi(a) - log_z), np.exp(_log_phi(b) - log_z)
-        ta = np.where(np.isfinite(a), np.where(np.isfinite(a), a, 0.0) * pa, 0.0)
-        tb = np.where(np.isfinite(b), np.where(np.isfinite(b), b, 0.0) * pb, 0.0)
-        clean = np.where(c_, log_z, clean)
-        d_eta = np.where(c_, (pa - pb) / sd, d_eta)
-        d_logv = np.where(c_, 0.5 * (ta - tb), d_logv)
+        normal.append(("t", 0.0, 1.0))
+        spread.append(("log_sd_d", prior.difficulty))
     if layout.contamination:
-        logit = (math.exp(float(v["log_sd_a"][0])) * v["a"][:,
-                                                            None] + math.exp(float(v["log_sd_b"][0])) * v["b"][None, :]
-                 + float(v["c"][0]))
-        log_p, log_q = -np.logaddexp(0.0, -logit), -np.logaddexp(0.0, logit)
-        a_ = log_q + clean
-        b_ = log_p + panel.log_marginal
-        total = np.logaddexp(a_, b_)
-        share = np.exp(a_ - total)
-    else:
-        logit = np.zeros_like(eta)
-        total, share = clean, np.ones_like(eta)
-    return _Cells(z=z, alpha=alpha, loadings=lmat, centred=centred, spread=spread, d_eta=d_eta, d_logv=d_logv,
-                  logit=logit, total=total, share=share)
-
-
-@dataclass(frozen=True, eq=False, kw_only=True)
-class _Density:
-    """NUTS's target: the log posterior density (up to a constant) on the flat vector and its gradient, for one panel,
-    model layout and prior. The contamination is marginalised cell by cell, every spread on the log scale with its Jacobian, the difficulties and propensities
-    non-centred, and the offsets sheared (below). A leapfrog step far into a tail can overflow a variance; the density
-    there is -inf or NaN, which the sampler counts as a divergence, so the overflow is not warned of.
-
-    **The shear.** The likelihood is unchanged when every item's latents move by m and every offset by -L m: only the
-    priors (delta ~ N(0, I), alpha ~ N(0, offset_sd^2)) pin that direction, so it is a long ridge in (alpha, delta)
-    that NUTS with a diagonal mass matrix crosses slowly (measured: the clean one-factor model's latents and offsets at
-    effective sample sizes of 38 to 72 from 800 draws, every spread above 90). The sampled offsets are
-    alpha~ = alpha + L mean(delta), a shear with unit Jacobian: the likelihood reads alpha~ and the centred latents, and
-    the ridge's direction enters only the priors.
-
-    **The rescaling.** Likewise L_fk delta_ik is unchanged when latent k's scores grow by s and its loadings shrink by
-    s: a curved ridge (a hyperbola in each loading and the scores' scale). The sampled loadings are L~ = L s(delta),
-    s_k the root mean square of latent k's centred scores, with log Jacobian -F sum_k log s_k: the likelihood reads
-    L~ and the scores' direction, and their scale enters only the priors.
-
-    **The priors on the vector's own coordinates** (the latents, covariate effects, log noise sds, the non-centred
-    difficulties and propensities, the intercept, the off-pattern loadings, and each spread's log) are arrays over it,
-    built once (`of`): a diagonal normal, and the spreads' penalised-complexity priors. The offsets' and on-pattern
-    loadings' priors are on what the shear and rescaling derive, so they are written out."""
-
-    layout: _Layout
-    prior: PanelPrior
-    panel: Panel
-    mean: np.ndarray                             #: each coordinate's normal prior's mean
-    precision: np.ndarray                        #: and its precision, 0 where it has none
-    spreads: np.ndarray                          #: the log spreads' coordinates
-    rates: np.ndarray                            #: their penalised-complexity priors' rates
-
-    @classmethod
-    def of(cls, *, layout: _Layout, prior: PanelPrior, panel: Panel) -> _Density:
-        at = layout.slices()
-        mean, precision = np.zeros(layout.size()), np.zeros(layout.size())
-        normal = [("delta", 0.0, 1.0), ("beta", 0.0, prior.covariate_sd),
-                  ("log_sigma", prior.log_noise_mean, prior.log_noise_sd)]
-        spread = []
-        if layout.difficulty:
-            normal.append(("t", 0.0, 1.0))
-            spread.append(("log_sd_d", prior.difficulty))
-        if layout.contamination:
-            normal += [("a", 0.0, 1.0), ("b", 0.0, 1.0), ("c", prior.intercept_mean, prior.intercept_sd)]
-            spread += [("log_sd_a", prior.instrument_propensity), ("log_sd_b", prior.item_propensity)]
-        for name, m, sd in normal:
-            mean[at[name]], precision[at[name]] = m, sd ** -2.0
-        # An off-pattern entry of L~ reaches neither the likelihood nor the loadings' prior: a standard normal keeps the
-        # sampler's target proper there (it is drawn from that and read by nothing).
-        precision[at["loadings"]] = np.where(layout.pattern.ravel(), 0.0, 1.0)
-        return cls(layout=layout, prior=prior, panel=panel, mean=mean, precision=precision,
-                   spreads=np.array([at[name].start for name, _ in spread], dtype=np.int64),
-                   rates=np.array([p.rate for _, p in spread]))
-
-    def __call__(self, x: np.ndarray) -> tuple[float, np.ndarray]:
-        """A leapfrog step far into a tail can overflow a variance; the density there is -inf or NaN, which the sampler
-        counts as a divergence, so the overflow is not warned of."""
-        with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
-            return self._at(x)
-
-    def _at(self, x: np.ndarray) -> tuple[float, np.ndarray]:
-        layout, prior, panel = self.layout, self.prior, self.panel
-        at = layout.slices()
-        v = {name: x[where] for name, where in at.items()}
-        c = _cells(layout, panel, v)
-        o = panel.observed
-        f, n, d = layout.instruments, layout.items, layout.latents
-        grad = np.zeros_like(x)
-        lp = float(np.where(o, c.total, 0.0).sum())
-        share = np.where(o, c.share, 0.0)
-        g_eta = share * c.d_eta
-        g_logv = share * c.d_logv
-        lmat, z, alpha, centred, spread = c.loadings, c.z, c.alpha, c.centred, c.spread
-        # The gradient in the actual offsets and loadings, the likelihood's and their priors'; the shear and the
-        # rescaling carry it to alpha~, L~ and delta, with the rescaling's log Jacobian, -F sum_k log s_k.
-        g_alpha = g_eta.sum(axis=1) - alpha / prior.offset_sd ** 2
-        lp += float(-0.5 * ((alpha / prior.offset_sd) ** 2).sum())
-        lp += float(-0.5 * ((lmat / prior.loading_sd) ** 2).sum()) - f * float(np.log(spread).sum())
-        mean_delta = v["delta"].reshape(n, d).mean(axis=0)
-        g_l = g_eta @ z - np.outer(g_alpha, mean_delta) - lmat / prior.loading_sd ** 2
-        g_z = g_eta.T @ lmat
-        through_spread = -(g_l * lmat).sum(axis=0) / spread - f / spread    # d/ds_k of the loadings' and Jacobian's
-        grad[at["alpha"]] = g_alpha
-        grad[at["loadings"]] = np.where(layout.pattern, g_l / spread[None, :], 0.0).ravel()
-        grad[at["delta"]] = (g_z - (lmat.T @ g_alpha)[None, :] / n
-                             + centred * (through_spread / (n * spread))[None, :]).ravel()
-        grad[at["beta"]] = panel.covariates.T @ g_z[:, 0]
-        grad[at["log_sigma"]] = 2 * g_logv.sum(axis=1)
-        if layout.difficulty:
-            sd = math.exp(float(v["log_sd_d"][0]))
-            g_t = g_logv.sum(axis=0)
-            grad[at["t"]] = sd * g_t
-            grad[at["log_sd_d"]] = sd * float(v["t"] @ g_t)
-        if layout.contamination:
-            g_logit = np.where(o, (1 - c.share) - _sigmoid(c.logit), 0.0)
-            sa, sb = math.exp(float(v["log_sd_a"][0])), math.exp(float(v["log_sd_b"][0]))
-            ga, gb = g_logit.sum(axis=1), g_logit.sum(axis=0)
-            grad[at["a"]], grad[at["b"]] = sa * ga, sb * gb
-            grad[at["c"]] = g_logit.sum()
-            grad[at["log_sd_a"]] = sa * float(v["a"] @ ga)
-            grad[at["log_sd_b"]] = sb * float(v["b"] @ gb)
-        dx = x - self.mean
-        lp += -0.5 * float(self.precision @ dx ** 2)
-        grad -= self.precision * dx
-        # Each spread's exponential prior on its log, the Jacobian included.
-        s = np.exp(x[self.spreads])
-        lp += float((x[self.spreads] - self.rates * s).sum())
-        grad[self.spreads] += 1.0 - self.rates * s
-        return lp, grad
+        normal += [("a", 0.0, 1.0), ("b", 0.0, 1.0), ("c", prior.intercept_mean, prior.intercept_sd)]
+        spread += [("log_sd_a", prior.instrument_propensity), ("log_sd_b", prior.item_propensity)]
+    for name, m, sd in normal:
+        mean[at[name]], precision[at[name]] = m, sd ** -2.0
+    precision[at["loadings"]] = np.where(layout.pattern.ravel(), 0.0, 1.0)
+    c_ = panel.censored
+    target = PanelTarget(parts=tuple((name, w.start, w.stop) for name, w in at.items()),
+                         instruments=layout.instruments, items=layout.items, latents=layout.latents,
+                         difficulty=layout.difficulty, contamination=layout.contamination, censored=bool(c_.any()))
+    finite_lo, finite_hi = c_ & np.isfinite(panel.lower), c_ & np.isfinite(panel.upper)
+    data = PanelData(y=panel.y, observed=panel.observed, censored=c_,
+                     lower=np.where(finite_lo, panel.lower, 0.0), upper=np.where(finite_hi, panel.upper, 0.0),
+                     lower_finite=finite_lo, upper_finite=finite_hi, log_marginal=panel.log_marginal,
+                     covariates=panel.covariates, pattern=layout.pattern, mean=mean, precision=precision,
+                     spreads=np.array([at[name].start for name, _ in spread], dtype=np.int64),
+                     rates=np.array([p.rate for _, p in spread]), offset_sd=prior.offset_sd,
+                     loading_sd=prior.loading_sd)
+    return target, data
 
 
 def _layout(panel: Panel, model: Model) -> _Layout:
@@ -2036,27 +1899,29 @@ def _pooled(a: np.ndarray) -> np.ndarray:
     return a.reshape(-1, *a.shape[2:])
 
 
-def _chain(seed: np.random.SeedSequence, *, logp_grad: LogpGrad, start: np.ndarray, sampling: PanelSampling
-           ) -> ChainResult:
+def _chain(seed: np.random.SeedSequence, *, target: PanelTarget, data: PanelData, start: np.ndarray,
+           sampling: PanelSampling) -> ChainResult:
     """One of `sample`'s chains, from its own seed: a module-level function, so a process pool can run it."""
-    return run_chain(logp_grad, start, warmup=sampling.warmup, draws=sampling.draws, seed=seed,
+    from epistemetry.models.jax_nuts import run_chain
+
+    return run_chain(target, data, start, warmup=sampling.warmup, draws=sampling.draws, seed=seed,
                      target_accept=sampling.target_accept, max_depth=sampling.max_depth)
 
 
 def sample(panel: Panel, *, model: Model, prior: PanelPrior, sampling: PanelSampling, orientation: Orientation,
            seed: int, start: PanelFit, pool: Pool = SERIAL) -> PanelPosterior:
-    """The full posterior by NUTS (`stats.nuts`), for panels small enough (a few dozen instruments, a few thousand
+    """The full posterior by NUTS (`models.jax_nuts`, on `models.panel_density`), for panels small enough (a few dozen instruments, a few thousand
     items): every parameter and latent at once, the contamination marginalised per cell, every chain started at the
     mode `start` (a fit of the same panel and model). Each draw is canonicalised as the mode is (`_canonical`, then the
-    orientation), which the likelihood and the prior both leave invariant. Deterministic given `seed`, wherever `pool` runs the chains (each from its own child of
-    `seed`)."""
+    orientation), which the likelihood and the prior both leave invariant. Deterministic given `seed`, wherever `pool`
+    runs the chains (each from its own child of `seed`)."""
     if start.panel is not panel or start.model != model:
         raise ValueError("the start must be a fit of this panel and model")
     layout = _layout(panel, model)
     x0 = _start_vector(layout, start)
-    logp_grad = _Density.of(layout=layout, prior=prior, panel=panel)
+    target, data = _target(layout, prior, panel)
     seeds = np.random.SeedSequence(seed).spawn(sampling.chains)
-    chains = pool.map(functools.partial(_chain, logp_grad=logp_grad, start=x0, sampling=sampling), seeds)
+    chains = pool.map(functools.partial(_chain, target=target, data=data, start=x0, sampling=sampling), seeds)
     return PanelPosterior(panel=panel, model=model, prior=prior, sampling=sampling, layout=layout,
                           orientation=orientation, draws=np.stack([c.draws for c in chains]),
                           divergences=sum(c.divergences for c in chains), seed=seed)
@@ -2126,10 +1991,13 @@ class PanelPosterior:
                                                              "anom")}
         spreads: dict[str, list[float]] = {"difficulty": [], "instrument propensity": [], "item propensity": [],
                                            "residual": []}
-        for x in self.draws.reshape(c_ * s_, -1):
+        from epistemetry.models.panel_density import readouts
+
+        flat = self.draws.reshape(c_ * s_, -1)
+        target, data = _target(lay, self.prior, panel)
+        cells = readouts(target, flat, data)
+        for x, lmat, z, share in zip(flat, cells.loadings, cells.z, cells.share, strict=True):
             v = lay.split(x)
-            cells = _cells(lay, panel, v)
-            lmat, z = cells.loadings, cells.z
             noise = np.exp(2 * v["log_sigma"])
             if lay.covariates == 0:
                 lmat, rotation = _canonical(lmat, noise, free=lay.free, reference=None)
@@ -2157,7 +2025,7 @@ class PanelPosterior:
             for k, val in (("q", z[:, 0]), ("e", (z[:, list(lay.conflicting)] ** 2).sum(axis=1)), ("t", t), ("l", lmat),
                            ("ls", v["log_sigma"]), ("rel", rel), ("erel", (1.0 - junk) * rel), ("prop", prop),
                            ("b", item),
-                           ("anom", np.where(panel.observed, 1 - cells.share, np.nan))):
+                           ("anom", np.where(panel.observed, 1 - share, np.nan))):
                 out[k].append(val)
 
         by = {k: _by_chain(val, chains=c_, draws=s_) for k, val in out.items()}
