@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
+import functools
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import NamedTuple, Protocol, runtime_checkable
@@ -1003,22 +1004,30 @@ def _ordered_implications(implications: Sequence[Implication],
     """The implications, each after every one it reads from; a cycle is refused."""
     done: list[Implication] = []
     state: dict[int, str] = {}
-
-    def visit(i: Implication) -> None:
-        if state.get(id(i)) == "done":
-            return
-        if state.get(id(i)) == "open":
-            raise ValueError(f"implications form a cycle through {i.outputs}")
-        state[id(i)] = "open"
-        for s in i.sources:
-            if s in implied_by:
-                visit(implied_by[s])
-        state[id(i)] = "done"
-        done.append(i)
-
     for i in implications:
-        visit(i)
+        _visit(i, implied_by=implied_by, state=state, done=done)
     return tuple(done)
+
+
+def _visit(i: Implication, *, implied_by: Mapping[str, Implication], state: dict[int, str], done: list[Implication]
+           ) -> None:
+    """Depth first from `i`: each implication it reads from appended to `done` before it; one met again while still
+    open is a cycle."""
+    if state.get(id(i)) == "done":
+        return
+    if state.get(id(i)) == "open":
+        raise ValueError(f"implications form a cycle through {i.outputs}")
+    state[id(i)] = "open"
+    for s in i.sources:
+        if s in implied_by:
+            _visit(implied_by[s], implied_by=implied_by, state=state, done=done)
+    state[id(i)] = "done"
+    done.append(i)
+
+
+def _require_declared(name: str, where: str, *, attribute: Mapping[str, Attribute]) -> None:
+    if name not in attribute:
+        raise ValueError(f"{where} names {name!r}, which is not a declared attribute")
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -1044,11 +1053,7 @@ class Declarations:
         if twice:
             raise ValueError(f"attribute(s) {twice} are declared twice")
         attribute = {a.name: a for a in declared}
-
-        def known(name: str, where: str) -> None:
-            if name not in attribute:
-                raise ValueError(f"{where} names {name!r}, which is not a declared attribute")
-
+        known = functools.partial(_require_declared, attribute=attribute)
         implied_by: dict[str, Implication] = {}
         for imp in self.implications:
             for s in imp.sources:

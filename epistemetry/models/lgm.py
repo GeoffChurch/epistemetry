@@ -43,9 +43,10 @@ log-likelihood and reports apart from it.
 """
 from __future__ import annotations
 
+import functools
 import itertools
 import math
-from collections.abc import Callable, Hashable, Mapping, Sequence
+from collections.abc import Callable, Hashable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import Any, NamedTuple, Protocol, cast, runtime_checkable
@@ -452,6 +453,11 @@ def _rows(f: Factor | Composed,
     return [r for read in f.reads for r in resolved[read.of]]
 
 
+def _level_key(r: Mapping[str, str], *, kept: tuple[str, ...], beyond: tuple[str, ...]) -> tuple[str, ...]:
+    """A unit's level of a factor: its kept parts' attributes, and the groups they read beyond them as name=value."""
+    return (*(r[a] for a in kept), *(f"{x}={r[x]}" for x in beyond))
+
+
 def _compile_factor(f: Factor | Composed, declarations: Declarations,
                     resolved: Mapping[Itself | Member, Sequence[Mapping[str, str]]],
                     covariates: Sequence[Mapping[str, float]]) -> CompiledFactor:
@@ -478,9 +484,7 @@ def _compile_factor(f: Factor | Composed, declarations: Declarations,
     kept = [declarations.attribute(p.attribute) for p in keep]
     # The groups a kept part reads beyond the parts, so that units in two groups are two levels.
     beyond = tuple(dict.fromkeys(x for p in keep for x in p.reads if x not in {q.attribute for q in keep}))
-
-    def key(r: Mapping[str, str]) -> tuple[str, ...]:
-        return (*(r[a.name] for a in kept), *(f"{x}={r[x]}" for x in beyond))
+    key = functools.partial(_level_key, kept=tuple(a.name for a in kept), beyond=beyond)
 
     first: dict[tuple[str, ...], Mapping[str, str]] = {}
     for r in on:
@@ -838,6 +842,16 @@ def _blocks(factors: Sequence[CompiledFactor], observed: Int[np.ndarray, "m"],
     return tuple(np.sort(g) for g in np.split(order, cut) if len(g) > 1)
 
 
+def _fold_cost(fold: frozenset[str], *, factors: tuple[CompiledFactor, ...], observed: Int[np.ndarray, "m"],
+               rank: Mapping[str, np.ndarray], by_name: Mapping[str, CompiledFactor],
+               components: Mapping[str, Int[np.ndarray, "L"]]) -> int:
+    """`FoldCheapest.cost` with the folding-independent work done (`FoldCheapest._coster`)."""
+    carried = [rank[f.name] for f in factors if f.name not in fold]
+    cells = len(_unique_rows(np.column_stack(carried))[0]) if carried else min(len(observed), 1)
+    blocks = _blocks([by_name[n] for n in sorted(fold)], observed, components)
+    return cells ** 3 + sum(len(b) ** 3 for b in blocks)
+
+
 @runtime_checkable
 class Folding(Protocol):
     def folded(self, factors: Sequence[CompiledFactor], observed: Int[np.ndarray, "m"]) -> frozenset[str]:
@@ -871,13 +885,8 @@ class FoldCheapest:
         rank = {f.name: _unique_rows(np.column_stack([f.level_of[observed], f.spread_of[observed],
                                                       f.scale_of[observed]]))[1] for f in factors}
 
-        def cost(fold: frozenset[str]) -> int:
-            carried = [rank[f.name] for f in factors if f.name not in fold]
-            cells = len(_unique_rows(np.column_stack(carried))[0]) if carried else min(len(observed), 1)
-            blocks = _blocks([by_name[n] for n in sorted(fold)], observed, components)
-            return cells ** 3 + sum(len(b) ** 3 for b in blocks)
-
-        return cost
+        return functools.partial(_fold_cost, factors=tuple(factors), observed=observed, rank=rank, by_name=by_name,
+                                 components=components)
 
     def cost(self, factors: Sequence[CompiledFactor], observed: Int[np.ndarray, "m"], fold: frozenset[str]) -> int:
         """The cubic cost of folding `fold` and carrying the rest: the latent cells' count cubed plus each noise
@@ -1309,6 +1318,27 @@ def _installed() -> _Negative:
 
 
 @one_blas_thread
+def _search_point(theta: Mapping[str, float], *, names: Sequence[str], log_scale: frozenset[str]) -> np.ndarray:
+    """Hyperparameters as the point L-BFGS-B searches: in `names`' order, each in `log_scale` on the log scale."""
+    return np.array([math.log(theta[h]) if h in log_scale else theta[h] for h in names], dtype=np.float64)
+
+
+@dataclass(frozen=True, kw_only=True)
+class _Told:
+    """`fit_reml`'s callback after each L-BFGS-B iteration: tells `progress`. A callable with one parameter named
+    `intermediate_result`, which is how scipy knows to pass it the iterate's objective."""
+
+    progress: Progress
+    began: float
+    iterations: Iterator[int]
+
+    def __call__(self, intermediate_result: Any) -> None:
+        import time
+
+        self.progress.step(iteration=next(self.iterations), objective=-float(intermediate_result.fun),
+                           elapsed=time.monotonic() - self.began)
+
+
 def fit_reml(model: ExactGaussian, *, start: Mapping[str, float], lower: Mapping[str, float],
              upper: Mapping[str, float], log_scale: frozenset[str], max_iterations: int, workers: int = 1,
              progress: Progress = QUIET) -> RemlFit:
@@ -1358,20 +1388,13 @@ def fit_reml(model: ExactGaussian, *, start: Mapping[str, float], lower: Mapping
     if not workers >= 1:
         raise ValueError(f"workers is a number of processes, at least 1; got {workers}")
 
-    def to_x(theta: Mapping[str, float]) -> np.ndarray:
-        return np.array([math.log(theta[h]) if h in log_scale else theta[h] for h in names], dtype=np.float64)
+    to_x = functools.partial(_search_point, names=names, log_scale=log_scale)
 
     negative = _Negative(model, names=names, log_scale=log_scale)
     lo, hi = to_x(lower), to_x(upper)
     x0 = np.clip(to_x(start), lo, hi)
     options: dict[str, Any] = {"maxiter": max_iterations}
-    began = time.monotonic()
-    iterations = itertools.count(1)
-
-    def told(intermediate_result: Any) -> None:
-        """scipy's callback after each iteration (the name is how scipy passes it the iterate's objective)."""
-        progress.step(iteration=next(iterations), objective=-float(intermediate_result.fun),
-                      elapsed=time.monotonic() - began)
+    told = _Told(progress=progress, began=time.monotonic(), iterations=itertools.count(1))
 
     with ExitStack() as stack:
         if workers > 1:

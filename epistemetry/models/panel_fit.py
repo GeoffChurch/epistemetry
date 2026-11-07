@@ -61,6 +61,7 @@ most 1 where its density was without bound, and the clean component cannot colla
 """
 from __future__ import annotations
 
+import functools
 import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -383,18 +384,21 @@ def _laplace(curves: Callable[[np.ndarray], tuple[np.ndarray, np.ndarray, np.nda
     here = _modes(curves, x=x, sd=sd)
     ell0, g, h = curves(here)
     h = np.minimum(h, 0.0)
-
-    def at(log_s: float) -> float:
-        prec = math.exp(-2 * log_s)
-        m = (g - h * here) / (prec - h)
-        dx = m - here
-        return float((g * dx + 0.5 * h * dx ** 2 - 0.5 * prec * m ** 2 - log_s - 0.5 * np.log(prec - h)).sum())
-
-    res = minimize_scalar(lambda v: -at(v), bounds=(math.log(SPREAD_FLOOR), math.log(SPREAD_CAP)),
-                          method="bounded", options={"xatol": 1e-6})
+    res = minimize_scalar(lambda v: -_expanded_marginal(v, g=g, h=h, here=here),
+                          bounds=(math.log(SPREAD_FLOOR), math.log(SPREAD_CAP)), method="bounded",
+                          options={"xatol": 1e-6})
     spread = math.exp(float(res.x))
     m, correction = _laplace_fixed(curves, x=here, sd=spread)
     return _Laplace(x=m, sd=spread, correction=float(correction.sum()))
+
+
+def _expanded_marginal(log_s: float, *, g: np.ndarray, h: np.ndarray, here: np.ndarray) -> float:
+    """`_laplace`'s marginal at spread exp(log_s), the effects' log likelihood expanded to second order at `here` (its
+    gradient `g`, its second derivative `h`, at most 0), less the constant ell(here)."""
+    prec = math.exp(-2 * log_s)
+    m = (g - h * here) / (prec - h)
+    dx = m - here
+    return float((g * dx + 0.5 * h * dx ** 2 - 0.5 * prec * m ** 2 - log_s - 0.5 * np.log(prec - h)).sum())
 
 
 def _laplace_fixed(curves: Callable[[np.ndarray], tuple[np.ndarray, np.ndarray, np.ndarray]], *, x: np.ndarray,
@@ -497,46 +501,47 @@ class TwoWayContamination:
         intercept by Newton (no prior), each family's spread by its Laplace marginal (`_laplace`)."""
         o = panel.observed
         rr = np.where(o, r, 0.0)
-
-        def logistic(eta: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-            """The cells' gradient and second derivative in their logit. Their log likelihood at the expansion point is
-            not computed: `_laplace` reads it only as a constant, which shifts what it maximises over the spread and
-            cancels in its correction (and it took two logs of every cell, five times a step)."""
-            p = _sigmoid(eta)
-            return np.where(o, rr - p, 0.0), np.where(o, -p * (1 - p), 0.0)
-
         b, c = state.b, state.c
-
-        def by_instrument(a: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-            g, h = logistic(a[:, None] + b[None, :] + c)
-            return np.zeros(len(a)), g.sum(axis=1), h.sum(axis=1)
-
-        fa = _laplace(by_instrument, x=state.a, sd=state.sd_a)
+        fa = _laplace(functools.partial(_contamination_by_instrument, b=b, c=c, observed=o, r=rr), x=state.a,
+                      sd=state.sd_a)
         a = fa.x
-
-        def by_item(bb: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-            g, h = logistic(a[:, None] + bb[None, :] + c)
-            return np.zeros(len(bb)), g.sum(axis=0), h.sum(axis=0)
-
-        fb = _laplace(by_item, x=b, sd=state.sd_b)
+        fb = _laplace(functools.partial(_contamination_by_item, a=a, c=c, observed=o, r=rr), x=b, sd=state.sd_b)
         b = fb.x
         for _ in range(NEWTON_STEPS):
-            g, h = logistic(a[:, None] + b[None, :] + c)
+            g, h = _cell_logistic(a[:, None] + b[None, :] + c, observed=o, r=rr)
             if not h.sum() < 0:
                 break
             c = float(np.clip(c - g.sum() / h.sum(), -LOGIT_BOUND, LOGIT_BOUND))
         return _Contamination(a=a, b=b, c=c, sd_a=fa.sd, sd_b=fb.sd, r=r, correction=fa.correction + fb.correction)
 
     def held_out(self, state: _Contamination, *, panel: Panel, r: np.ndarray) -> tuple[_Contamination, np.ndarray]:
-        o = panel.observed
-        rr = np.where(o, r, 0.0)
-
-        def by_item(bb: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-            p = _sigmoid(state.a[:, None] + bb[None, :] + state.c)
-            return (np.zeros(len(bb)), np.where(o, rr - p, 0.0).sum(axis=0), np.where(o, -p * (1 - p), 0.0).sum(axis=0))
-
-        b, correction = _laplace_fixed(by_item, x=state.b, sd=state.sd_b)
+        rr = np.where(panel.observed, r, 0.0)
+        b, correction = _laplace_fixed(functools.partial(_contamination_by_item, a=state.a, c=state.c,
+                                                         observed=panel.observed, r=rr), x=state.b, sd=state.sd_b)
         return state._replace(b=b, r=r), correction
+
+
+def _cell_logistic(eta: np.ndarray, *, observed: np.ndarray, r: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The cells' gradient and second derivative in their logit, `r` each observed cell's responsibility (0 where
+    unobserved). Their log likelihood at the expansion point is not computed: `_laplace` reads it only as a constant,
+    which shifts what it maximises over the spread and cancels in its correction (and it took two logs of every cell,
+    five times a step)."""
+    p = _sigmoid(eta)
+    return np.where(observed, r - p, 0.0), np.where(observed, -p * (1 - p), 0.0)
+
+
+def _contamination_by_instrument(a: np.ndarray, *, b: np.ndarray, c: float, observed: np.ndarray, r: np.ndarray
+                                 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """`_laplace`'s curves for the instruments' propensities, the items' held."""
+    g, h = _cell_logistic(a[:, None] + b[None, :] + c, observed=observed, r=r)
+    return np.zeros(len(a)), g.sum(axis=1), h.sum(axis=1)
+
+
+def _contamination_by_item(b: np.ndarray, *, a: np.ndarray, c: float, observed: np.ndarray, r: np.ndarray
+                           ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """`_laplace`'s curves for the items' propensities, the instruments' held."""
+    g, h = _cell_logistic(a[:, None] + b[None, :] + c, observed=observed, r=r)
+    return np.zeros(len(b)), g.sum(axis=0), h.sum(axis=0)
 
 
 class _Difficulty(NamedTuple):
@@ -578,6 +583,14 @@ class Homogeneous:
         return state, np.zeros(len(weight))
 
 
+def _difficulty_curves(t: np.ndarray, *, weight: np.ndarray, residual: np.ndarray
+                       ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Each item's expected log likelihood in t = log d, -n t / 2 - R e^-t / 2, and its first two derivatives
+    (`ItemDifficulty.maximised`)."""
+    e = residual * np.exp(-t)
+    return -0.5 * weight * t - 0.5 * e, -0.5 * weight + 0.5 * e, -0.5 * e
+
+
 @dataclass(frozen=True, kw_only=True)
 class ItemDifficulty:
     """log d_i ~ N(0, s_d^2), each d_i its posterior mode and s_d fitted across the panel (GLAD's item term, as a
@@ -595,21 +608,14 @@ class ItemDifficulty:
     def maximised(self, state: _Difficulty, *, weight: np.ndarray, residual: np.ndarray) -> _Difficulty:
         """Each item's expected log likelihood in t = log d is -n t / 2 - R e^-t / 2 (n its clean cells, R their
         expected squared residuals over sigma_f^2): concave, so Newton finds each mode."""
-
-        def curves(t: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-            e = residual * np.exp(-t)
-            return -0.5 * weight * t - 0.5 * e, -0.5 * weight + 0.5 * e, -0.5 * e
-
-        f = _laplace(curves, x=state.log_d, sd=state.sd)
+        f = _laplace(functools.partial(_difficulty_curves, weight=weight, residual=residual), x=state.log_d,
+                     sd=state.sd)
         return _Difficulty(log_d=f.x, sd=f.sd, correction=f.correction)
 
     def held_out(self, state: _Difficulty, *, weight: np.ndarray, residual: np.ndarray
                  ) -> tuple[_Difficulty, np.ndarray]:
-        def curves(t: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-            e = residual * np.exp(-t)
-            return -0.5 * weight * t - 0.5 * e, -0.5 * weight + 0.5 * e, -0.5 * e
-
-        log_d, correction = _laplace_fixed(curves, x=state.log_d, sd=state.sd)
+        log_d, correction = _laplace_fixed(functools.partial(_difficulty_curves, weight=weight, residual=residual),
+                                           x=state.log_d, sd=state.sd)
         return state._replace(log_d=log_d), correction
 
 
@@ -1131,6 +1137,12 @@ def _pack(state: _State, model: Model) -> np.ndarray:
     return np.concatenate(parts)
 
 
+def _unpacked_spread(v: float) -> float:
+    """A spread from its packed log, held in its bounds."""
+    b_ = EXTRAPOLATION_BOUND
+    return float(np.clip(math.exp(min(max(v, -b_), b_)), SPREAD_FLOOR, SPREAD_CAP))
+
+
 def _unpack(x: np.ndarray, template: _State, panel: Panel, model: Model) -> _State:
     """`_pack`'s inverse, each coordinate held in its bounds; the responsibilities, the readings and the Laplace
     corrections are the template's (the next EM step recomputes them)."""
@@ -1140,16 +1152,12 @@ def _unpack(x: np.ndarray, template: _State, panel: Panel, model: Model) -> _Sta
     loadings, x = x[:k].reshape(template.loadings.shape), x[k:]
     noise, x = np.maximum(np.exp(np.clip(x[:f], -b_, b_)), NOISE_FLOOR), x[f:]
     dif, con = template.difficulty, template.contamination
-
-    def spread(v: float) -> float:
-        return float(np.clip(math.exp(min(max(v, -b_), b_)), SPREAD_FLOOR, SPREAD_CAP))
-
     if isinstance(model.difficulty, ItemDifficulty):
-        dif = dif._replace(log_d=np.clip(x[:n], -b_, b_), sd=spread(float(x[n])))
+        dif = dif._replace(log_d=np.clip(x[:n], -b_, b_), sd=_unpacked_spread(float(x[n])))
         x = x[n + 1:]
     if isinstance(model.noise, TwoWayContamination):
         con = con._replace(a=x[:f], b=x[f:f + n], c=float(np.clip(x[f + n], -LOGIT_BOUND, LOGIT_BOUND)),
-                           sd_a=spread(float(x[f + n + 1])), sd_b=spread(float(x[f + n + 2])))
+                           sd_a=_unpacked_spread(float(x[f + n + 1])), sd_b=_unpacked_spread(float(x[f + n + 2])))
     return _State(loadings=loadings, noise=noise, difficulty=dif, contamination=con, readings=template.readings)
 
 
@@ -1244,6 +1252,29 @@ HELD_OUT_TOLERANCE = 1e-8
 HELD_OUT_STEPS = 200
 
 
+def _held_out_marginal(st: _State, *, test: Panel, lmat: np.ndarray, alpha: np.ndarray, shift: np.ndarray
+                       ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Each held-out item's log marginal density of its scored cells under `st`'s precision and readings (its latents
+    integrated, at the training fit's loadings `lmat`), and the cells' latent-predicted mean and variance
+    (`_held_out_scores`)."""
+    d = lmat.shape[1]
+    w = _precision(st, test)
+    lam_mat = np.eye(d)[None] + np.einsum("fd,fn,fe->nde", lmat, w, lmat, optimize=True)
+    resid = np.where(test.observed, st.readings.mean - alpha[:, None] - shift, 0.0)
+    b = np.einsum("fd,fn->nd", lmat, w * resid)
+    chol = np.linalg.cholesky(lam_mat)
+    cov = _cho_inverse(chol)
+    m = np.einsum("nde,ne->nd", cov, b)
+    on = w > 0
+    log_w = np.where(on, np.log(np.where(on, w, 1.0)), 0.0)
+    score = -0.5 * (on.sum(axis=0) * math.log(2 * math.pi) - log_w.sum(axis=0)
+                    + 2 * np.log(np.diagonal(chol, axis1=1, axis2=2)).sum(axis=1)
+                    + (w * resid ** 2).sum(axis=0) - (b * m).sum(axis=1))
+    mean = alpha[:, None] + shift + lmat @ m.T
+    var = np.einsum("fd,nde,fe->fn", lmat, cov, lmat, optimize=True)
+    return score, mean, var
+
+
 def _held_out_scores(train: Panel, state: _State, test: Panel, model: Model) -> np.ndarray:
     """Each of `test`'s items' log predictive density of its whole score vector under the fit `state` of `train`: the
     latents integrated exactly (Gaussian given the cells' clean precisions), at the training fit's offsets, covariate
@@ -1257,7 +1288,6 @@ def _held_out_scores(train: Panel, state: _State, test: Panel, model: Model) -> 
     alpha = _alpha(post, f)[0]
     beta = post.theta[len(post.active):]
     lmat = state.loadings
-    d = lmat.shape[1]
     con = state.contamination
     con = con._replace(b=np.zeros(n), r=np.where(test.observed, _sigmoid(con.a[:, None] + con.c), 0.0)
                        if isinstance(model.noise, TwoWayContamination) else np.zeros((f, n)), correction=0.0)
@@ -1266,23 +1296,7 @@ def _held_out_scores(train: Panel, state: _State, test: Panel, model: Model) -> 
                 readings=_readings(test, mean=np.zeros((f, n)), variance=np.ones((f, n)))[0])
     shift = lmat[:, 0][:, None] * (test.covariates @ beta)[None, :]
     corr_d, corr_b = np.zeros(n), np.zeros(n)
-
-    def marginal(st: _State) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        w = _precision(st, test)
-        lam_mat = np.eye(d)[None] + np.einsum("fd,fn,fe->nde", lmat, w, lmat, optimize=True)
-        resid = np.where(test.observed, st.readings.mean - alpha[:, None] - shift, 0.0)
-        b = np.einsum("fd,fn->nd", lmat, w * resid)
-        chol = np.linalg.cholesky(lam_mat)
-        cov = _cho_inverse(chol)
-        m = np.einsum("nde,ne->nd", cov, b)
-        on = w > 0
-        log_w = np.where(on, np.log(np.where(on, w, 1.0)), 0.0)
-        score = -0.5 * (on.sum(axis=0) * math.log(2 * math.pi) - log_w.sum(axis=0)
-                        + 2 * np.log(np.diagonal(chol, axis1=1, axis2=2)).sum(axis=1)
-                        + (w * resid ** 2).sum(axis=0) - (b * m).sum(axis=1))
-        mean = alpha[:, None] + shift + lmat @ m.T
-        var = np.einsum("fd,nde,fe->fn", lmat, cov, lmat, optimize=True)
-        return score, mean, var
+    marginal = functools.partial(_held_out_marginal, test=test, lmat=lmat, alpha=alpha, shift=shift)
 
     for _ in range(HELD_OUT_STEPS):
         _, mean, var = marginal(st)
@@ -1395,13 +1409,18 @@ def _same_start(a: _State, b: _State, model: Model) -> bool:
             and np.array_equal(a.readings.mean, b.readings.mean))
 
 
+def _em_end(panel: Panel, start: _State, *, model: Model, support: CleanSupport, max_iterations: int,
+            tolerance: float) -> _State:
+    """`_em`'s end state alone: what a start's own fits read (`_from_starts`)."""
+    return _em(panel, model=model, start=start, support=support, max_iterations=max_iterations, tolerance=tolerance)[0]
+
+
 def _from_starts(panel: Panel, model: Model, *, starts: Sequence[Start], support: CleanSupport, max_iterations: int,
                  tolerance: float) -> tuple[_State, FitRecord]:
     """The EM from each of `starts`, the end with the highest objective kept (the first on a tie); a start identical to
     an earlier one shares its run. Each start's own fits (`UndeclaredStart`'s) run from the data's start alone."""
-    def fitted(p: Panel, st: _State) -> _State:
-        return _em(p, model=model, start=st, support=support, max_iterations=max_iterations, tolerance=tolerance)[0]
-
+    fitted = functools.partial(_em_end, model=model, support=support, max_iterations=max_iterations,
+                               tolerance=tolerance)
     runs: list[tuple[_State, _State, FitRecord]] = []
     for start in starts:
         begin = start.state(panel, model, fitted=fitted)
@@ -1439,9 +1458,8 @@ def fit(panel: Panel, *, model: Model, orientation: Orientation, identification:
     if not starts:
         raise ValueError("a fit needs at least one start")
 
-    def refit(p: Panel, m: Model) -> tuple[_State, FitRecord]:
-        return _from_starts(p, m, starts=starts, support=support, max_iterations=max_iterations, tolerance=tolerance)
-
+    refit = functools.partial(_from_starts, starts=starts, support=support, max_iterations=max_iterations,
+                              tolerance=tolerance)
     state, record = refit(panel, model)
     nested = (fit(panel, model=replace(model, residual=0), orientation=orientation, identification=identification,
                   starts=starts, support=support, max_iterations=max_iterations, tolerance=tolerance)
@@ -1869,6 +1887,18 @@ def _log_density(layout: _Layout, prior: PanelPrior, panel: Panel, x: np.ndarray
         return _log_density_at(layout, prior, panel, x)
 
 
+def _normal_prior(x: np.ndarray, *, sd: float, mean: float) -> tuple[float, np.ndarray]:
+    """A normal prior's log density at `x` (up to its constant), and its gradient."""
+    return float(-0.5 * (((x - mean) / sd) ** 2).sum()), -(x - mean) / sd ** 2
+
+
+def _penalised_complexity_prior(log_s: np.ndarray, *, spread: SpreadPrior) -> tuple[float, np.ndarray]:
+    """An exponential prior at the spread's rate, on its log (Jacobian included): the log density at the one-element
+    `log_s`, and its gradient."""
+    s = math.exp(float(log_s[0]))
+    return -spread.rate * s + math.log(s), np.array([-spread.rate * s + 1.0])
+
+
 def _log_density_at(layout: _Layout, prior: PanelPrior, panel: Panel, x: np.ndarray) -> tuple[float, np.ndarray]:
     v = layout.split(x)
     c = _cells(layout, prior, panel, x)
@@ -1915,30 +1945,23 @@ def _log_density_at(layout: _Layout, prior: PanelPrior, panel: Panel, x: np.ndar
         grads["log_sd_a"] = np.array([sa * float(v["a"] @ ga)])
         grads["log_sd_b"] = np.array([sb * float(v["b"] @ gb)])
 
-    def normal(name: str, sd: float, mean: float = 0.0) -> None:
-        nonlocal lp
-        lp += float(-0.5 * (((v[name] - mean) / sd) ** 2).sum())
-        grads[name] = grads[name] - (v[name] - mean) / sd ** 2
-
-    def penalised_complexity(name: str, spread: SpreadPrior) -> None:
-        """An exponential prior at the spread's rate, on its log (Jacobian included)."""
-        nonlocal lp
-        s = math.exp(float(v[name][0]))
-        lp += -spread.rate * s + math.log(s)
-        grads[name] = grads[name] + np.array([-spread.rate * s + 1.0])
-
-    normal("delta", 1.0)
-    normal("beta", prior.covariate_sd)
-    normal("log_sigma", prior.log_noise_sd, prior.log_noise_mean)
+    priors: list[tuple[str, Callable[[np.ndarray], tuple[float, np.ndarray]]]] = [
+        ("delta", functools.partial(_normal_prior, sd=1.0, mean=0.0)),
+        ("beta", functools.partial(_normal_prior, sd=prior.covariate_sd, mean=0.0)),
+        ("log_sigma", functools.partial(_normal_prior, sd=prior.log_noise_sd, mean=prior.log_noise_mean))]
     if layout.difficulty:
-        normal("t", 1.0)
-        penalised_complexity("log_sd_d", prior.difficulty)
+        priors += [("t", functools.partial(_normal_prior, sd=1.0, mean=0.0)),
+                   ("log_sd_d", functools.partial(_penalised_complexity_prior, spread=prior.difficulty))]
     if layout.contamination:
-        normal("a", 1.0)
-        normal("b", 1.0)
-        normal("c", prior.intercept_sd, prior.intercept_mean)
-        penalised_complexity("log_sd_a", prior.instrument_propensity)
-        penalised_complexity("log_sd_b", prior.item_propensity)
+        priors += [("a", functools.partial(_normal_prior, sd=1.0, mean=0.0)),
+                   ("b", functools.partial(_normal_prior, sd=1.0, mean=0.0)),
+                   ("c", functools.partial(_normal_prior, sd=prior.intercept_sd, mean=prior.intercept_mean)),
+                   ("log_sd_a", functools.partial(_penalised_complexity_prior, spread=prior.instrument_propensity)),
+                   ("log_sd_b", functools.partial(_penalised_complexity_prior, spread=prior.item_propensity))]
+    for name, density in priors:
+        term, slope = density(v[name])
+        lp += term
+        grads[name] = grads[name] + slope
     order = list(v)
     return lp, np.concatenate([grads[k].ravel() for k in order])
 
@@ -1971,6 +1994,17 @@ def _start_vector(layout: _Layout, fit_: PanelFit) -> np.ndarray:
     return np.concatenate(parts)
 
 
+def _by_chain(draws_: list[np.ndarray], *, chains: int, draws: int) -> np.ndarray:
+    """A quantity's draws, stacked in chain order, as (chains, draws, ...)."""
+    a = np.stack(draws_)
+    return a.reshape(chains, draws, *a.shape[1:])
+
+
+def _pooled(a: np.ndarray) -> np.ndarray:
+    """(chains, draws, ...) as one run of draws: (chains * draws, ...)."""
+    return a.reshape(-1, *a.shape[2:])
+
+
 def sample(panel: Panel, *, model: Model, prior: PanelPrior, sampling: PanelSampling, orientation: Orientation,
            seed: int,
            start: PanelFit) -> PanelPosterior:
@@ -1984,10 +2018,7 @@ def sample(panel: Panel, *, model: Model, prior: PanelPrior, sampling: PanelSamp
         raise ValueError("the start must be a fit of this panel and model")
     layout = _layout(panel, model)
     x0 = _start_vector(layout, start)
-
-    def logp_grad(x: np.ndarray) -> tuple[float, np.ndarray]:
-        return _log_density(layout, prior, panel, x)
-
+    logp_grad = functools.partial(_log_density, layout, prior, panel)
     seeds = np.random.SeedSequence(seed).spawn(sampling.chains)
     chains = [run_chain(logp_grad, x0, warmup=sampling.warmup, draws=sampling.draws, seed=s,
                         target_accept=sampling.target_accept, max_depth=sampling.max_depth) for s in seeds]
@@ -2095,14 +2126,10 @@ class PanelPosterior:
                            ("anom", np.where(panel.observed, 1 - cells["share"], np.nan))):
                 out[k].append(val)
 
-        def shaped(k: str) -> np.ndarray:
-            a = np.stack(out[k])
-            return a.reshape(c_, s_, *a.shape[1:])
-
-        return _Drawn(quality=shaped("q"), conflict=shaped("e"), log_d=shaped("t"), loadings=shaped("l"),
-                      log_sigma=shaped("ls"), reliability=shaped("rel"), expected_reliability=shaped("erel"),
-                      propensity=shaped("prop"),
-                      item_propensity=shaped("b"), anomaly=shaped("anom"),
+        return _Drawn(quality=_by_chain(out["q"], chains=c_, draws=s_), conflict=_by_chain(out["e"], chains=c_, draws=s_), log_d=_by_chain(out["t"], chains=c_, draws=s_), loadings=_by_chain(out["l"], chains=c_, draws=s_),
+                      log_sigma=_by_chain(out["ls"], chains=c_, draws=s_), reliability=_by_chain(out["rel"], chains=c_, draws=s_), expected_reliability=_by_chain(out["erel"], chains=c_, draws=s_),
+                      propensity=_by_chain(out["prop"], chains=c_, draws=s_),
+                      item_propensity=_by_chain(out["b"], chains=c_, draws=s_), anomaly=_by_chain(out["anom"], chains=c_, draws=s_),
                       spreads={k: np.array(val).reshape(c_, s_) for k, val in spreads.items() if val})
 
     def record(self) -> dict[str, object]:
@@ -2198,20 +2225,17 @@ class PanelPosterior:
             raise NotMixed(failing)
         dr = self._drawn
 
-        def flat(a: np.ndarray) -> np.ndarray:
-            return a.reshape(-1, *a.shape[2:])
-
-        q = flat(dr.quality)
+        q = _pooled(dr.quality)
         lo, hi = np.quantile(q, [0.5 - level / 2, 0.5 + level / 2], axis=0)
         conflict: Float[np.ndarray, "N"] | NotIdentified = (
-            flat(dr.conflict).mean(axis=0) if self.layout.conflicting
+            _pooled(dr.conflict).mean(axis=0) if self.layout.conflicting
             else NotIdentified(reason="the model has no residual factor, so every disagreement is difficulty"))
         return PanelVerdict(score=q.mean(axis=0), lower=lo, upper=hi, level=level, confidence=1 / q.var(axis=0),
-                            conflict=conflict, difficulty=np.exp(flat(dr.log_d)).mean(axis=0),
-                            item_propensity=flat(dr.item_propensity).mean(axis=0),
-                            reliability=flat(dr.reliability).mean(axis=0),
-                            expected_reliability=flat(dr.expected_reliability).mean(axis=0),
-                            propensity=flat(dr.propensity).mean(axis=0), anomaly=flat(dr.anomaly).mean(axis=0),
+                            conflict=conflict, difficulty=np.exp(_pooled(dr.log_d)).mean(axis=0),
+                            item_propensity=_pooled(dr.item_propensity).mean(axis=0),
+                            reliability=_pooled(dr.reliability).mean(axis=0),
+                            expected_reliability=_pooled(dr.expected_reliability).mean(axis=0),
+                            propensity=_pooled(dr.propensity).mean(axis=0), anomaly=_pooled(dr.anomaly).mean(axis=0),
                             # The posterior averages over both roles of a swapped instrument's components, each draw
                             # a state of the model; the flag is the mode's (`CleanSupport`), and its chains' mixing
                             # gate is what says whether they found more than one.

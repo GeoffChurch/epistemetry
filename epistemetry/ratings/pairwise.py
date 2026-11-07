@@ -61,6 +61,7 @@ import math
 from collections import Counter
 from collections.abc import Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
+import functools
 from functools import cached_property
 from types import MappingProxyType
 from typing import Generic, NamedTuple, Protocol, TypeVar, runtime_checkable
@@ -402,15 +403,17 @@ class Fitting:
 
 # -- the model over one store -----------------------------------------------------------------------------------------
 
+def _per_instrument_spread(term: int, *, n_inst: int) -> GroupedSpread:
+    """A term's spread, one for each of `n_inst` instruments."""
+    return GroupedSpread(by=_INSTRUMENT, names=tuple((str(s), instrument_spread(term, s)) for s in range(n_inst)))
+
+
 def declarations(decomposition: Decomposition, n_inst: int, *, bias_sd: float) -> Declarations:
     """The model's terms as declarations, over `decomposition` and `n_inst` instruments (levelled by index)."""
     item = Part(attribute=_ITEM, kernel=Identity())
     instrument = Part(attribute=_INSTRUMENT, kernel=Identity())
     pair = Part(attribute=_PAIR, kernel=Identity())
-
-    def per_instrument(term: int) -> GroupedSpread:
-        return GroupedSpread(by=_INSTRUMENT, names=tuple((str(s), instrument_spread(term, s)) for s in range(n_inst)))
-
+    per_instrument = functools.partial(_per_instrument_spread, n_inst=n_inst)
     quality = tuple(f.declared() for f in decomposition.factors)
     return Declarations(
         attributes=(Categorical(name=_ITEM, absent=NotApplicable()), *decomposition.attributes,
@@ -435,6 +438,20 @@ def declarations(decomposition: Decomposition, n_inst: int, *, bias_sd: float) -
         covariates=(_ORIENTATION, _AFFINITY))
 
 
+def _by_item_instrument(columns: Mapping[tuple[str, ...], int]) -> dict[tuple[int, int], int]:
+    """An (item, instrument) term's columns, keyed by the two indices."""
+    return {(int(t), int(s)): col for (t, s), col in columns.items()}
+
+
+def _by_pair(columns: Mapping[tuple[str, ...], int]) -> dict[tuple[int, int, int], int]:
+    """A (pair, instrument) term's columns, keyed by the pair's lower and higher item and the instrument."""
+    out = {}
+    for (p, s), col in columns.items():
+        lo, hi = (int(x) for x in p.split("|"))
+        out[(lo, hi, int(s))] = col
+    return out
+
+
 def _pair_label(a: int, b: int) -> str:
     return f"{min(a, b)}|{max(a, b)}"
 
@@ -443,14 +460,11 @@ def observations(data: ComparisonData[Hashable, Hashable]) -> list[Composite]:
     """Each comparison as a composite observation: its instrument and pair, the orientation and affinity, and its two
     members' items and recorded levels."""
     levels = data.decomposition.levels
-
-    def member(t: int) -> dict[str, str]:
-        return {_ITEM: str(t), **levels[t]}
-
     return [Composite(levels={_INSTRUMENT: str(c.instrument), _PAIR: _pair_label(c.first, c.second)},
                       covariates={_ORIENTATION: 1.0 if c.first < c.second else -1.0,
                                   _AFFINITY: c.first_affine - c.second_affine},
-                      members={FIRST.name: member(c.first), SECOND.name: member(c.second)})
+                      members={FIRST.name: {_ITEM: str(c.first), **levels[c.first]},
+                               SECOND.name: {_ITEM: str(c.second), **levels[c.second]}})
             for c in data.comparisons]
 
 
@@ -521,17 +535,6 @@ class BradleyTerry:
             for t in range(len(data.items)):
                 item_levels[t].append(levels[name][head.label(at[t])])
         left_out = frozenset(g for g, name in enumerate(_TERM_FACTORS) if name not in columns)
-
-        def by_item_instrument(name: str) -> dict[tuple[int, int], int]:
-            return {(int(t), int(s)): col for (t, s), col in columns.get(name, {}).items()}
-
-        def by_pair(name: str) -> dict[tuple[int, int, int], int]:
-            out = {}
-            for (p, s), col in columns.get(name, {}).items():
-                lo, hi = (int(x) for x in p.split("|"))
-                out[(lo, hi, int(s))] = col
-            return out
-
         return cls(
             latent=latent, priors=priors, factors=kept, kept_as=MappingProxyType(kept_as), structure=design.structure,
             epsilon=np.array([columns[_EPSILON][(str(t),)] for t in range(len(data.items))], dtype=np.int64),
@@ -541,8 +544,9 @@ class BradleyTerry:
             gamma=np.array([fixed[f"gamma[{_INSTRUMENT}={s}*{_AFFINITY}]"] for s in range(n_inst)], dtype=np.int64),
             rated=frozenset((t, c.instrument) for c in data.comparisons for t in (c.first, c.second)),
             left_out=left_out,
-            u=MappingProxyType(by_item_instrument("u")), v=MappingProxyType(by_item_instrument("v")),
-            w=MappingProxyType(by_pair("w")), z=MappingProxyType(by_pair("z")),
+            u=MappingProxyType(_by_item_instrument(columns.get("u", {}))),
+            v=MappingProxyType(_by_item_instrument(columns.get("v", {}))),
+            w=MappingProxyType(_by_pair(columns.get("w", {}))), z=MappingProxyType(_by_pair(columns.get("z", {}))),
             instrument=np.array([c.instrument for c in data.comparisons], dtype=np.int64),
             affinity=np.array([c.first_affine - c.second_affine for c in data.comparisons], dtype=np.float64))
 

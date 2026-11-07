@@ -298,10 +298,6 @@ class PercentileVariance(Generic[Item, Instrument]):
         for t in self.items:
             row: dict[int, float] = {}
             acc = 0.0
-
-            def add(col: int, value: float) -> None:
-                row[col] = row.get(col, 0.0) + value / n
-
             for r in self.items:
                 if r == t:
                     continue
@@ -317,14 +313,14 @@ class PercentileVariance(Generic[Item, Instrument]):
                 c1, c2 = 0.5 * p1 * (1 - p1), -0.5 * p2 * (1 - p2)
                 dd = c1 - c2
                 for col, c in qt.items():
-                    add(col, dd * c)
+                    _add(row, col, dd * c / n)
                 for col, c in qr.items():
-                    add(col, -dd * c)
+                    _add(row, col, -dd * c / n)
                 for col, value in ((ut, dd), (ur, -dd), (a, c1 + c2), (vt, c1), (vr, c2)):
-                    add(col, value)
+                    _add(row, col, value / n)
                 if pair is not None:
-                    add(pair[0], o * dd)
-                    add(pair[1], c1 + c2)
+                    _add(row, pair[0], o * dd / n)
+                    _add(row, pair[1], (c1 + c2) / n)
             rows.append(row)
             means.append(acc / n)
         return Functionals(tuple(rows), np.array(means))
