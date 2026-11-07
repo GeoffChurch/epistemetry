@@ -1317,7 +1317,6 @@ def _installed() -> _Negative:
     return _WORKER[0]
 
 
-@one_blas_thread
 def _search_point(theta: Mapping[str, float], *, names: Sequence[str], log_scale: frozenset[str]) -> np.ndarray:
     """Hyperparameters as the point L-BFGS-B searches: in `names`' order, each in `log_scale` on the log scale."""
     return np.array([math.log(theta[h]) if h in log_scale else theta[h] for h in names], dtype=np.float64)
@@ -1339,6 +1338,7 @@ class _Told:
                            elapsed=time.monotonic() - self.began)
 
 
+@one_blas_thread
 def fit_reml(model: ExactGaussian, *, start: Mapping[str, float], lower: Mapping[str, float],
              upper: Mapping[str, float], log_scale: frozenset[str], max_iterations: int, workers: int = 1,
              progress: Progress = QUIET) -> RemlFit:

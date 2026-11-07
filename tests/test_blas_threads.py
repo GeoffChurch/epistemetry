@@ -36,6 +36,30 @@ print(repr(fit()))
 """
 
 
+_FIT_REML = """
+from threadpoolctl import threadpool_info
+
+from epistemetry.models.lgm import fit_reml
+from tests.test_models_exact import _simulated
+
+seen = []
+
+
+class Told:
+    def step(self, *, iteration, objective, elapsed):
+        seen.append(sorted((i["filepath"], i["num_threads"]) for i in threadpool_info() if i["user_api"] == "blas"))
+
+
+model, _ = _simulated()
+fit_reml(model, start={"arm_sd": 0.1, "venue_sd": 0.1, "interaction_sd": 0.1, "size_length": 1.0},
+         lower={"arm_sd": 1e-3, "venue_sd": 1e-3, "interaction_sd": 1e-4, "size_length": 0.3},
+         upper={"arm_sd": 2.0, "venue_sd": 2.0, "interaction_sd": 2.0, "size_length": 10.0},
+         log_scale=frozenset({"arm_sd", "venue_sd", "interaction_sd", "size_length"}), max_iterations=3,
+         progress=Told())
+print(repr(seen))
+"""
+
+
 def _blas_threads() -> list[tuple[str, int]]:
     from threadpoolctl import threadpool_info
     return sorted((i["filepath"], i["num_threads"]) for i in threadpool_info() if i["user_api"] == "blas")
@@ -61,3 +85,11 @@ def test_fit_reml_s_workers_run_every_blas_on_one_thread(monkeypatch: pytest.Mon
                              initargs=(model, names, frozenset(names))) as pool:
         libraries = pool.submit(_probe, np.log([truth[h] for h in names])).result()
     assert libraries and all(threads == 1 for _, threads in libraries), libraries
+
+
+def test_fit_reml_runs_every_blas_on_one_thread_in_the_fitting_process() -> None:
+    """Read at each iteration, from inside the fit (its progress is told in the fitting process)."""
+    out = subprocess.run([sys.executable, "-c", _FIT_REML], env=WIDE, capture_output=True, text=True, check=True,
+                         cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))).stdout
+    steps = eval(out)
+    assert steps and all(libraries and all(threads == 1 for _, threads in libraries) for libraries in steps), steps
