@@ -96,3 +96,16 @@ def test_viz_imports_without_its_extra() -> None:
                           "import sys; print(' '.join(m for m in sys.modules if m.split('.')[0] in "
                           "('matplotlib', 'yaml')))"], capture_output=True, text=True, check=True)
     assert out.stdout.split() == []
+
+
+def test_only_the_panel_sampler_needs_jax() -> None:
+    """jax is the `jax` extra's, for `panel_fit.sample`: importing every other module, `panel_fit` itself included,
+    loads none of it, so a consumer that never samples a panel's posterior need not install it (a consumer and
+    a consumer pin this package on a cluster)."""
+    sampler = {"jax_nuts", "panel_density"}
+    modules = [f"epistemetry.{part}.{p.stem}" for part in PARTS for p in sorted((ROOT / part).glob("*.py"))
+               if p.stem not in ("__init__", "mpl", *sampler)]
+    out = subprocess.run([sys.executable, "-c", "import " + ", ".join(modules) + "; import sys; "
+                          "print(' '.join(m for m in sys.modules if m.split('.')[0] in ('jax', 'jaxlib')))"],
+                         capture_output=True, text=True, check=True)
+    assert out.stdout.split() == []

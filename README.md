@@ -14,7 +14,7 @@ refactor.
 | part | the question | modules | needs | used by |
 |---|---|---|---|---|
 | [`panel`](#panel-many-instruments-one-verdict) | which items are anomalous, how much competent attention was on each, and did the competent instruments disagree? | `residual`, `first_order`, `scope`, `spectral`, `coherence`, `anchor`, `opinion`, `aggregate`, `verdict`, `redundancy`, `moments` | numpy | `a consumer`, `a consumer` |
-| [`models`](#models-latent-gaussian-models-over-declared-factors) | what is a result made of, which of its causes can the data separate, and how do its parts covary? | `declarations`, `kernels`, `lgm`, `likelihoods`, `panel_fit` | numpy (scipy from its inference Strategies on) | `a consumer`, `a consumer` (both to come) |
+| [`models`](#models-latent-gaussian-models-over-declared-factors) | what is a result made of, which of its causes can the data separate, and how do its parts covary? | `declarations`, `kernels`, `lgm`, `likelihoods`, `panel_fit` | numpy (scipy from its inference Strategies on; jax, the `jax` extra, to sample `panel_fit`'s posterior) | `a consumer`, `a consumer` (both to come) |
 | [`ratings`](#ratings-items-judged-in-pairs) | which item wins, net of each judge's biases, how sure is that, and which comparison should be made next? | `pairwise`, `posterior`, `selection`, `candidate` | scipy | `a consumer` |
 | [`design`](#design-what-to-measure-next-and-when-to-stop) | which action is worth its cost, how to fill parallel capacity, which way to run it against which resources, when to stop, and what can be claimed afterwards? | `decide`, `calibrate`, `adaptive`, `screen`, `replay`, `schedule` | numpy | `a consumer` |
 | [`viz`](#viz-a-beliefs-slice-drawn) | what does the model believe at each cell of a figure, how sure is it, and where does it lean on borrowing rather than measurement? | `slice`, `style`, `html`, `mpl`, `spec`, `cli` | numpy (matplotlib and pyyaml under the `viz` extra) | `a consumer` (to come) |
@@ -23,7 +23,7 @@ refactor.
 ## Install and use
 
 Consumers pin a commit: `epistemetry @ git+https://github.com/GeoffChurch/epistemetry@<sha>`. For development,
-`pip install -e '.[shapecheck,dev,viz]'` (or `uv sync --all-extras`), then `pytest` and `mypy`, which CI runs too.
+`pip install -e '.[shapecheck,dev,viz,jax]'` (or `uv sync --all-extras`), then `pytest` and `mypy`, which CI runs too.
 `pytest --shapecheck` also enforces the shape annotations at runtime, as CI does; it is off by default because it
 slows the suite down (on 2 cores, 2 minutes with it and 1m16s without, 2026-11-07).
 `pytest -n auto --dist worksteal` (the `dev` extra's pytest-xdist) runs it on every core, as CI does.

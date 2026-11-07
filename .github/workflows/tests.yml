@@ -35,7 +35,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install -e '.[shapecheck,dev,viz]'
+      - run: pip install -e '.[shapecheck,dev,viz,jax]'
       - name: shape checking must be available, or the suite proves nothing
         run: python -c "import jaxtyping, beartype; print(jaxtyping.__version__, beartype.__version__)"
       - name: the platform, because a sampled posterior agrees across CPUs only statistically

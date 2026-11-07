@@ -30,7 +30,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install -e '.[dev,viz]'
+      - run: pip install -e '.[dev,viz,jax]'
       - name: the platform, because a sampled posterior agrees across CPUs only statistically
         run: |
           grep -m1 'model name' /proc/cpuinfo

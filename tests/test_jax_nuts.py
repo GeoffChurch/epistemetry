@@ -3,14 +3,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+import jax
+import jax.numpy as jnp
 import numpy as np
 import pytest
 
-jax = pytest.importorskip("jax")
-import jax.numpy as jnp  # noqa: E402
-
-from epistemetry.models.jax_nuts import _schedule, run_chain  # noqa: E402
-from tests.test_nuts import COV, PREC, SDS  # noqa: E402
+from epistemetry.models.jax_nuts import _schedule, run_chain
+from tests.test_nuts import COV, PREC, SDS
 
 
 def gaussian(x: jax.Array, prec: jax.Array) -> jax.Array:
