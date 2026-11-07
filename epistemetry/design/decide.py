@@ -46,7 +46,6 @@ from __future__ import annotations
 import copy
 import math
 from collections.abc import Callable, Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any, Generic, Protocol, TypeVar
 
@@ -55,6 +54,7 @@ import numpy as np
 from epistemetry._shape import Float
 from epistemetry._values import ByValue
 from epistemetry.stats.belief import Belief
+from epistemetry.stats.pools import SERIAL, Pool
 from epistemetry.stats.records import Recordable
 
 #: An action's payload, in the belief's own terms.
@@ -363,45 +363,6 @@ class Valuation:
     value: float
     se: float
     cost: float
-
-
-X = TypeVar("X")
-Y = TypeVar("Y")
-
-
-class Pool(Protocol):
-    """Where a menu's actions are valued: `fn` over `items`, the results in their order."""
-
-    def map(self, fn: Callable[[X], Y], items: Sequence[X]) -> list[Y]: ...
-
-
-@dataclass(frozen=True, kw_only=True)
-class Serial:
-    """One after another, in the caller's thread."""
-
-    def map(self, fn: Callable[[X], Y], items: Sequence[X]) -> list[Y]:
-        return [fn(x) for x in items]
-
-
-@dataclass(frozen=True, kw_only=True)
-class Threads:
-    """On `workers` threads. A valuation is array work that releases the GIL, so with the BLAS held to one thread
-    each (its own threads would contend with these) the menu runs about `workers` times faster: 3.5 times on 4 CPUs
-    for consumer's grid executor (2026-10-30), where 4 BLAS threads alone bought nothing."""
-
-    workers: int
-
-    def __post_init__(self) -> None:
-        if self.workers < 1:
-            raise ValueError(f"a thread pool needs at least one worker, got workers={self.workers}")
-
-    def map(self, fn: Callable[[X], Y], items: Sequence[X]) -> list[Y]:
-        with ThreadPoolExecutor(max_workers=self.workers) as ex:
-            return list(ex.map(fn, items))
-
-
-#: The default pool. Where an action is valued cannot change its valuation, so it is not a parameter of a result.
-SERIAL = Serial()
 
 
 def kg_star(b: Belief[T], functionals: Float[np.ndarray, "p n"], target: DrawTarget, actions: Sequence[Action[T]], *,

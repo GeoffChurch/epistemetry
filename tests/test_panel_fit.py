@@ -1169,6 +1169,21 @@ def test_the_gated_sampler_doubles_its_chains_until_they_mix_and_refuses_when_th
                         gate=never, attempts=2)
 
 
+def test_the_chains_draw_the_same_on_processes_as_in_the_caller() -> None:
+    """Each chain runs from its own child of the seed, so where it runs cannot change its draws."""
+    from epistemetry.stats.pools import Processes, Serial
+
+    rng = np.random.default_rng(28)
+    y, *_ = _simulate(rng, instruments=4, items=15)
+    panel = pf.Panel.of(scores=y, covariates=np.zeros((15, 0)), scales=_exact(len(y)))
+    mode = pf.fit(panel, model=CLEAN, orientation=SUM, identification=HELD, starts=ONE_START, support=SUPPORT,
+                  max_iterations=300, tolerance=1e-7)
+    short = pf.PanelSampling(chains=3, warmup=20, draws=10, target_accept=0.8, max_depth=4)
+    here, there = (pf.sample(panel, model=CLEAN, prior=PRIOR, sampling=short, orientation=SUM, seed=1, start=mode,
+                             pool=pool) for pool in (Serial(), Processes(workers=2)))
+    assert np.array_equal(here.draws, there.draws) and here.divergences == there.divergences
+
+
 def _from_prior(rng: np.random.Generator, *, instruments: int, items: int) -> tuple[np.ndarray, np.ndarray]:
     """A panel drawn from `PRIOR` under `FULL` (rank 0, the contamination and difficulty included), with its
     qualities."""
@@ -1196,7 +1211,10 @@ def test_the_posterior_s_intervals_cover_on_panels_drawn_from_the_prior() -> Non
     """The quality's 90% intervals on 24 small panels drawn from the prior (6 instruments, 30 items), each from a
     posterior that passed the owner's gate (R-hat at most 1.05, bulk ESS at least 100, no divergence): near nominal.
     Not exactly a simulation-based calibration, since each panel is standardised by its own moments before the prior
-    reads it, which moves the offsets', loadings' and noise's priors a little and the quality's not at all."""
+    reads it, which moves the offsets', loadings' and noise's priors a little and the quality's not at all. Each
+    panel's chains run on their own processes."""
+    from epistemetry.stats.pools import Processes
+
     rng = np.random.default_rng(25)
     hits = []
     for p in range(24):
@@ -1205,7 +1223,8 @@ def test_the_posterior_s_intervals_cover_on_panels_drawn_from_the_prior() -> Non
         mode = pf.fit(panel, model=FULL, orientation=SUM, identification=HELD, starts=ONE_START, support=SUPPORT, max_iterations=500, tolerance=1e-7)
         post = pf.sample_gated(panel, model=FULL, prior=PRIOR, orientation=SUM, seed=p, start=mode, gate=GATE,
                                attempts=2, sampling=pf.PanelSampling(chains=4, warmup=1000, draws=2000,
-                                                                     target_accept=0.95, max_depth=10))
+                                                                     target_accept=0.95, max_depth=10),
+                               pool=Processes(workers=4))
         v = post.verdict(level=0.9, gate=GATE)
         assert not isinstance(v.lower, pf.NotCalibrated) and not isinstance(v.upper, pf.NotCalibrated)
         hits.append((v.lower < q) & (q < v.upper))

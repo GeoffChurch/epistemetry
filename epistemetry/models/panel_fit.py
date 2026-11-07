@@ -73,7 +73,9 @@ from scipy.special import log_ndtr
 
 from epistemetry._shape import Float, Int
 from epistemetry.models.likelihoods import RESPONSIBILITY_FLOOR
+from epistemetry.stats.pools import SERIAL, Pool
 from epistemetry.stats.diagnostics import Diagnostics
+from epistemetry.stats.nuts import ChainResult, LogpGrad, run_chain
 from epistemetry.stats.priors import pc_rate
 from epistemetry.stats.records import Recordable
 
@@ -2005,31 +2007,34 @@ def _pooled(a: np.ndarray) -> np.ndarray:
     return a.reshape(-1, *a.shape[2:])
 
 
+def _chain(seed: np.random.SeedSequence, *, logp_grad: LogpGrad, start: np.ndarray, sampling: PanelSampling
+           ) -> ChainResult:
+    """One of `sample`'s chains, from its own seed: a module-level function, so a process pool can run it."""
+    return run_chain(logp_grad, start, warmup=sampling.warmup, draws=sampling.draws, seed=seed,
+                     target_accept=sampling.target_accept, max_depth=sampling.max_depth)
+
+
 def sample(panel: Panel, *, model: Model, prior: PanelPrior, sampling: PanelSampling, orientation: Orientation,
-           seed: int,
-           start: PanelFit) -> PanelPosterior:
+           seed: int, start: PanelFit, pool: Pool = SERIAL) -> PanelPosterior:
     """The full posterior by NUTS (`stats.nuts`), for panels small enough (a few dozen instruments, a few thousand
     items): every parameter and latent at once, the contamination marginalised per cell, every chain started at the
     mode `start` (a fit of the same panel and model). Each draw is canonicalised as the mode is (`_canonical`, then the
-    orientation), which the likelihood and the prior both leave invariant. Deterministic given `seed`."""
-    from epistemetry.stats.nuts import run_chain
-
+    orientation), which the likelihood and the prior both leave invariant. Deterministic given `seed`, wherever `pool` runs the chains (each from its own child of
+    `seed`)."""
     if start.panel is not panel or start.model != model:
         raise ValueError("the start must be a fit of this panel and model")
     layout = _layout(panel, model)
     x0 = _start_vector(layout, start)
     logp_grad = functools.partial(_log_density, layout, prior, panel)
     seeds = np.random.SeedSequence(seed).spawn(sampling.chains)
-    chains = [run_chain(logp_grad, x0, warmup=sampling.warmup, draws=sampling.draws, seed=s,
-                        target_accept=sampling.target_accept, max_depth=sampling.max_depth) for s in seeds]
+    chains = pool.map(functools.partial(_chain, logp_grad=logp_grad, start=x0, sampling=sampling), seeds)
     return PanelPosterior(panel=panel, model=model, prior=prior, sampling=sampling, layout=layout,
                           orientation=orientation, draws=np.stack([c.draws for c in chains]),
                           divergences=sum(c.divergences for c in chains), seed=seed)
 
 
 def sample_gated(panel: Panel, *, model: Model, prior: PanelPrior, sampling: PanelSampling, orientation: Orientation,
-                 seed: int,
-                 start: PanelFit, gate: MixingGate, attempts: int) -> PanelPosterior:
+                 seed: int, start: PanelFit, gate: MixingGate, attempts: int, pool: Pool = SERIAL) -> PanelPosterior:
     """`sample`, and while the posterior fails `gate`, again at twice the warmup and draws (each run's seed its own,
     derived from `seed` and the attempt), up to `attempts` runs: the remedy for chains that mix slowly is longer
     chains. Raises `NotMixed` with the last run's failures when none passes."""
@@ -2040,7 +2045,7 @@ def sample_gated(panel: Panel, *, model: Model, prior: PanelPrior, sampling: Pan
         run = replace(sampling, warmup=sampling.warmup * 2 ** attempt, draws=sampling.draws * 2 ** attempt)
         run_seed = seed if attempt == 0 else int(np.random.SeedSequence([seed, attempt]).generate_state(1)[0])
         post = sample(panel, model=model, prior=prior, sampling=run, orientation=orientation, seed=run_seed,
-                      start=start)
+                      start=start, pool=pool)
         failing = post.mixing(gate)
         if not failing:
             return post

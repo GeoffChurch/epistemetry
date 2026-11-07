@@ -289,8 +289,6 @@ def test_every_recordable_class_the_package_defines_is_in_its_namespace() -> Non
 DATA = {decide.Value, decide.Action, decide.Valuation, decide.Pick, decide.Evidence, escalate.Outcome,
         replay.Design, screen.Arrived, screen.Prefix, screen.Seen, replay.Run, replay.Replay, replay.Truth,
         screen._Valued, screen._Take}
-# Where a computation runs, which changes no result: neither configuration (nothing to record) nor data.
-EXECUTION = {decide.Serial, decide.Threads}
 # What holds live objects (a belief, a generator, a resource model): resolved where a program meets its configuration
 # and passed down, never recorded; a round's record is what they state and choose.
 LIVE = {schedule.Composition, schedule.Decomposed}
@@ -310,11 +308,11 @@ def _dataclasses(module: ModuleType) -> set[type]:
                          ids=lambda m: m.__name__)
 def test_every_configuration_class_is_recordable_with_an_example(module: ModuleType) -> None:
     """Each dataclass is classed here, so a new one is a decision: configuration (recordable, with an example above),
-    data, where a computation runs, or what holds live objects."""
-    config = _dataclasses(module) - DATA - EXECUTION - LIVE
+    data, or what holds live objects (where a computation runs is `stats.pools`', none of it here)."""
+    config = _dataclasses(module) - DATA - LIVE
     assert config
     assert all(issubclass(c, Recordable) for c in config)
-    assert not any(issubclass(c, Recordable) for c in _dataclasses(module) & (DATA | EXECUTION | LIVE))
+    assert not any(issubclass(c, Recordable) for c in _dataclasses(module) & (DATA | LIVE))
     assert config <= {type(x) for x in EXAMPLES}
     assert not any("record" in vars(c) for c in config), "a record is the fields: no class writes its own"
 

@@ -1,6 +1,7 @@
 """The package is six parts, and only these import edges are allowed between them.
 
-- `stats`: priors, the variance-share prior, model checks, a NUTS sampler and its diagnostics, and the records
+- `stats`: priors, the variance-share prior, model checks, a NUTS sampler and its diagnostics, where independent
+  work runs (`stats.pools`), and the records
   every part keeps its configuration objects as (`stats.records`).
 - `panel`: many disagreeing instruments over shared items -> score, confidence, conflict.
 - `models`: latent Gaussian models over declared factors: declarations, kernels, the compiled design.
