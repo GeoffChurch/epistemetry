@@ -19,6 +19,8 @@ concurrency:
 jobs:
   slow:
     runs-on: ubuntu-latest
+    # 84 minutes on a workstation core (2026-11-07), nearly all of it test_panel_fit's coverage over 24 panels drawn
+    # from the prior, which runs serially; the other 27 tests take 20 minutes between them, on the other core.
     timeout-minutes: 180
     env:
       OPENBLAS_NUM_THREADS: "1"
