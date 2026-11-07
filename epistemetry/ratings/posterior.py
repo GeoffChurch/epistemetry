@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Callable, Sequence
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from typing import Generic
 
 import numpy as np
@@ -49,6 +49,7 @@ from epistemetry.ratings.pairwise import (
     instrument_spread,
 )
 from epistemetry.stats.diagnostics import Diagnostics, Gate, diagnose
+from epistemetry.stats.retention import Sample
 
 #: Bumped whenever the sampler or the model changes what a seed produces, so a stored fit under
 #: an older sampler is not mistaken for current (`input_digest`). 3: the general model's
@@ -84,6 +85,34 @@ def sample(data: ComparisonData[Item, Instrument], *, sampling: Sampling, priors
     draws = sample_latent(model.latent, sampling=sampling, seed=root, parallel=parallel)
     return Posterior(data=data, model=model, sampling=sampling, digest=digest, chains=draws.chains,
                      spreads=draws.spreads(), effects=draws.effects(), divergences=draws.divergences)
+
+
+@dataclass(frozen=True, kw_only=True)
+class PosteriorDraws:
+    """A posterior's chains as sampled, and how they were: what `rebuilt` makes the posterior again from, without
+    sampling. Kept whole (`stats.retention.Sample`), since every readout of the posterior reads them."""
+
+    sampling: Sampling
+    spreads: Sample          #: the model's spreads, by name (`LatentModel.spreads`)
+    effects: Sample          #: the latent effects, centred, by column index
+    divergences: int
+
+
+def rebuilt(data: ComparisonData[Item, Instrument], *, priors: Priors,
+            draws: PosteriorDraws) -> Posterior[Item, Instrument]:
+    """The posterior `draws` were sampled as, from `data` and `priors`, without sampling. The model is rebuilt, and must
+    be the one the draws are of: its spreads by name, its effects by number."""
+    model = BradleyTerry.of(data, priors)
+    columns = tuple(str(j) for j in range(len(model.latent.spread_of)))
+    if draws.spreads.names != model.latent.spreads or draws.effects.names != columns:
+        raise ValueError(f"the draws are of spreads {draws.spreads.names} and {len(draws.effects.names)} effects; "
+                         f"this model has spreads {model.latent.spreads} and {len(columns)} effects")
+    if draws.spreads.chains.shape[:2] != draws.effects.chains.shape[:2]:
+        raise ValueError(f"spreads drawn as {draws.spreads.chains.shape[:2]} (chains, draws), effects as "
+                         f"{draws.effects.chains.shape[:2]}")
+    return Posterior(data=data, model=model, sampling=draws.sampling,
+                     digest=input_digest(data, draws.sampling, priors), chains=draws.spreads.chains.shape[0],
+                     spreads=draws.spreads.flat(), effects=draws.effects.flat(), divergences=draws.divergences)
 
 
 class NotMixed(ValueError):
@@ -163,6 +192,15 @@ class Posterior(Generic[Item, Instrument]):
         self._prior_draws: np.ndarray | None = None
 
     # --- the fit's bookkeeping -----------------------------------------------
+    def draws(self) -> PosteriorDraws:
+        """The chains as sampled: `rebuilt` makes this posterior again from them and the data and priors."""
+        c, d = self._shape
+        return PosteriorDraws(sampling=self.sampling,
+                              spreads=Sample.of(self.model.latent.spreads, self._spreads.reshape(c, d, -1)),
+                              effects=Sample.of(tuple(str(j) for j in range(self._eff.shape[1])),
+                                                self._eff.reshape(c, d, -1)),
+                              divergences=self.divergences)
+
     @property
     def n_draws(self) -> int:
         return self._shape[0] * self._shape[1]

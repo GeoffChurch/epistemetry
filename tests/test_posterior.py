@@ -11,7 +11,7 @@ from scipy.special import expit
 from epistemetry.ratings.candidate import Candidate
 from epistemetry.models.posterior import Sampling
 from epistemetry.ratings.pairwise import TERMS, Comparison, ComparisonData, Estimate, Decomposition, fit, instrument_spread
-from epistemetry.ratings.posterior import NotMixed, Posterior, sample, sample_gated
+from epistemetry.ratings.posterior import NotMixed, Posterior, rebuilt, sample, sample_gated
 from epistemetry.ratings.selection import PercentileVariance, Space
 from epistemetry.stats.diagnostics import Diagnostics, Gate
 from tests.pairwise_sim import FITTING, GATE, PRIORS, data_of, sampled, simulate, true_percentiles
@@ -407,3 +407,18 @@ def test_every_sampler_setting_is_stated() -> None:
         sample(data, sampling=TINY, seed=None)                                   # type: ignore[call-arg]
     with pytest.raises(TypeError):
         sample(data, TINY, PRIORS, seed=None)                                    # type: ignore[call-arg]
+
+
+def test_a_posterior_is_rebuilt_from_its_draws_without_sampling(every_term: Posterior[str, str]) -> None:
+    """A fit is a function of its inputs, so its draws can be kept as a cache keyed by its digest: rebuilt from them,
+    the posterior is the one sampled, every readout to the last digit."""
+    again = rebuilt(every_term.data, priors=PRIORS, draws=every_term.draws())
+    assert again.digest == every_term.digest and again.n_draws == every_term.n_draws
+    assert again.percentiles(0) == every_term.percentiles(0)
+    assert again.diagnostics() == every_term.diagnostics()
+    np.testing.assert_array_equal(again.residual_draws(), every_term.residual_draws())
+
+
+def test_draws_of_another_model_are_refused(every_term: Posterior[str, str]) -> None:
+    with pytest.raises(ValueError, match="this model has"):
+        rebuilt(_tiny_data(), priors=PRIORS, draws=every_term.draws())

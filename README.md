@@ -18,7 +18,7 @@ refactor.
 | [`ratings`](#ratings-items-judged-in-pairs) | which item wins, net of each judge's biases, how sure is that, and which comparison should be made next? | `pairwise`, `posterior`, `selection`, `candidate` | scipy | `a consumer` |
 | [`design`](#design-what-to-measure-next-and-when-to-stop) | which action is worth its cost, how to fill parallel capacity, which way to run it against which resources, when to stop, and what can be claimed afterwards? | `decide`, `calibrate`, `adaptive`, `screen`, `replay`, `schedule` | numpy | `a consumer` |
 | [`viz`](#viz-a-beliefs-slice-drawn) | what does the model believe at each cell of a figure, how sure is it, and where does it lean on borrowing rather than measurement? | `slice`, `style`, `html`, `mpl`, `spec`, `cli` | numpy (matplotlib and pyyaml under the `viz` extra) | `a consumer` (to come) |
-| [`stats`](#stats-shared-underneath) | how far should a sparse estimate shrink, is the model telling the truth, and did the sampler mix? | `priors`, `shares`, `checks`, `nuts`, `diagnostics`, `belief`, `urn`, `records` | numpy | all of the above, and `a consumer` |
+| [`stats`](#stats-shared-underneath) | how far should a sparse estimate shrink, is the model telling the truth, did the sampler mix, and what of its draws is kept? | `priors`, `shares`, `checks`, `nuts`, `diagnostics`, `belief`, `urn`, `records`, `retention` | numpy | all of the above, and `a consumer` |
 
 ## Install and use
 
@@ -645,11 +645,19 @@ the flags need nothing beyond numpy. `viz.take(source, slice)` gives the table w
 | `diagnostics` | did the chains mix? rank-normalized split R-hat, bulk and tail ESS, and a gate | `r_hat`, `effective_sample_size`, `diagnose`, `Gate` |
 | `belief` | the protocol every belief the decision layer reads meets, and its Gaussian core, dense and factored | `Belief`, `Revision`, `LinearGaussian`, `FactoredGaussian`, `Representation`, `GaussianRevision` |
 | `urn` | a finite population's arm means under the Bayesian bootstrap: no parametric form, exact once every unit is seen | `FinitePopulation`, `UrnRevision` |
+| `retention` | what a fit keeps of its draws: the draws, their mean and covariance, or each quantity's moments, each a monoid under merging chains | `Retention`, `KeepSample`, `KeepMeanCovariance`, `KeepMoments`, `Sample`, `MeanCovariance`, `Moments` |
 | `records` | a configuration object (a target, a stopping or escalation rule, a drop rule, a spread prior), or a statement's belief, as data: its fields, each as its annotation says (an array as its dtype, shape and elements), and its type, `<namespace>.<ClassName>` (each class declares its namespace: `class Rule(Recordable, namespace="reblock")`), rebuilt by `revive` | `Recordable`, `revive` |
 
 `checks` is shared by every consumer: consumer runs `calibration` on its audit picks, a consumer on held-out claims, and
 consumer's scheduler checks its forecasts with `pit` over `held_out_folds`, which never split a group's units (their
 errors are correlated, so row-level splits overstate calibration).
+
+`retention` is a Strategy over what a fit keeps, chosen where the fit is asked for: `Sample` answers every readout,
+ranks and quantiles included; `MeanCovariance` every linear contrast; `Moments` each quantity's own mean and variance.
+Merging the forms two sets of chains keep gives the form their pooled chains keep, exactly, so chains sampled apart
+retain what one run would. A pairwise posterior hands over its draws whole (`Posterior.draws`), and `posterior.rebuilt`
+makes it again from them, with its data and priors, without sampling: a seeded fit is reproducible from its inputs, so
+its draws can be a cache keyed by its input digest rather than a record.
 
 `belief` sits here, under every part, so that `ratings` can implement it for the pairwise model without importing
 `design`. A `Belief` gives the functionals' moments and joint draws now (`moments`, `draw`), says whether an action
