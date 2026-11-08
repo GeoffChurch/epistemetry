@@ -35,6 +35,7 @@ import numpy as np
 from epistemetry._shape import Float
 from epistemetry._values import ByValue
 from epistemetry.stats.belief import Belief
+from epistemetry.viz.readings import Marginal, t_quantile
 
 #: How many series the palette tells apart (`epistemetry.viz.html.PALETTE`); a ninth is refused.
 MAX_SERIES = 8
@@ -199,17 +200,6 @@ def _number(attribute: str, level: str) -> float:
     return v
 
 
-@dataclass(frozen=True, eq=False, kw_only=True)
-class Band(ByValue):
-    """An interval's reading of some units, on the model's scale: each one's centre and ends (NaN where there is
-    none), and a note where the table should say why."""
-
-    centre: Float[np.ndarray, "k"]
-    lo: Float[np.ndarray, "k"]
-    hi: Float[np.ndarray, "k"]
-    notes: tuple[str, ...]
-
-
 class Interval(Protocol):
     """Which interval a figure draws, and how a source's units are read for it (§2)."""
 
@@ -223,7 +213,7 @@ class Interval(Protocol):
         """What the line is, in words, for the table's header."""
         ...
 
-    def read(self, source: SliceSource, units: np.ndarray) -> Band: ...
+    def read(self, source: SliceSource, units: np.ndarray) -> Marginal: ...
 
 
 def check_level(level: float) -> None:
@@ -231,12 +221,12 @@ def check_level(level: float) -> None:
         raise ValueError(f"an interval's level is in (0, 1), got {level}")
 
 
-def _believed(source: SliceSource, units: np.ndarray, *, level: float, predictive: bool, spelled: str) -> Band:
+def _believed(source: SliceSource, units: np.ndarray, *, level: float, predictive: bool, spelled: str) -> Marginal:
     if source.belief is None:
         raise ValueError(f"{spelled} reads the source's belief, and this source has no belief: a source of data "
                          f"only is drawn with observed:<level>")
     q = source.belief.quantiles((0.5, (1 - level) / 2, (1 + level) / 2), predictive=predictive)[units]
-    return Band(centre=q[:, 0], lo=q[:, 1], hi=q[:, 2], notes=("",) * len(units))
+    return Marginal(centre=q[:, 0], lo=q[:, 1], hi=q[:, 2], notes=("",) * len(units))
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -256,7 +246,7 @@ class Credible:
     def centre(self) -> str:
         return "posterior median"
 
-    def read(self, source: SliceSource, units: np.ndarray) -> Band:
+    def read(self, source: SliceSource, units: np.ndarray) -> Marginal:
         return _believed(source, units, level=self.level, predictive=False, spelled=self.spelled)
 
 
@@ -277,7 +267,7 @@ class Predictive:
     def centre(self) -> str:
         return "posterior median"
 
-    def read(self, source: SliceSource, units: np.ndarray) -> Band:
+    def read(self, source: SliceSource, units: np.ndarray) -> Marginal:
         return _believed(source, units, level=self.level, predictive=True, spelled=self.spelled)
 
 
@@ -299,13 +289,13 @@ class Observed:
     def centre(self) -> str:
         return "mean of the observations"
 
-    def read(self, source: SliceSource, units: np.ndarray) -> Band:
+    def read(self, source: SliceSource, units: np.ndarray) -> Marginal:
         by_unit: dict[int, list[float]] = {int(u): [] for u in units}
         for o in source.observations:
             if o.unit in by_unit:
                 by_unit[o.unit].append(o.value)
         read = [self._of(np.array(by_unit[int(u)])) for u in units]
-        return Band(centre=np.array([r[0] for r in read]), lo=np.array([r[1] for r in read]),
+        return Marginal(centre=np.array([r[0] for r in read]), lo=np.array([r[1] for r in read]),
                     hi=np.array([r[2] for r in read]), notes=tuple(r[3] for r in read))
 
     def _of(self, v: np.ndarray) -> tuple[float, float, float, str]:
@@ -317,64 +307,6 @@ class Observed:
             return m, math.nan, math.nan, "one observation: no interval"
         half = t_quantile((1 + self.level) / 2, dof=len(v) - 1) * float(v.std(ddof=1)) / math.sqrt(len(v))
         return m, m - half, m + half, ""
-
-
-def t_quantile(p: float, *, dof: int) -> float:
-    """Student's t quantile at `p` with `dof` degrees of freedom, without scipy: the upper tail is half a regularized
-    incomplete beta function, I_{dof/(dof+t^2)}(dof/2, 1/2), inverted by bisection to the last bit."""
-    if not 0.0 < p < 1.0 or dof < 1:
-        raise ValueError(f"a t quantile needs p in (0, 1) and at least one degree of freedom, got p={p}, dof={dof}")
-    if p < 0.5:
-        return -t_quantile(1.0 - p, dof=dof)
-    tail = 1.0 - p
-    lo, hi = 0.0, 1.0
-    while _t_upper(hi, dof) > tail:
-        lo, hi = hi, 2.0 * hi
-    while True:
-        mid = (lo + hi) / 2
-        if mid in (lo, hi):
-            return mid
-        if _t_upper(mid, dof) > tail:
-            lo = mid
-        else:
-            hi = mid
-
-
-def _t_upper(t: float, dof: int) -> float:
-    """P(T > t) for t >= 0."""
-    return 0.5 * _beta_regularized(dof / 2, 0.5, dof / (dof + t * t))
-
-
-def _beta_regularized(a: float, b: float, x: float) -> float:
-    """I_x(a, b) by its continued fraction (Numerical Recipes' betacf, Lentz's method), on the side where it
-    converges fast."""
-    if x <= 0.0:
-        return 0.0
-    if x >= 1.0:
-        return 1.0
-    front = math.exp(math.lgamma(a + b) - math.lgamma(a) - math.lgamma(b) + a * math.log(x) + b * math.log1p(-x))
-    if x < (a + 1) / (a + b + 2):
-        return front * _beta_fraction(a, b, x) / a
-    return 1.0 - front * _beta_fraction(b, a, 1.0 - x) / b
-
-
-def _beta_fraction(a: float, b: float, x: float) -> float:
-    tiny = 1e-300
-
-    def nonzero(v: float) -> float:
-        return tiny if abs(v) < tiny else v
-
-    c, d = 1.0, 1.0 / nonzero(1.0 - (a + b) * x / (a + 1))
-    h = d
-    for m in range(1, 1000):
-        for aa in (m * (b - m) * x / ((a + 2 * m - 1) * (a + 2 * m)),
-                   -(a + m) * (a + b + m) * x / ((a + 2 * m) * (a + 2 * m + 1))):
-            d = 1.0 / nonzero(1.0 + aa * d)
-            c = nonzero(1.0 + aa / c)
-            h *= d * c
-        if abs(d * c - 1.0) < 1e-16:
-            return h
-    raise ArithmeticError(f"the incomplete beta fraction did not converge (a={a}, b={b}, x={x})")
 
 
 def _identity(v: np.ndarray) -> np.ndarray:
@@ -571,12 +503,12 @@ def carry(display: Display, arrays: Sequence[np.ndarray]) -> Carried:
     return Carried(arrays=tuple(out), decreasing=bool(len(steps) and np.all(steps <= 0) and np.any(steps < 0)))
 
 
-def _display(spec: Display, band: Band, points: np.ndarray) -> tuple[Band, np.ndarray]:
+def _display(spec: Display, band: Marginal, points: np.ndarray) -> tuple[Marginal, np.ndarray]:
     """The band and points carried to the display scale (`carry`), a decreasing transform's ends swapped."""
     (centre, lo, hi, shown), decreasing = carry(spec, [band.centre, band.lo, band.hi, points])
     if decreasing:
         lo, hi = hi, lo
-    return Band(centre=centre, lo=lo, hi=hi, notes=band.notes), shown
+    return Marginal(centre=centre, lo=lo, hi=hi, notes=band.notes), shown
 
 
 def take(source: SliceSource, spec: Slice) -> SliceTable:

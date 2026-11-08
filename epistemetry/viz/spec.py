@@ -35,7 +35,7 @@ from typing import Protocol
 
 from epistemetry.stats.checks import BoundOnZ, DriftOfZ
 from epistemetry.stats.records import revive
-from epistemetry.viz import forecast
+from epistemetry.viz import compose, forecast
 from epistemetry.viz.forecast import (Along, Arrival, Calibration, CalibrationTable, ForecastSource, OnScale,
                                       Standardized, View, XAxis)
 from epistemetry.viz.html import Html
@@ -308,34 +308,34 @@ def overlay(spec: Mapping[str, object], flags: Mapping[str, object]) -> dict[str
     return out
 
 
-def renderer_for(out: Path, *, title: str | None, y_label: str | None) -> Renderer:
+def renderer_for(out: Path) -> Renderer:
     """The renderer the output's suffix names: `.html` the page, `.pdf` or `.svg` the paper's figure (the `viz`
     extra's matplotlib, imported only here)."""
     suffix = out.suffix.lower()
     if suffix == ".html":
-        return Html(title=title, y_label=y_label)
+        return Html()
     if suffix in (".pdf", ".svg"):
         from epistemetry.viz.mpl import Mpl
-        return Mpl(title=title, y_label=y_label)
+        return Mpl()
     raise ValueError(f"{out.name}: a figure is .html, .pdf or .svg")
 
 
 def draw(source: SliceSource, plot: Plot) -> SliceTable:
     """A slice's figure and its table's CSV beside it (`<stem>.csv`); the table returned."""
-    renderer = renderer_for(plot.out, title=plot.title, y_label=plot.y_label)
+    renderer = renderer_for(plot.out)
     table = take(source, plot.slice)
     plot.out.parent.mkdir(parents=True, exist_ok=True)
-    renderer.slice(table, plot.out)
+    renderer.draw(compose.slice(table, title=plot.title, y_label=plot.y_label), plot.out)
     write_csv(table, plot.out.with_suffix(".csv"))
     return table
 
 
 def draw_calibration(source: ForecastSource, plot: CalibrationPlot) -> CalibrationTable:
     """A calibration view's figure and its table's CSV beside it (`<stem>.csv`); the table returned."""
-    renderer = renderer_for(plot.out, title=plot.title, y_label=plot.y_label)
+    renderer = renderer_for(plot.out)
     table = forecast.take(source, plot.calibration)
     plot.out.parent.mkdir(parents=True, exist_ok=True)
-    renderer.calibration(table, plot.out)
+    renderer.draw(compose.calibration(table, title=plot.title, y_label=plot.y_label), plot.out)
     forecast.write_csv(table, plot.out.with_suffix(".csv"))
     return table
 

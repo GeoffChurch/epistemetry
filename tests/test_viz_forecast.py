@@ -17,6 +17,7 @@ import numpy as np
 import pytest
 
 from epistemetry import viz
+from epistemetry.viz import compose
 from epistemetry.design.decide import LevelSet, recorded
 from epistemetry.design.escalate import (CalibrationDrift, DecisionChange, Outcome, RiskRise, SettledFlip, Surprise,
                                          outcome)
@@ -24,9 +25,10 @@ from epistemetry.stats.belief import LinearGaussian
 from epistemetry.stats.checks import BoundOnZ, DriftOfZ
 from epistemetry.viz.cli import main
 from epistemetry.viz.forecast import (Along, Arrival, Calibration, CalibrationTable, Forecast, Forecasts,
-                                      GaussianPredictive, OnScale, Standardized, rows, rules_of, running_rms, take,
+                                      GaussianPredictive, OnScale, Standardized, rows, rules_of, take,
                                       write_csv)
-from epistemetry.viz.html import Html, calibration_page
+from epistemetry.viz.html import Html, page
+from epistemetry.viz.readings import running_rms
 from epistemetry.viz.slice import IDENTITY, Display, Linear
 from epistemetry.viz.spec import CalibrationPlot, make_calibration, parse
 from tests.test_viz_html import _parsed
@@ -268,7 +270,7 @@ def _table() -> CalibrationTable:
 def test_the_page_holds_every_series_mark_and_running_point(tmp_path: Path) -> None:
     table = _table()
     path = tmp_path / "z.html"
-    Html(title=None, y_label=None).calibration(table, path)
+    Html().draw(compose.calibration(table, title=None, y_label=None), path)
     html = path.read_text()
     c = _parsed(html)
     assert [a["data-series"] for t, a in c.tags if t == "span" and "data-series" in a] == ["a", "b", "chance"]
@@ -291,7 +293,7 @@ def test_the_page_holds_every_series_mark_and_running_point(tmp_path: Path) -> N
 
 def test_each_observations_hover_holds_its_attributes() -> None:
     table = _table()
-    c = _parsed(calibration_page(table, title="z", y_label=None))
+    c = _parsed(page(compose.calibration(table, title="z", y_label=None)))
     tips = {int(a["data-order"] or ""): a["data-tip"] or "" for t, a in c.tags if t == "circle" and
             a.get("class") == "pt"}
     for r in table.rows:
@@ -302,7 +304,7 @@ def test_the_page_on_scale_draws_each_interval_and_error_bar() -> None:
     source = Forecasts(forecasts=[_forecast(k, float(k), mean=0.5 * k, var=1.0, measurement_var=float(k % 2))
                                   for k in range(6)])
     table = take(source, _spec(view=OnScale(level=0.9, display=IDENTITY), rules=()))
-    c = _parsed(calibration_page(table, title=None, y_label=None))
+    c = _parsed(page(compose.calibration(table, title=None, y_label=None)))
     assert sum(1 for t, a in c.tags if t == "line" and a.get("class") == "bar") == 6
     assert sum(1 for t, a in c.tags if t == "line" and a.get("class") == "err") == 3
     assert not [a for t, a in c.tags if a.get("class") in ("mark", "guide-band")]
@@ -328,15 +330,15 @@ def test_the_figure_renders_as_pdf_and_svg(tmp_path: Path) -> None:
     pytest.importorskip("matplotlib")
     from epistemetry.viz.mpl import Mpl
     from epistemetry.viz.style import LIGHT, REFERENCE_LIGHT
-    Mpl(title="z", y_label=None).calibration(_table(), tmp_path / "z.pdf")
+    Mpl().draw(compose.calibration(_table(), title="z", y_label=None), tmp_path / "z.pdf")
     assert (tmp_path / "z.pdf").read_bytes().startswith(b"%PDF")
-    Mpl(title=None, y_label=None).calibration(_table(), tmp_path / "z.svg")
+    Mpl().draw(compose.calibration(_table(), title=None, y_label=None), tmp_path / "z.svg")
     svg = (tmp_path / "z.svg").read_text().lower()
     assert all(c in svg for c in (LIGHT[0], LIGHT[1], REFERENCE_LIGHT)) and LIGHT[2] not in svg
     source = Forecasts(forecasts=[_forecast(k, float(k), mean=0.5 * k, var=1.0, measurement_var=float(k % 2))
                                   for k in range(6)])
     on_scale = take(source, _spec(view=OnScale(level=0.9, display=IDENTITY), rules=()))
-    Mpl(title=None, y_label="P@1").calibration(on_scale, tmp_path / "v.pdf")
+    Mpl().draw(compose.calibration(on_scale, title=None, y_label="P@1"), tmp_path / "v.pdf")
     assert (tmp_path / "v.pdf").stat().st_size > 1000
 
 

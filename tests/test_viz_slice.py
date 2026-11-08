@@ -14,7 +14,8 @@ import scipy.stats
 
 from epistemetry.stats.belief import LinearGaussian
 from epistemetry.viz.slice import (IDENTITY, Credible, Display, Draws, Linear, Log2, Moments, Observation, Observed,
-                                   Predictive, Slice, Source, SliceTable, t_quantile, take, write_csv)
+                                   Predictive, Slice, Source, SliceTable, take, write_csv)
+from epistemetry.viz.readings import t_quantile
 
 ARMS, SIZES, VENUES = ("b", "a"), ("1", "2", "4", "8"), ("p", "q")
 UNITS = tuple({"arm": arm, "size": size, "venue": venue, "V": "5000"}

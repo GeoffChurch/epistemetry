@@ -10,9 +10,11 @@ from pathlib import Path
 
 import pytest
 
+from epistemetry.viz import compose
+from epistemetry.viz.compose import colour
 from epistemetry.viz.html import Html, page
 from epistemetry.viz.slice import Line, Point, SliceTable
-from epistemetry.viz.style import DARK, LIGHT, colour
+from epistemetry.viz.style import DARK, LIGHT
 
 
 def _line(facet: str, series: str, level: str, centre: float, *, measured: bool = True,
@@ -64,7 +66,7 @@ def _parsed(html: str) -> _Collect:
 def test_the_page_holds_every_series_in_its_legend_and_panels(tmp_path: Path) -> None:
     table = _table()
     path = tmp_path / "f.html"
-    Html(title=None, y_label=None).slice(table, path)
+    Html().draw(compose.slice(table, title=None, y_label=None), path)
     c = _parsed(path.read_text())
     legend = [a["data-series"] for t, a in c.tags if t == "span" and "data-series" in a]
     assert legend == ["cap90", "pm100", "chance"]
@@ -76,19 +78,19 @@ def test_the_page_holds_every_series_in_its_legend_and_panels(tmp_path: Path) ->
 
 
 def test_every_panel_is_well_formed_svg() -> None:
-    html = page(_table(), title="t", y_label="P@1 (%)")
+    html = page(compose.slice(_table(), title="t", y_label="P@1 (%)"))
     for chunk in html.split("<svg viewBox=\"0 0 400")[1:]:
         ET.fromstring("<svg viewBox=\"0 0 400" + chunk.split("</svg>")[0] + "</svg>")
 
 
 def test_nothing_is_fetched() -> None:
-    c = _parsed(page(_table(), title=None, y_label=None))
+    c = _parsed(page(compose.slice(_table(), title=None, y_label=None)))
     assert not [a for _, a in c.tags if "src" in a or ("href" in a and a["href"])]
     assert ("script", {}) in c.tags
 
 
 def test_the_palette_is_both_themes_by_level_and_references_are_apart() -> None:
-    html = page(_table(), title=None, y_label=None)
+    html = page(compose.slice(_table(), title=None, y_label=None))
     for light, dark in zip(LIGHT, DARK, strict=True):
         assert light in html and dark in html
     assert "prefers-color-scheme: dark" in html
@@ -106,7 +108,7 @@ def test_the_palette_is_both_themes_by_level_and_references_are_apart() -> None:
 
 def test_hover_and_the_table_view_hold_every_row() -> None:
     table = _table()
-    c = _parsed(page(table, title=None, y_label=None))
+    c = _parsed(page(compose.slice(table, title=None, y_label=None)))
     tips = [a["data-tip"] for _, a in c.tags if "data-tip" in a]
     assert len(tips) == len(table.lines) + len(table.points)
     assert any("no observation measured it" in (t or "") for t in tips)

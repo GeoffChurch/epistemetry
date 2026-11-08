@@ -51,6 +51,7 @@ from epistemetry._shape import Float
 from epistemetry._values import ByValue
 from epistemetry.stats.checks import BoundOnZ, DriftOfZ
 from epistemetry.stats.records import Recordable
+from epistemetry.viz.readings import running_rms, score
 from epistemetry.viz.slice import (Coordinate, Display, carry, check_cut, check_level, check_palette, keeps,
                                    number_text, series_order, sort_panels)
 
@@ -571,16 +572,6 @@ def _attributes(f: Forecast, spec: Calibration) -> tuple[str, ...]:
     return tuple(a for a in (spec.series, *spec.facets, *spec.x.attributes) if a not in f.attributes)
 
 
-def running_rms(z: Float[np.ndarray, "k"], *, window: int) -> Float[np.ndarray, "k"]:
-    """The root mean square of each window of `window` consecutive z's, ending at each z (NaN before the window is
-    full), computed as `CalibrationDrift.reading` computes it, so the two agree to the bit."""
-    out = np.full(z.shape, np.nan)
-    for i in range(window - 1, len(z)):
-        recent = z[i - window + 1:i + 1]
-        out[i] = float(np.sqrt(np.mean(recent ** 2)))
-    return out
-
-
 def take(source: ForecastSource, spec: Calibration) -> CalibrationTable:
     """The calibration view's table: every forecast the spec keeps, standardized, shown by its view, and marked by
     its rules, panel by panel in arrival order."""
@@ -605,11 +596,9 @@ def take(source: ForecastSource, spec: Calibration) -> CalibrationTable:
     if not kept:
         raise ValueError("the spec keeps no forecast of the source")
 
-    value = np.array([f.value for f in kept], dtype=float)
-    mean = np.array([f.predictive.mean for f in kept], dtype=float)
-    var = np.array([f.predictive.var for f in kept], dtype=float)
-    measurement_var = np.array([f.measurement_var for f in kept], dtype=float)
-    z = (value - mean) / np.sqrt(var + measurement_var)
+    scored = score(value=[f.value for f in kept], mean=[f.predictive.mean for f in kept],
+                   var=[f.predictive.var for f in kept], measurement_var=[f.measurement_var for f in kept])
+    value, mean, var, measurement_var, z = scored.value, scored.mean, scored.var, scored.measurement_var, scored.z
     shown = spec.view.show(value=value, mean=mean, var=var, measurement_var=measurement_var, z=z)
 
     facet = [tuple(f.attributes[a] for a in spec.facets) for f in kept]

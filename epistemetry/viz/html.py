@@ -1,216 +1,263 @@
-"""A table as one self-contained HTML page (the slices spec §1.2; the calibration views spec §7.4): inline SVG and a
-few lines of script, nothing fetched, so the page opens anywhere and keeps.
+"""A composition of marks (`epistemetry.viz.marks`) as one self-contained HTML page (the slices spec §1.2; the
+calibration views spec §7.4; the categories spec §0): inline SVG and a few lines of script, nothing fetched, so the
+page opens anywhere and keeps.
 
-A slice: small multiples, one panel per facet combination on shared axes; each series its interval as a band and its
-centre as a line, dotted across a unit no observation measured, a lone unit's interval as a bar; the observations as
-points; references grey and dashed.
-
-A calibration view: the same grid; each observation a point coloured by its series, over the view's fixed band (+-1)
-and dashed lines (+-2) on z, or over its predictive interval with its own error bar on the value's scale; the rules'
-lines, and each observation a rule is met on ringed; under each panel, the running rms with its lines and the points
-past them marked, and beside it the note that observations chosen together are correlated.
-
-Hovering a unit, a point or an observation says its numbers (an observation's attributes among them); a button shows
-the table itself (the CSV's rows). Light and dark follow the reader's `prefers-color-scheme`.
+Each mark is drawn here once, whichever figure it is of (`epistemetry.viz.compose`): a panel's plots as SVG, a
+series' marks in a group coloured by its place in the palette through CSS, an item's tags as data attributes (hover
+reads `data-tip`). Hovering says an item's numbers; a button shows the table itself (the CSV's rows). Light and dark
+follow the reader's `prefers-color-scheme`.
 """
 from __future__ import annotations
 
 import json
 import math
+from collections.abc import Mapping
 from dataclasses import dataclass
 from html import escape
 from pathlib import Path
+from typing import assert_never
 
-from epistemetry.viz.forecast import CORRELATED, CalibrationTable, ForecastRow, drift_note
-from epistemetry.viz.forecast import header as calibration_header
-from epistemetry.viz.forecast import rows as calibration_rows
-from epistemetry.viz.slice import Line, SliceTable
-from epistemetry.viz.slice import header as slice_header
-from epistemetry.viz.slice import rows as slice_rows
-from epistemetry.viz.style import (DARK, LIGHT, REFERENCE_DARK, REFERENCE_LIGHT, Axis, Cut, calibration_note,
-                                   calibration_x_axis, calibration_y_axis, colour, columns, drawn, legend_note,
-                                   panel_title, rms_axis, runs, series_lines, x_axis, y_axis)
+from epistemetry.viz.marks import (Band, Bars, Diagonal, Drawing, Drawn, Entry, ErrorBars, Legend, Levels, Line,
+                                   Mark, Panel, Plot, Points, Series, Spans, Texts, Tiles, Trace)
+from epistemetry.viz.style import DARK, LIGHT, REFERENCE_DARK, REFERENCE_LIGHT
 
-#: A panel's drawing size in SVG units, the running rms's strip's height, and their margins: left, right, top, bottom.
-WIDTH, HEIGHT, STRIP = 400.0, 260.0, 130.0
+#: A main panel's drawing size in SVG units, and its margins: left (at least; wider for long tick labels), right, top,
+#: bottom.
+WIDTH, HEIGHT = 400.0, 260.0
 LEFT, RIGHT, TOP, BOTTOM = 52.0, 12.0, 10.0, 36.0
 
 
 @dataclass(frozen=True, kw_only=True)
 class Html:
-    """The page. `title` and `y_label` are cosmetic: None for a heading of the series, and for the display's name (a
-    calibration view's own label: z, or the display's name)."""
+    """The page."""
 
-    title: str | None
-    y_label: str | None
-
-    def slice(self, table: SliceTable, path: Path) -> None:
-        path.write_text(page(table, title=self.title, y_label=self.y_label))
-
-    def calibration(self, table: CalibrationTable, path: Path) -> None:
-        path.write_text(calibration_page(table, title=self.title, y_label=self.y_label))
+    def draw(self, drawing: Drawing, path: Path) -> None:
+        path.write_text(page(drawing))
 
 
-def _class(table: Cut, series: str) -> str:
-    k = colour(table, series)
-    return "ref" if k is None else f"s{k}"
+#: Each point style's class and radius, its marked variant's (a trace's points the drift rule is met on), and its own
+#: inline style (the series' colour is the group's `color`).
+_POINT = {"observation": ("pt", "3", "pt", "3", ""), "forecast": ("pt", "3.5", "pt", "3.5", ""),
+          "ring": ("mark", "7", "mark", "7", ""), "hover": ("hit", "7", "hit", "7", ""),
+          "trace": ("rms-pt", "2.5", "rms-pt marked", "4", ""),
+          "estimate": ("est", "4", "est", "4", ' style="fill: currentColor"'),
+          "extrapolated": ("est hollow", "4", "est hollow", "4",
+                           ' style="fill: var(--bg); stroke: currentColor; stroke-width: 1.5"')}
+_BAR = {"interval": "bar", "error": "err"}
+#: Each reference line style's class, and the class of the group a labelled one is drawn in.
+_LEVEL = {"guide": ("guide", "guide"), "unit": ("one", "one"), "bound": ("bound-line", "bound")}
 
 
-def _fmt(v: float) -> str:
-    return "none" if math.isnan(v) else f"{v:.4g}"
-
-
-def _tip(table: SliceTable, ln: Line) -> str:
-    where = ", ".join(x for x in (panel_title(table, ln.facet), f"{table.series}={ln.series}",
-                                  f"{table.x}={ln.level}") if x)
-    ends = f" [{_fmt(ln.lo)}, {_fmt(ln.hi)}]" if math.isfinite(ln.lo) else ""
-    notes = [n for n in (ln.note, "" if ln.measured else "no observation measured it") if n]
-    return f"{where}: {_fmt(ln.centre)}{ends}" + (f" ({'; '.join(dict.fromkeys(notes))})" if notes else "")
+def _tags(tags: Mapping[str, str]) -> str:
+    return "".join(f' data-{k}="{escape(v)}"' for k, v in tags.items())
 
 
 class _Frame:
-    """A panel's mapping from data to SVG coordinates, in a drawing `height` units tall."""
+    """A plot's mapping from data to SVG coordinates, in a drawing `width` units wide and `height` tall, its left
+    margin wide enough for its y ticks' labels."""
 
-    def __init__(self, x: Axis, y: Axis, *, height: float) -> None:
-        self.x, self.y, self.height = x, y, height
+    def __init__(self, plot: Plot, *, width: float) -> None:
+        self.x, self.y = plot.x, plot.y
+        self.width, self.height = width, HEIGHT * plot.height
+        self.left = max(LEFT, 10.0 + 6.0 * max((len(t.text) for t in plot.y.ticks), default=0))
 
     def px(self, v: float) -> float:
-        return LEFT + (v - self.x.lo) / (self.x.hi - self.x.lo) * (WIDTH - LEFT - RIGHT)
+        return self.left + (v - self.x.lo) / (self.x.hi - self.x.lo) * (self.width - self.left - RIGHT)
 
     def py(self, v: float) -> float:
         return self.height - BOTTOM - (v - self.y.lo) / (self.y.hi - self.y.lo) * (self.height - TOP - BOTTOM)
 
     def across(self, v: float, cls: str) -> str:
-        """A horizontal line at `v` across the panel."""
+        """A horizontal line at `v` across the plot."""
         y = self.py(v)
-        return f'<line class="{cls}" x1="{LEFT:g}" x2="{WIDTH - RIGHT:g}" y1="{y:.2f}" y2="{y:.2f}"/>'
+        return f'<line class="{cls}" x1="{self.left:g}" x2="{self.width - RIGHT:g}" y1="{y:.2f}" y2="{y:.2f}"/>'
+
+    def upright(self, v: float, cls: str) -> str:
+        """A vertical line at `v` up the plot."""
+        x = self.px(v)
+        return f'<line class="{cls}" x1="{x:.2f}" x2="{x:.2f}" y1="{TOP:g}" y2="{self.height - BOTTOM:g}"/>'
 
 
-def _axes(f: _Frame, *, label: str, x_label: str, y_label: str) -> list[str]:
-    """A panel's opening tag, its grid and ticks, the x axis and both labels."""
-    out = [f'<svg viewBox="0 0 {WIDTH:g} {f.height:g}" role="img" aria-label="{escape(label)}">']
+def _axes(f: _Frame, plot: Plot) -> list[str]:
+    """A plot's opening tag, its grid and ticks, the x axis and both labels."""
+    out = [f'<svg viewBox="0 0 {f.width:g} {f.height:g}" role="img" aria-label="{escape(plot.label)}">']
     for v, text in f.y.ticks:
-        out.append(f.across(v, "rule") + f'<text class="tick" x="{LEFT - 6:g}" y="{f.py(v) + 4:.2f}" '
-                   f'text-anchor="end">{escape(text)}</text>')
+        out.append((f.across(v, "rule") if f.y.grid else "") + f'<text class="tick" x="{f.left - 6:g}" '
+                   f'y="{f.py(v) + 4:.2f}" text-anchor="end">{escape(text)}</text>')
     for v, text in f.x.ticks:
-        out.append(f'<text class="tick" x="{f.px(v):.2f}" y="{f.height - BOTTOM + 16:g}" text-anchor="middle">'
-                   f'{escape(text)}</text>')
-    out.append(f'<line class="axis" x1="{LEFT:g}" x2="{WIDTH - RIGHT:g}" y1="{f.height - BOTTOM:g}" '
+        out.append((f.upright(v, "rule") if f.x.grid else "") + f'<text class="tick" x="{f.px(v):.2f}" '
+                   f'y="{f.height - BOTTOM + 16:g}" text-anchor="middle">{escape(text)}</text>')
+    out.append(f'<line class="axis" x1="{f.left:g}" x2="{f.width - RIGHT:g}" y1="{f.height - BOTTOM:g}" '
                f'y2="{f.height - BOTTOM:g}"/>')
-    out.append(f'<text class="label" x="{(LEFT + WIDTH - RIGHT) / 2:g}" y="{f.height - 4:g}" text-anchor="middle">'
-               f'{escape(x_label)}</text>')
+    out.append(f'<text class="label" x="{(f.left + f.width - RIGHT) / 2:g}" y="{f.height - 4:g}" '
+               f'text-anchor="middle">{escape(plot.x_label)}</text>')
     out.append(f'<text class="label" transform="translate(12 {(TOP + f.height - BOTTOM) / 2:g}) rotate(-90)" '
-               f'text-anchor="middle">{escape(y_label)}</text>')
+               f'text-anchor="middle">{escape(plot.y_label)}</text>')
     return out
 
 
-def _panel(table: SliceTable, facet: tuple[str, ...], f: _Frame, y_label: str) -> str:
-    out = _axes(f, label=panel_title(table, facet), x_label=table.x, y_label=y_label)
-    for series, lines in series_lines(table, facet):
-        out.append(f'<g class="series {_class(table, series)}" data-series="{escape(series)}">')
-        for run in runs(lines, band=True):
-            if len(run) == 1:
-                ln = run[0]
-                out.append(f'<line class="bar" x1="{f.px(ln.x):.2f}" x2="{f.px(ln.x):.2f}" '
-                           f'y1="{f.py(ln.lo):.2f}" y2="{f.py(ln.hi):.2f}"/>')
-                continue
-            upper = [f"{f.px(ln.x):.2f},{f.py(ln.hi):.2f}" for ln in run]
-            lower = [f"{f.px(ln.x):.2f},{f.py(ln.lo):.2f}" for ln in reversed(run)]
-            out.append(f'<polygon class="band" points="{" ".join(upper + lower)}"/>')
-        for run in runs(lines, band=False):
-            solid: list[str] = []
-            dotted: list[str] = []
-            for a, b in zip(run, run[1:], strict=False):
-                seg = f"M{f.px(a.x):.2f} {f.py(a.centre):.2f}L{f.px(b.x):.2f} {f.py(b.centre):.2f}"
-                (solid if a.measured and b.measured else dotted).append(seg)
-            if solid:
-                out.append(f'<path class="line" d="{"".join(solid)}"/>')
-            if dotted:
-                out.append(f'<path class="line dotted" d="{"".join(dotted)}"/>')
-            if len(run) == 1:
-                ln = run[0]
-                out.append(f'<rect class="lone" x="{f.px(ln.x) - 3:.2f}" y="{f.py(ln.centre) - 3:.2f}" '
-                           f'width="6" height="6"/>')
-        for ln in lines:
-            if math.isfinite(ln.centre):
-                out.append(f'<circle class="hit" cx="{f.px(ln.x):.2f}" cy="{f.py(ln.centre):.2f}" r="7" '
-                           f'data-tip="{escape(_tip(table, ln))}"/>')
-        for p in table.points:
-            if p.facet == facet and p.series == series and math.isfinite(p.value):
-                tip = f"{table.series}={p.series}, {table.x}={p.level}: {_fmt(p.value)}" + (
-                    f" ({p.label})" if p.label else "")
-                out.append(f'<circle class="pt" cx="{f.px(p.x):.2f}" cy="{f.py(p.value):.2f}" r="3" '
-                           f'data-tip="{escape(tip)}"/>')
-        out.append("</g>")
-    out.append("</svg>")
-    return "".join(out)
+def _points(f: _Frame, m: Points) -> list[str]:
+    cls, r, marked_cls, marked_r, style = _POINT[m.style]
+    return [f'<circle class="{marked_cls if d.marked else cls}" cx="{f.px(d.x):.2f}" cy="{f.py(d.y):.2f}" '
+            f'r="{marked_r if d.marked else r}"{style}{_tags(d.tags)}/>' for d in m.items]
 
 
-def _forecast_tip(table: CalibrationTable, r: ForecastRow) -> str:
-    where = ", ".join(x for x in (panel_title(table, r.facet), f"{table.series}={r.series}", f"order {r.order}",
-                                  f"batch {r.batch}") if x)
-    numbers = (f"value {_fmt(r.value)}, predictive mean {_fmt(r.mean)}, variance {_fmt(r.var)}, measurement "
-               f"variance {_fmt(r.measurement_var)}, z {_fmt(r.z)}")
-    marks = f"; met: {', '.join(r.marks)}" if r.marks else ""
-    return f"{where}: {numbers}{marks}" + (f" ({r.label})" if r.label else "")
+def _error_bars(f: _Frame, m: ErrorBars) -> list[str]:
+    cls = _BAR[m.style]
+    out = []
+    for b in m.items:
+        dotted = " dotted" if b.dotted else ""
+        if m.orientation == "upright":
+            x = f.px(b.at)
+            bar = (f'<line class="{cls}{dotted}" x1="{x:.2f}" x2="{x:.2f}" y1="{f.py(b.lo):.2f}" '
+                   f'y2="{f.py(b.hi):.2f}"/>')
+            if math.isfinite(b.centre):
+                bar += (f'<line class="centre" x1="{x - 4:.2f}" x2="{x + 4:.2f}" y1="{f.py(b.centre):.2f}" '
+                        f'y2="{f.py(b.centre):.2f}"/>')
+        else:
+            y = f.py(b.at)
+            bar = (f'<line class="{cls}{dotted}" x1="{f.px(b.lo):.2f}" x2="{f.px(b.hi):.2f}" y1="{y:.2f}" '
+                   f'y2="{y:.2f}"/>')
+            if math.isfinite(b.centre):
+                bar += (f'<line class="centre" x1="{f.px(b.centre):.2f}" x2="{f.px(b.centre):.2f}" '
+                        f'y1="{y - 4:.2f}" y2="{y + 4:.2f}"/>')
+        out.append(bar)
+    return out
 
 
-def _calibration_panel(table: CalibrationTable, facet: tuple[str, ...], f: _Frame, y_label: str) -> str:
-    out = _axes(f, label=panel_title(table, facet), x_label=table.x, y_label=y_label)
-    if table.band is not None:
-        top, bottom = f.py(table.band.hi), f.py(table.band.lo)
-        out.append(f'<rect class="guide-band" x="{LEFT:g}" y="{top:.2f}" width="{WIDTH - LEFT - RIGHT:g}" '
-                   f'height="{bottom - top:.2f}"/>')
-    out += [f.across(v, "guide") for v in table.dashed]
-    for b in table.bounds:
-        out.append(f'<g class="bound" data-rule="{escape(b.rule)}">{f.across(b.at, "bound-line")}'
-                   f'<text class="tick" x="{WIDTH - RIGHT:g}" y="{f.py(b.at) - 3:.2f}" text-anchor="end">'
-                   f'{escape(b.rule)}</text></g>')
-    for series in drawn(table):
-        rows = [r for r in table.rows if r.facet == facet and r.series == series]
-        if not rows:
+def _band(f: _Frame, m: Band) -> list[str]:
+    out = []
+    for run in m.runs:
+        if len(run) == 1:
+            a = run[0]
+            out.append(f'<line class="bar" x1="{f.px(a.x):.2f}" x2="{f.px(a.x):.2f}" y1="{f.py(a.lo):.2f}" '
+                       f'y2="{f.py(a.hi):.2f}"/>')
             continue
-        out.append(f'<g class="series {_class(table, series)}" data-series="{escape(series)}">')
-        for r in rows:
-            x = f.px(r.x)
-            if math.isfinite(r.lo) and math.isfinite(r.hi):
-                out.append(f'<line class="bar" x1="{x:.2f}" x2="{x:.2f}" y1="{f.py(r.lo):.2f}" '
-                           f'y2="{f.py(r.hi):.2f}"/><line class="centre" x1="{x - 4:.2f}" x2="{x + 4:.2f}" '
-                           f'y1="{f.py(r.centre):.2f}" y2="{f.py(r.centre):.2f}"/>')
-            if math.isfinite(r.bar_lo) and math.isfinite(r.bar_hi):
-                out.append(f'<line class="err" x1="{x:.2f}" x2="{x:.2f}" y1="{f.py(r.bar_lo):.2f}" '
-                           f'y2="{f.py(r.bar_hi):.2f}"/>')
-            out.append(f'<circle class="pt" cx="{x:.2f}" cy="{f.py(r.y):.2f}" r="3.5" data-order="{r.order}" '
-                       f'data-tip="{escape(_forecast_tip(table, r))}"/>')
-            if r.marks:
-                out.append(f'<circle class="mark" cx="{x:.2f}" cy="{f.py(r.y):.2f}" r="7" data-order="{r.order}" '
-                           f'data-marks="{escape("; ".join(r.marks))}"/>')
-        out.append("</g>")
-    out.append("</svg>")
-    return "".join(out)
+        upper = [f"{f.px(a.x):.2f},{f.py(a.hi):.2f}" for a in run]
+        lower = [f"{f.px(a.x):.2f},{f.py(a.lo):.2f}" for a in reversed(run)]
+        out.append(f'<polygon class="band" points="{" ".join(upper + lower)}"/>')
+    return out
 
 
-def _rms_strip(table: CalibrationTable, facet: tuple[str, ...], f: _Frame) -> str:
-    """The panel's running rms, under it: the curve, 1 and the drift's lines, and the points past them marked."""
-    if table.drift is None:
-        return ""
-    d = table.drift
-    out = _axes(f, label=f"{panel_title(table, facet)} running rms", x_label=table.x,
-                y_label=f"rms, last {d.window}")
-    out += [f.across(1.0, "one"), f.across(d.upper, "guide"), f.across(d.lower, "guide")]
-    points = [q for q in table.running if q.facet == facet]
-    if points:
-        path = "".join(f"{'L' if k else 'M'}{f.px(q.x):.2f} {f.py(q.rms):.2f}" for k, q in enumerate(points))
-        out.append(f'<g class="rms" data-rule="{escape(d.rule)}"><path class="rms-line" d="{path}"/>')
-        for q in points:
-            tip = (", ".join(x for x in (panel_title(table, facet), f"order {q.order}") if x)
-                   + f": rms of the last {d.window} z's {_fmt(q.rms)}" + (f"; met: {d.rule}" if q.marked else ""))
-            out.append(f'<circle class="{"rms-pt marked" if q.marked else "rms-pt"}" cx="{f.px(q.x):.2f}" '
-                       f'cy="{f.py(q.rms):.2f}" r="{4 if q.marked else 2.5}" data-order="{q.order}" '
-                       f'data-tip="{escape(tip)}"/>')
-        out.append("</g>")
-    out.append("</svg>")
-    return "".join(out)
+def _line(f: _Frame, m: Line) -> list[str]:
+    out = []
+    for run in m.runs:
+        if m.style == "trace":
+            path = "".join(f"{'L' if k else 'M'}{f.px(v.x):.2f} {f.py(v.y):.2f}" for k, v in enumerate(run))
+            out.append(f'<path class="rms-line" d="{path}"/>')
+            continue
+        solid: list[str] = []
+        dotted: list[str] = []
+        for a, b in zip(run, run[1:], strict=False):
+            seg = f"M{f.px(a.x):.2f} {f.py(a.y):.2f}L{f.px(b.x):.2f} {f.py(b.y):.2f}"
+            (dotted if a.dotted or b.dotted else solid).append(seg)
+        if solid:
+            out.append(f'<path class="line" d="{"".join(solid)}"/>')
+        if dotted:
+            out.append(f'<path class="line dotted" d="{"".join(dotted)}"/>')
+        if len(run) == 1:
+            v = run[0]
+            out.append(f'<rect class="lone" x="{f.px(v.x) - 3:.2f}" y="{f.py(v.y) - 3:.2f}" width="6" height="6"/>')
+    return out
+
+
+def _levels(f: _Frame, m: Levels) -> list[str]:
+    cls, group = _LEVEL[m.style]
+    out = []
+    for lv in m.items:
+        line = f.across(lv.at, cls) if m.orientation == "across" else f.upright(lv.at, cls)
+        if not lv.label:
+            out.append(line)
+            continue
+        at = (f'x="{f.width - RIGHT:g}" y="{f.py(lv.at) - 3:.2f}"' if m.orientation == "across" else
+              f'x="{f.px(lv.at) - 3:.2f}" y="{TOP + 10:g}"')
+        out.append(f'<g class="{group}"{_tags(lv.tags)}>{line}<text class="tick" {at} text-anchor="end">'
+                   f'{escape(lv.label)}</text></g>')
+    return out
+
+
+def _spans(f: _Frame, m: Spans) -> list[str]:
+    out = []
+    for s in m.items:
+        top, bottom = f.py(s.hi), f.py(s.lo)
+        out.append(f'<rect class="guide-band" x="{f.left:g}" y="{top:.2f}" width="{f.width - f.left - RIGHT:g}" '
+                   f'height="{bottom - top:.2f}"/>')
+    return out
+
+
+def _diagonal(f: _Frame) -> list[str]:
+    lo, hi = max(f.x.lo, f.y.lo), min(f.x.hi, f.y.hi)
+    return [f'<line class="guide" x1="{f.px(lo):.2f}" x2="{f.px(hi):.2f}" y1="{f.py(lo):.2f}" y2="{f.py(hi):.2f}"/>']
+
+
+def _bars(f: _Frame, m: Bars) -> list[str]:
+    out = []
+    for r in m.items:
+        x0, x1, y0, y1 = f.px(r.x0), f.px(r.x1), f.py(r.y1), f.py(r.y0)
+        out.append(f'<rect class="bin" x="{x0:.2f}" y="{y0:.2f}" width="{x1 - x0:.2f}" height="{y1 - y0:.2f}" '
+                   f'style="fill: currentColor; fill-opacity: 0.45"{_tags(r.tags)}/>')
+    return out
+
+
+def _tiles(f: _Frame, m: Tiles) -> list[str]:
+    out = []
+    for t in m.items:
+        x0, x1, y0, y1 = f.px(t.rect.x0), f.px(t.rect.x1), f.py(t.rect.y1), f.py(t.rect.y0)
+        shade = (' class="tile empty" style="fill: none; stroke: var(--muted); stroke-dasharray: 3 3"'
+                 if t.hue is None else f' class="tile" style="fill: var(--c{t.hue}); fill-opacity: {t.strength:.3f}"')
+        out.append(f'<rect{shade} x="{x0:.2f}" y="{y0:.2f}" width="{x1 - x0:.2f}" height="{y1 - y0:.2f}"'
+                   f'{_tags(t.rect.tags)}/>')
+    return out
+
+
+def _texts(f: _Frame, m: Texts) -> list[str]:
+    return [f'<text class="cell" x="{f.px(t.x):.2f}" y="{f.py(t.y):.2f}" text-anchor="middle" '
+            f'dominant-baseline="central" style="fill: var(--fg); font-size: 10px">{escape(t.text)}</text>'
+            for t in m.items]
+
+
+def _mark(f: _Frame, m: Mark) -> list[str]:
+    match m:
+        case Points():
+            return _points(f, m)
+        case ErrorBars():
+            return _error_bars(f, m)
+        case Band():
+            return _band(f, m)
+        case Line():
+            return _line(f, m)
+        case Levels():
+            return _levels(f, m)
+        case Spans():
+            return _spans(f, m)
+        case Diagonal():
+            return _diagonal(f)
+        case Bars():
+            return _bars(f, m)
+        case Tiles():
+            return _tiles(f, m)
+        case Texts():
+            return _texts(f, m)
+        case _:
+            assert_never(m)
+
+
+def _drawn(f: _Frame, d: Drawn) -> list[str]:
+    match d:
+        case Series():
+            cls = "ref" if d.colour is None else f"s{d.colour}"
+            return [f'<g class="series {cls}" data-series="{escape(d.level)}">',
+                    *(s for m in d.marks for s in _mark(f, m)), "</g>"]
+        case Trace():
+            return [f'<g class="rms" data-rule="{escape(d.rule)}">', *(s for m in d.marks for s in _mark(f, m)),
+                    "</g>"]
+        case _:
+            return _mark(f, d)
+
+
+def _plot(plot: Plot, *, width: float) -> str:
+    f = _Frame(plot, width=width)
+    return "".join([*_axes(f, plot), *(s for d in plot.marks for s in _drawn(f, d)), "</svg>"])
 
 
 def _palette_css(colours: tuple[str, ...], reference: str) -> str:
@@ -295,73 +342,50 @@ _SCRIPT = """
 """
 
 
-def _series_css(table: Cut) -> str:
+def _series_css(palette: int) -> str:
     out = [f".s{k} {{ color: var(--c{k}); }} .s{k} .line, .s{k} .bar, .s{k} .centre {{ stroke: var(--c{k}); }} "
-           f".s{k} .band, .s{k} .pt, .s{k} .lone {{ fill: var(--c{k}); }}" for k in range(len(table.order))]
+           f".s{k} .band, .s{k} .pt, .s{k} .lone {{ fill: var(--c{k}); }}" for k in range(palette)]
     out.append(".ref { color: var(--ref); } .ref .line, .ref .bar, .ref .centre { stroke: var(--ref); } "
                ".ref .band, .ref .pt, .ref .lone { fill: var(--ref); }")
     return "\n".join(out)
 
 
-def _legend(table: Cut, notes: list[str]) -> str:
-    items = []
-    for s in drawn(table):
-        cls = _class(table, s)
-        dash = ' stroke-dasharray="6 4"' if cls == "ref" else ""
-        items.append(f'<span class="{cls}" data-series="{escape(s)}"><svg viewBox="0 0 28 10" aria-hidden="true">'
-                     f'<line x1="0" x2="28" y1="5" y2="5" stroke="currentColor" stroke-width="2"{dash}/></svg>'
-                     f'{escape(s)}{" (reference)" if cls == "ref" else ""}</span>')
-    items += [f'<span class="note">{escape(n)}</span>' for n in notes]
+def _entry(e: Entry) -> str:
+    cls = "ref" if e.colour is None else f"s{e.colour}"
+    dash = ' stroke-dasharray="6 4"' if e.colour is None else ""
+    return (f'<span class="{cls}" data-series="{escape(e.level)}"><svg viewBox="0 0 28 10" aria-hidden="true">'
+            f'<line x1="0" x2="28" y1="5" y2="5" stroke="currentColor" stroke-width="2"{dash}/></svg>'
+            f'{escape(e.level)}{" (reference)" if e.colour is None else ""}</span>')
+
+
+def _legend(legend: Legend) -> str:
+    items = [_entry(e) for e in legend.series]
+    items += [f'<span class="note">{escape(n)}</span>' for n in legend.notes]
     return f'<div class="legend">{"".join(items)}</div>'
 
 
-def _figure(table: Cut, facet: tuple[str, ...], inner: str) -> str:
-    """One panel's figure: its caption (none without facets) and its drawings."""
-    return (f'<figure data-panel="{escape(json.dumps(list(facet)))}">'
-            + (f"<figcaption>{escape(panel_title(table, facet))}</figcaption>" if facet else "") + inner + "</figure>")
+def _figure(panel: Panel, *, width: float) -> str:
+    """One panel's figure: its caption (none without facets) and its plots."""
+    inner = _plot(panel.main, width=width) + ("" if panel.strip is None else _plot(panel.strip, width=width))
+    return (f'<figure data-panel="{escape(json.dumps(list(panel.facet)))}">'
+            + (f"<figcaption>{escape(panel.title)}</figcaption>" if panel.title else "") + inner + "</figure>")
 
 
-def _document(table: Cut, *, heading: str, meta: list[str], legend: str, panels: str,
-              cells: tuple[list[str], list[list[str]]]) -> str:
-    """The page around its panels: the heading, what the numbers are (`meta`), the legend, the grid, and the table
-    view of `cells` (its columns and rows)."""
-    columns_, body = cells
-    head = "".join(f"<th>{escape(c)}</th>" for c in columns_)
-    rows = "".join("<tr>" + "".join(f"<td>{escape(c)}</td>" for c in r) + "</tr>" for r in body)
+def page(drawing: Drawing) -> str:
+    """The page: the heading, what the numbers are, the legend, the grid of panels, and the table view."""
+    head = "".join(f"<th>{escape(c)}</th>" for c in drawing.cells.columns)
+    rows = "".join("<tr>" + "".join(f"<td>{escape(c)}</td>" for c in r) + "</tr>" for r in drawing.cells.rows)
+    palette = sum(1 for e in drawing.legend.series if e.colour is not None)
     css = _CSS % {"light": _palette_css(LIGHT, REFERENCE_LIGHT), "dark": _palette_css(DARK, REFERENCE_DARK),
-                  "columns": columns(table), "series": _series_css(table)}
-    lines = "".join(f"<div>{escape(line)}</div>" for line in meta)
+                  "columns": drawing.columns, "series": _series_css(palette)}
+    lines = "".join(f"<div>{escape(line)}</div>" for line in drawing.meta)
+    panels = "".join(_figure(p, width=WIDTH * drawing.width) for p in drawing.panels)
+    heading = drawing.heading
     return (f'<!doctype html>\n<html lang="en"><head><meta charset="utf-8">'
             f'<meta name="viewport" content="width=device-width, initial-scale=1">'
             f"<title>{escape(heading)}</title><style>{css}</style></head><body><main>"
-            f"<h1>{escape(heading)}</h1><div class=\"meta\">{lines}</div>{legend}"
+            f"<h1>{escape(heading)}</h1><div class=\"meta\">{lines}</div>{_legend(drawing.legend)}"
             f'<div class="grid">{panels}</div>'
             f'<button id="toggle" type="button">Show the table</button>'
             f'<div class="table" id="table" hidden><table><thead><tr>{head}</tr></thead><tbody>{rows}</tbody>'
             f"</table></div></main><div id=\"tip\" hidden></div><script>{_SCRIPT}</script></body></html>\n")
-
-
-def page(table: SliceTable, *, title: str | None, y_label: str | None) -> str:
-    """A slice's page."""
-    heading = title if title is not None else f"{table.series} by {table.x}"
-    y_text = y_label if y_label is not None else ("value" if table.display == "identity" else table.display)
-    frame = _Frame(x_axis(table), y_axis(table), height=HEIGHT)
-    panels = "".join(_figure(table, facet, _panel(table, facet, frame, y_text)) for facet in table.panels)
-    return _document(table, heading=heading, meta=slice_header(table), legend=_legend(table, [legend_note()]),
-                     panels=panels, cells=slice_rows(table))
-
-
-def calibration_page(table: CalibrationTable, *, title: str | None, y_label: str | None) -> str:
-    """A calibration view's page."""
-    heading = title if title is not None else f"{table.series}: each observation against its forecast"
-    x = calibration_x_axis(table)
-    main = _Frame(x, calibration_y_axis(table), height=HEIGHT)
-    strip = _Frame(x, rms_axis(table), height=STRIP)
-    y_text = table.y_label if y_label is None else y_label
-    panels = "".join(_figure(table, facet, _calibration_panel(table, facet, main, y_text)
-                             + _rms_strip(table, facet, strip)) for facet in table.panels)
-    notes = [calibration_note(table)]
-    if table.drift is not None:
-        notes += [f"under each panel, the {drift_note(table.drift)}", CORRELATED]
-    return _document(table, heading=heading, meta=calibration_header(table), legend=_legend(table, notes),
-                     panels=panels, cells=calibration_rows(table))
