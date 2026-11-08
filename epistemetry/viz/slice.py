@@ -24,11 +24,11 @@ from __future__ import annotations
 
 import csv
 import math
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from statistics import NormalDist
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, NamedTuple, Protocol, runtime_checkable
 
 import numpy as np
 
@@ -143,6 +143,7 @@ class Source:
 # The spec's parts
 # ---------------------------------------------------------------------------------------------------------------------
 
+@runtime_checkable
 class Coordinate(Protocol):
     """Where a level of the x attribute sits on the x axis."""
 
@@ -225,7 +226,7 @@ class Interval(Protocol):
     def read(self, source: SliceSource, units: np.ndarray) -> Band: ...
 
 
-def _check_level(level: float) -> None:
+def check_level(level: float) -> None:
     if not 0.0 < level < 1.0:
         raise ValueError(f"an interval's level is in (0, 1), got {level}")
 
@@ -245,7 +246,7 @@ class Credible:
     level: float
 
     def __post_init__(self) -> None:
-        _check_level(self.level)
+        check_level(self.level)
 
     @property
     def spelled(self) -> str:
@@ -266,7 +267,7 @@ class Predictive:
     level: float
 
     def __post_init__(self) -> None:
-        _check_level(self.level)
+        check_level(self.level)
 
     @property
     def spelled(self) -> str:
@@ -288,7 +289,7 @@ class Observed:
     level: float
 
     def __post_init__(self) -> None:
-        _check_level(self.level)
+        check_level(self.level)
 
     @property
     def spelled(self) -> str:
@@ -410,25 +411,32 @@ class Slice:
     references: tuple[str, ...]
 
     def __post_init__(self) -> None:
-        named = (self.x.attribute, self.series, *self.facets)
-        if len(set(named)) != len(named):
-            raise ValueError(f"x ({self.x.attribute}), series ({self.series}) and each facet ({self.facets}) must be "
-                             f"different attributes")
-        clash = set(named) & set(_COLUMNS)
-        if clash:
-            raise ValueError(f"an attribute may not be named as a table column: {sorted(clash)}")
-        if self.order is not None:
-            if len(set(self.order)) != len(self.order):
-                raise ValueError(f"order names a level twice: {self.order}")
-            _check_palette(self.order)
-            both = set(self.order) & set(self.references)
-            if both:
-                raise ValueError(f"a level is a series or a reference, not both: {sorted(both)}")
-        if len(set(self.references)) != len(self.references):
-            raise ValueError(f"references names a level twice: {self.references}")
+        check_cut(named=(self.x.attribute, self.series, *self.facets), columns=_COLUMNS, order=self.order,
+                  references=self.references)
 
 
-def _check_palette(levels: Sequence[str]) -> None:
+def check_cut(*, named: tuple[str, ...], columns: tuple[str, ...], order: tuple[str, ...] | None,
+              references: tuple[str, ...]) -> None:
+    """What a figure's spec cuts by, checked: the attributes it `named` (x's, the series', each facet's) different and
+    none a column of its table, and the series `order` and `references` each without a repeat, apart, and the order
+    within the palette. The slice's and the calibration view's (`epistemetry.viz.forecast`) alike."""
+    if len(set(named)) != len(named):
+        raise ValueError(f"the x attribute, the series and each facet must be different attributes, got {named}")
+    clash = set(named) & set(columns)
+    if clash:
+        raise ValueError(f"an attribute may not be named as a table column: {sorted(clash)}")
+    if order is not None:
+        if len(set(order)) != len(order):
+            raise ValueError(f"order names a level twice: {order}")
+        check_palette(order)
+        both = set(order) & set(references)
+        if both:
+            raise ValueError(f"a level is a series or a reference, not both: {sorted(both)}")
+    if len(set(references)) != len(references):
+        raise ValueError(f"references names a level twice: {references}")
+
+
+def check_palette(levels: Sequence[str]) -> None:
     if len(levels) > MAX_SERIES:
         raise ValueError(f"{len(levels)} series, and the palette tells {MAX_SERIES} apart: facet or filter, so each "
                          f"panel draws at most {MAX_SERIES} ({', '.join(levels)})")
@@ -487,7 +495,7 @@ class SliceTable:
     points: tuple[Point, ...]
 
     def __post_init__(self) -> None:
-        _check_palette(self.order)
+        check_palette(self.order)
         if set(self.order) & set(self.references):
             raise ValueError(f"a level is a series or a reference, not both: "
                              f"{sorted(set(self.order) & set(self.references))}")
@@ -497,7 +505,7 @@ class SliceTable:
             raise ValueError(f"rows of series the table does not draw: {stray}")
 
 
-def _natural(levels: Sequence[str]) -> list[str]:
+def natural(levels: Iterable[str]) -> list[str]:
     """Levels in their natural order: by number when every one is a number, else as strings."""
     unique = sorted(set(levels))
     try:
@@ -506,58 +514,81 @@ def _natural(levels: Sequence[str]) -> list[str]:
         return unique
 
 
-def _keeps(unit: Mapping[str, str], where: Mapping[str, tuple[str, ...]]) -> bool:
+def keeps(unit: Mapping[str, str], where: Mapping[str, tuple[str, ...]]) -> bool:
     """Whether every filter keeps the unit; a unit without a filtered attribute has none of the levels kept."""
     return all(a in unit and unit[a] in levels for a, levels in where.items())
 
 
-def _order(source: SliceSource, spec: Slice) -> tuple[str, ...]:
-    """The series drawn in the palette, in its order (`Slice.order`): resolved from the source when omitted, by the
-    series attribute alone, so a level keeps its colour whatever the other filters keep."""
-    if spec.order is not None:
-        return spec.order
-    if spec.series in spec.where:
-        levels = [lv for lv in spec.where[spec.series] if lv not in spec.references]
+def series_order(levels: Iterable[str], *, series: str, where: Mapping[str, tuple[str, ...]],
+                 order: tuple[str, ...] | None, references: tuple[str, ...]) -> tuple[str, ...]:
+    """The series drawn in the palette, in its order: `order` when given, else the levels `where` keeps of the
+    `series` attribute, as listed, or else every level among `levels` (the source's), sorted; references apart. By
+    the series attribute alone, so a level keeps its colour whatever the other filters keep."""
+    if order is not None:
+        return order
+    if series in where:
+        kept = [lv for lv in where[series] if lv not in references]
     else:
-        levels = _natural([u[spec.series] for u in source.units if spec.series in u
-                           and u[spec.series] not in spec.references])
-    _check_palette(levels)
-    return tuple(levels)
+        kept = natural(lv for lv in levels if lv not in references)
+    check_palette(kept)
+    return tuple(kept)
+
+
+def sort_panels(facets: Iterable[tuple[str, ...]], *, width: int) -> tuple[tuple[str, ...], ...]:
+    """The panels, each a combination of `width` facets' levels, in order: each facet's levels in their natural order,
+    the first facet's slowest."""
+    unique = set(facets)
+    keys = [natural(f[i] for f in unique) for i in range(width)]
+    return tuple(sorted(unique, key=lambda f: tuple(keys[i].index(level) for i, level in enumerate(f))))
+
+
+class Carried(NamedTuple):
+    """Arrays carried to a display scale, each as given (NaN where it had no number), and whether the transform
+    decreases over them, which swaps an interval's ends."""
+
+    arrays: tuple[np.ndarray, ...]
+    decreasing: bool
+
+
+def carry(display: Display, arrays: Sequence[np.ndarray]) -> Carried:
+    """`arrays` carried to the display scale, refused unless the transform is monotone over every finite value they
+    hold (an interval's ends would not map to an interval's); a non-finite value stays NaN."""
+    every = np.concatenate([np.ravel(a) for a in arrays]) if arrays else np.zeros(0)
+    every = np.unique(every[np.isfinite(every)])
+    shown = np.asarray(display.transform(every), dtype=float)
+    if shown.shape != every.shape or not np.all(np.isfinite(shown)):
+        raise ValueError(f"display {display.name!r} must map each finite value to one finite value")
+    steps = np.diff(shown)
+    if not (np.all(steps >= 0) or np.all(steps <= 0)):
+        raise ValueError(f"display {display.name!r} is not monotone over the values it would carry, so an interval's "
+                         f"ends would not map to an interval's")
+    out = []
+    for v in arrays:
+        c = np.full(v.shape, np.nan)
+        ok = np.isfinite(v)
+        c[ok] = np.asarray(display.transform(v[ok]), dtype=float)
+        out.append(c)
+    return Carried(arrays=tuple(out), decreasing=bool(len(steps) and np.all(steps <= 0) and np.any(steps < 0)))
 
 
 def _display(spec: Display, band: Band, points: np.ndarray) -> tuple[Band, np.ndarray]:
-    """The band and points carried to the display scale, refused unless the transform is monotone over them."""
-    every = np.concatenate([band.centre, band.lo, band.hi, points])
-    every = np.unique(every[np.isfinite(every)])
-    shown = np.asarray(spec.transform(every), dtype=float)
-    if shown.shape != every.shape or not np.all(np.isfinite(shown)):
-        raise ValueError(f"display {spec.name!r} must map each finite value to one finite value")
-    steps = np.diff(shown)
-    if not (np.all(steps >= 0) or np.all(steps <= 0)):
-        raise ValueError(f"display {spec.name!r} is not monotone over the values it would carry, so an interval's "
-                         f"ends would not map to an interval's")
-
-    def carry(v: np.ndarray) -> np.ndarray:
-        out = np.full(v.shape, np.nan)
-        ok = np.isfinite(v)
-        out[ok] = np.asarray(spec.transform(v[ok]), dtype=float)
-        return out
-
-    lo, hi = carry(band.lo), carry(band.hi)
-    if len(steps) and np.all(steps <= 0) and np.any(steps < 0):
+    """The band and points carried to the display scale (`carry`), a decreasing transform's ends swapped."""
+    (centre, lo, hi, shown), decreasing = carry(spec, [band.centre, band.lo, band.hi, points])
+    if decreasing:
         lo, hi = hi, lo
-    return Band(centre=carry(band.centre), lo=lo, hi=hi, notes=band.notes), carry(points)
+    return Band(centre=centre, lo=lo, hi=hi, notes=band.notes), shown
 
 
 def take(source: SliceSource, spec: Slice) -> SliceTable:
     """The slice's table: every unit the spec keeps, read by its interval and shown on its display scale, with each
     observation of a kept unit."""
-    order = _order(source, spec)
+    order = series_order((u[spec.series] for u in source.units if spec.series in u), series=spec.series,
+                         where=spec.where, order=spec.order, references=spec.references)
     drawn = set(order) | set(spec.references)
     units = source.units
     keep = []
     for k, u in enumerate(units):
-        if not _keeps(u, spec.where):
+        if not keeps(u, spec.where):
             continue
         missing = [a for a in (spec.series, spec.x.attribute, *spec.facets) if a not in u]
         if missing:
@@ -587,9 +618,7 @@ def take(source: SliceSource, spec: Slice) -> SliceTable:
 
     measured = {o.unit for o in source.observations}
     rank = {lv: i for i, lv in enumerate((*order, *spec.references))}
-    panel_keys = [_natural([units[k][a] for k in keep]) for a in spec.facets]
-    panels = sorted({cell[0] for cell in cells},
-                    key=lambda f: tuple(panel_keys[i].index(level) for i, level in enumerate(f)))
+    panels = sort_panels((cell[0] for cell in cells), width=len(spec.facets))
     panel_rank = {f: i for i, f in enumerate(panels)}
     position = {k: i for i, k in enumerate(keep)}
 
@@ -626,7 +655,7 @@ def take(source: SliceSource, spec: Slice) -> SliceTable:
 _COLUMNS = ("kind", "coordinate", "centre", "lo", "hi", "value", "measured", "note", "observation")
 
 
-def _number_text(v: float) -> str:
+def number_text(v: float) -> str:
     return "" if math.isnan(v) else repr(v)
 
 
@@ -645,10 +674,10 @@ def rows(table: SliceTable) -> tuple[list[str], list[list[str]]]:
     page's table view shows, so the two cannot differ."""
     out = []
     for ln in table.lines:
-        out.append([*ln.facet, ln.series, ln.level, "line", repr(ln.x), _number_text(ln.centre),
-                    _number_text(ln.lo), _number_text(ln.hi), "", str(ln.measured), ln.note, ""])
+        out.append([*ln.facet, ln.series, ln.level, "line", repr(ln.x), number_text(ln.centre),
+                    number_text(ln.lo), number_text(ln.hi), "", str(ln.measured), ln.note, ""])
     for p in table.points:
-        out.append([*p.facet, p.series, p.level, "point", repr(p.x), "", "", "", _number_text(p.value), "", "",
+        out.append([*p.facet, p.series, p.level, "point", repr(p.x), "", "", "", number_text(p.value), "", "",
                     p.label])
     return [*table.facets, table.series, table.x, *_COLUMNS], out
 

@@ -17,13 +17,13 @@ from epistemetry.viz.style import LIGHT, REFERENCE_LIGHT  # noqa: E402
 
 def test_the_figure_renders_as_pdf(tmp_path: Path) -> None:
     path = tmp_path / "f.pdf"
-    Mpl(title="arm by size", y_label="P@1 (%)").render(_table(), path)
+    Mpl(title="arm by size", y_label="P@1 (%)").slice(_table(), path)
     assert path.read_bytes().startswith(b"%PDF") and path.stat().st_size > 1000
 
 
 def test_the_svg_draws_each_series_in_its_colour(tmp_path: Path) -> None:
     path = tmp_path / "f.svg"
-    Mpl(title=None, y_label=None).render(_table(), path)
+    Mpl(title=None, y_label=None).slice(_table(), path)
     svg = path.read_text().lower()
     for c in (LIGHT[0], LIGHT[1], REFERENCE_LIGHT):
         assert c in svg
@@ -32,4 +32,4 @@ def test_the_svg_draws_each_series_in_its_colour(tmp_path: Path) -> None:
 
 def test_a_raster_is_refused(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="vector"):
-        Mpl(title=None, y_label=None).render(_table(), tmp_path / "f.png")
+        Mpl(title=None, y_label=None).slice(_table(), tmp_path / "f.png")

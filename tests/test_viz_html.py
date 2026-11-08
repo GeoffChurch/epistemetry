@@ -64,7 +64,7 @@ def _parsed(html: str) -> _Collect:
 def test_the_page_holds_every_series_in_its_legend_and_panels(tmp_path: Path) -> None:
     table = _table()
     path = tmp_path / "f.html"
-    Html(title=None, y_label=None).render(table, path)
+    Html(title=None, y_label=None).slice(table, path)
     c = _parsed(path.read_text())
     legend = [a["data-series"] for t, a in c.tags if t == "span" and "data-series" in a]
     assert legend == ["cap90", "pm100", "chance"]

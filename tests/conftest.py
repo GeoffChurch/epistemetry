@@ -36,6 +36,7 @@ SHAPE_CHECKED = (
     "epistemetry.stats.priors",
     "epistemetry.stats.checks",
     "epistemetry.stats.retention",
+    "epistemetry.viz.forecast",
 )
 
 #: Why shape checking is off, or None when it is on; read by test_shapecheck.py's skip.

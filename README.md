@@ -20,7 +20,7 @@ refactor.
 | [`models`](#models-latent-gaussian-models-over-declared-factors) | what is a result made of, which of its causes can the data separate, and how do its parts covary? | `declarations`, `kernels`, `lgm`, `likelihoods`, `panel_fit` | numpy (scipy from its inference Strategies on; jax, the `jax` extra, to sample `panel_fit`'s posterior) | `a consumer`, `a consumer` (both to come) |
 | [`ratings`](#ratings-items-judged-in-pairs) | which item wins, net of each judge's biases, how sure is that, and which comparison should be made next? | `pairwise`, `posterior`, `selection`, `candidate` | scipy | `a consumer` |
 | [`design`](#design-what-to-measure-next-and-when-to-stop) | which action is worth its cost, how to fill parallel capacity, which way to run it against which resources, when to stop, and what can be claimed afterwards? | `decide`, `calibrate`, `adaptive`, `screen`, `replay`, `schedule` | numpy | `a consumer` |
-| [`viz`](#viz-a-beliefs-slice-drawn) | what does the model believe at each cell of a figure, how sure is it, and where does it lean on borrowing rather than measurement? | `slice`, `style`, `html`, `mpl`, `spec`, `cli` | numpy (matplotlib and pyyaml under the `viz` extra) | `a consumer` (to come) |
+| [`viz`](#viz-a-beliefs-slice-drawn) | what does the model believe at each cell of a figure, how sure is it, and where does it lean on borrowing rather than measurement? were its forecasts right? | `slice`, `forecast`, `style`, `html`, `mpl`, `spec`, `cli` | numpy (matplotlib and pyyaml under the `viz` extra) | `a consumer` (to come) |
 | [`stats`](#stats-shared-underneath) | how far should a sparse estimate shrink, is the model telling the truth, did the sampler mix, and what of its draws is kept? | `priors`, `shares`, `checks`, `nuts`, `diagnostics`, `belief`, `urn`, `records`, `retention` | numpy | all of the above, and `a consumer` |
 
 ## Install and use
@@ -35,7 +35,7 @@ over data drawn from the prior. CI runs them weekly (`.github/workflows/slow.yml
 that the code computes what it says, mostly by exact identities on a few draws.
 
 `panel` re-exports its public names, so `from epistemetry.panel import Consensus` works whichever module defines
-`Consensus`; `viz` re-exports `plot` and the slice's spec (`from epistemetry import viz; viz.plot(...)`). The other parts are imported by module: `from epistemetry.ratings.pairwise import fit`,
+`Consensus`; `viz` re-exports `plot`, `calibration` and both figures' specs (`from epistemetry import viz; viz.plot(...)`). The other parts are imported by module: `from epistemetry.ratings.pairwise import fit`,
 `from epistemetry.design.decide import kg_star`, `from epistemetry.stats.priors import shrink`. Their names are
 generic (`fit`, `sample`, `value`), and the module says which one is meant.
 
@@ -591,20 +591,22 @@ Colours follow the series level, never its rank, from one fixed eight-colour pal
 colour-blind separation of adjacent pairs): a level keeps its colour across panels and filters, a ninth series is
 refused (facet or filter), and references (`references=("chance",)`) are drawn grey and dashed outside the palette.
 
-**The verb.** One schema, one parser, three spellings; the output's suffix picks the renderer (`.html` the page,
-`.pdf` or `.svg` the paper's figure through matplotlib) and the table goes to `<stem>.csv` beside it:
+**The verb.** One schema per figure, one parser, three spellings; a spec names its figure (`figure: slice` here,
+`calibration` below: required, never defaulted), the output's suffix picks the renderer (`.html` the page, `.pdf` or
+`.svg` the paper's figure through matplotlib) and the table goes to `<stem>.csv` beside it:
 
 ```bash
 # A saved spec (checked in beside the figure it regenerates), and the same with one field overridden by its flag.
 epistemetry plot figs/curves.yaml
 epistemetry plot figs/curves.yaml --where V=10000 --out figs/curves_v10k.pdf
 # No file: every field is a flag (--facet, --where and --reference repeat; --order is comma-separated).
-epistemetry plot --source consumer.figures:history --x size:log2 --series arm --facet venue --where V=5000 \
-    --interval credible:0.95 --display consumer.figures:percent --out curves.html
+epistemetry plot --figure slice --source consumer.figures:history --x size:log2 --series arm --facet venue \
+    --where V=5000 --interval credible:0.95 --display consumer.figures:percent --out curves.html
 ```
 
 ```yaml
 # figs/curves.yaml
+figure: slice                      # or calibration (below)
 source: consumer.figures:history     # module:attr, a SliceSource, resolved once (the current directory is importable)
 x: size:log2                       # or <attribute>:linear
 series: arm
@@ -632,6 +634,70 @@ share a cell, which is refused). A flag replaces its field of a saved spec, `--w
 spelling and `.pdf`/`.svg` output need the `viz` extra (`pip install 'epistemetry[viz]'`); the slice, the HTML page and
 the flags need nothing beyond numpy. `viz.take(source, slice)` gives the table without drawing it, and
 `viz.write_csv` writes it.
+
+### The calibration view: each observation against the forecast that chose it
+
+A campaign that forecasts before it measures wants to see whether its forecasts were right. No single belief can say:
+each observation is read against the belief *before* it arrived, the one that chose it
+(`docs/superpowers/specs/2026-11-08-calibration-views.md`). A consumer implements `ForecastSource`, or builds the
+plain `Forecasts`, from its ledger: each `Forecast` its arrival `order`, the `batch` (the decision that took it), the
+`value`, the belief's `predictive` for it as an exact measurement (`GaussianPredictive(mean=, var=)`: the latent's
+variance plus the noise the belief models), the **realized** `measurement_var` of the value's own error (a value
+forecast from a partial learning curve its forecast variance, a finished run 0; required, never defaulted), and its
+`attributes`. The figure computes every standardized error itself, $z = (y - m) / \sqrt{v + v_\text{meas}}$, and is
+never handed one; a forecast with both variances 0 has no z and is refused.
+
+| part | choices | what it draws |
+|---|---|---|
+| view (required) | `Standardized()` | z, a shaded band at $\pm 1$ and dashed lines at $\pm 2$ |
+| | `OnScale(level=0.9, display=IDENTITY)` | each value over its predictive interval $m \pm q\sqrt{v}$, with its own error bar $\pm q\sqrt{v_\text{meas}}$ (none at 0), under a monotone display |
+| x (required) | `Arrival()` | the arrival order |
+| | `Along(coordinate=Log2(attribute="size"))` | an attribute through the slice's coordinates: time, a covariate, an attribute holding the predictive mean (a wrong variance function shows as z's spread trending with it) |
+| rules | `Surprise(bound=3.0)` | lines at $\pm$bound, and each observation the rule's own `met_reading` is met on ringed |
+| | `CalibrationDrift(window=20, too_sure=0.5, too_unsure=0.5)` | under each panel, the running rms of the last `window` z's from the window's first full point, computed as the rule's `reading` computes it (equal to the bit), its lines at $1 +$ too_sure and $1 -$ too_unsure, the points it is met on marked |
+
+The rules are `epistemetry.design.escalate`'s, drawn from the rules themselves and never restated, so a figure and the
+rules a campaign runs cannot disagree; any other rule is refused by name (`DecisionChange`, `SettledFlip` and
+`RiskRise` read decisions and risks, not z). Rules draw on `Standardized()` only, and the running rms along
+`Arrival()` only, since a window over a covariate is not the rule's reading. With facets (or a filter that drops a
+forecast) the running rms is per panel, which is not the rule's reading, and the table says which. Observations chosen
+together share the belief that chose them, so their z's are correlated, and the running rms reads them as
+independent, as `CalibrationDrift` does: the page says so beside the curve, and the table records each one's batch.
+Series, facets, filters, order and references are the slice's.
+
+```python
+from epistemetry import viz
+from epistemetry.design.escalate import CalibrationDrift, Surprise
+from epistemetry.viz import Arrival, Standardized
+
+table = viz.calibration(ledger, x=Arrival(), series="arm", facets=(), where={}, view=Standardized(),
+                        rules=(Surprise(bound=3.0), CalibrationDrift(window=20, too_sure=0.5, too_unsure=0.5)),
+                        out="z.html")
+```
+
+```yaml
+# figs/z.yaml
+figure: calibration
+source: consumer.figures:ledger      # module:attr, a ForecastSource
+x: arrival                         # or <attribute>:log2 | <attribute>:linear
+series: arm
+view: standardized                 # or on-scale:<level>, with display: (required there, refused here)
+rules:                             # the rules' records, as a ledger holds them (optional: none drawn when left out)
+  - {type: epistemetry.Surprise, bound: 3.0}
+  - {type: epistemetry.CalibrationDrift, window: 20, too_sure: 0.5, too_unsure: 0.5}
+out: figs/z.html
+```
+
+On the command line a rule is its record as JSON, `--rule '{"type": "epistemetry.Surprise", "bound": 3.0}'`
+(repeating), revived by `epistemetry.stats.records.revive`, so the module defining it must be imported (a source
+module that runs the rules has). The table (`viz.CalibrationTable`, `epistemetry.viz.forecast.write_csv`) holds a row
+per observation (its panel, series, x, order, batch, value, predictive moments, measurement variance, z, the view's
+centre and ends on the display scale, its label and the rules marking it), the running rms per panel with its window,
+and in its header the view, the display, how each predictive was read, and each rule's record.
+
+Not built yet: the reliability diagram for binary outcomes (a `BernoulliPredictive` and a third view), the probability
+integral transform for a predictive with a CDF, and the seed-spread figure (replicate groups, not forecasts): the
+spec's §6.
 
 ---
 

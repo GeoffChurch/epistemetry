@@ -12,7 +12,7 @@ import pytest
 from epistemetry import viz
 from epistemetry.viz.cli import main
 from epistemetry.viz.slice import Credible, Display, Log2, Observed, take
-from epistemetry.viz.spec import make_plot, overlay, parse
+from epistemetry.viz.spec import Plot, make_plot, overlay, parse
 from tests.test_viz_slice import N, SEEN, _slice, _source
 
 #: The source the verb resolves, as `tests.test_viz_verb:SOURCE`.
@@ -26,9 +26,11 @@ def _tenfold(v: np.ndarray) -> np.ndarray:
 TENFOLD = Display(name="tenfold", transform=_tenfold)
 NOT_A_SOURCE = object()
 
-FLAGS = ["--source", "tests.test_viz_verb:SOURCE", "--x", "size:log2", "--series", "arm", "--facet", "venue",
-         "--where", "V=5000", "--interval", "credible:0.95", "--display", "tests.test_viz_verb:TENFOLD"]
+FLAGS = ["--figure", "slice", "--source", "tests.test_viz_verb:SOURCE", "--x", "size:log2", "--series", "arm",
+         "--facet", "venue", "--where", "V=5000", "--interval", "credible:0.95", "--display",
+         "tests.test_viz_verb:TENFOLD"]
 YAML = """\
+figure: slice
 source: tests.test_viz_verb:SOURCE
 x: size:log2
 series: arm
@@ -89,14 +91,28 @@ def test_the_interval_and_the_display_are_never_defaulted(tmp_path: Path, capsys
         parse({k: v for k, v in _raw(tmp_path).items() if k != "display"})
 
 
+def test_a_spec_names_its_figure(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """No default figure: a spec without `figure`, or naming another, is refused, and a field of the other figure's
+    schema is unknown to this one."""
+    for figure in (None, "histogram"):
+        raw = {k: v for k, v in _raw(tmp_path).items() if k != "figure"}
+        with pytest.raises(ValueError, match="names its figure"):
+            parse(raw if figure is None else {**raw, "figure": figure})
+    assert main(["plot", *FLAGS[2:], "--out", str(tmp_path / "f.html")]) == 2
+    assert "names its figure" in capsys.readouterr().err
+    with pytest.raises(ValueError, match="unknown fields"):
+        parse({**_raw(tmp_path), "view": "standardized"})
+
+
 def _raw(tmp_path: Path) -> dict[str, object]:
-    return {"source": "tests.test_viz_verb:SOURCE", "x": "size:log2", "series": "arm", "facets": ["venue"],
-            "where": {"V": ["5000"]}, "interval": "observed:0.9", "display": "identity",
+    return {"figure": "slice", "source": "tests.test_viz_verb:SOURCE", "x": "size:log2", "series": "arm",
+            "facets": ["venue"], "where": {"V": ["5000"]}, "interval": "observed:0.9", "display": "identity",
             "out": str(tmp_path / "f.svg")}
 
 
 def test_the_parser_refuses_what_it_cannot_read(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     source, plot = parse(_raw(tmp_path))
+    assert isinstance(plot, Plot)
     assert plot.slice.interval == Observed(level=0.9) and plot.slice.display is viz.IDENTITY
     for field, bad, match in (("x", "size:log10", "log2 or linear"), ("interval", "credible", "interval"),
                               ("interval", "bayes:0.9", "credible, predictive or observed"),
@@ -105,7 +121,7 @@ def test_the_parser_refuses_what_it_cannot_read(tmp_path: Path, capsys: pytest.C
             parse({**_raw(tmp_path), field: bad})
     with pytest.raises(ValueError, match="unknown fields"):
         parse({**_raw(tmp_path), "colour": "red"})
-    assert main(["plot", *FLAGS[2:], "--source", "tests.test_viz_verb:NOT_A_SOURCE", "--out",
+    assert main(["plot", *FLAGS[:2], *FLAGS[4:], "--source", "tests.test_viz_verb:NOT_A_SOURCE", "--out",
                  str(tmp_path / "f.html")]) == 2
     assert "not a slice source" in capsys.readouterr().err
     with pytest.raises(ValueError, match="html, .pdf or .svg"):
