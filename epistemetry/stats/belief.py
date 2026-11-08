@@ -287,6 +287,21 @@ class LinearGaussian(ByValue, Recordable, namespace="epistemetry"):
         return LinearGaussian(prior_mean=self.prior_mean, prior_cov=self.prior_cov, rows=self.rows, values=values,
                               noise_cov=self.noise_cov, present=after, predecessor=self.predecessor)
 
+    def with_measurement_var(self, action: np.ndarray, var: Float[np.ndarray, "k"]) -> LinearGaussian:
+        """The belief with `var` added to the noise variance of each measurement `action` adds, in order: a reading
+        whose own error is known only once it arrives (a value forecast from a partial learning curve, its realized
+        forecast variance), read as such by `predictive` and `revise` alike. Everything else is unchanged."""
+        new = np.flatnonzero(self._after(action) & ~self.present)
+        var = np.asarray(var, dtype=float)
+        if var.shape != new.shape:
+            raise ValueError(f"one measurement variance per measurement the action adds: {len(new)}, got {var.shape}")
+        if not np.all(np.isfinite(var)) or np.any(var < 0.0):
+            raise ValueError("a measurement variance is finite and non-negative")
+        noise = self.noise_cov.copy()
+        noise[new, new] += var
+        return LinearGaussian(prior_mean=self.prior_mean, prior_cov=self.prior_cov, rows=self.rows, values=self.values,
+                              noise_cov=noise, present=self.present, predecessor=self.predecessor)
+
 
 @dataclass(frozen=True, eq=False, kw_only=True)
 class FactoredGaussian(ByValue, Recordable, namespace="epistemetry"):

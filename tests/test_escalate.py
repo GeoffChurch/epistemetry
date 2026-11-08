@@ -107,8 +107,9 @@ def test_an_outcome_standardizes_each_result_by_the_belief_before_it_and_compare
     yes; the level (the call's risk) falls."""
     before, after = _one_unit(np.nan, present=False), _one_unit(8.0, present=True)
     take = np.array([True])
-    o = outcome(before, after, take, target=LevelSet(threshold=1.0), functionals=np.eye(1),
-                rng=np.random.default_rng(0), draws=4000, outer=200, recent_z=np.array([0.3]), label="unit 0")
+    o = outcome(before, after, take, measurement_var=np.zeros(1), target=LevelSet(threshold=1.0),
+                functionals=np.eye(1), rng=np.random.default_rng(0), draws=4000, outer=200, recent_z=np.array([0.3]),
+                label="unit 0")
     assert o.z.tolist() == pytest.approx([4.0])
     assert o.decided_before.tolist() == [False] and o.decided_after.tolist() == [True]
     assert o.level_after < o.level_before
@@ -134,8 +135,9 @@ def test_an_outcome_records_each_call_s_confidence_before_the_result() -> None:
     """The share of the draws before the result whose own decision is the decided one: one unit N(0, 4) against the
     level 1 is decided `not above` with probability P(X <= 1) = 0.69."""
     before, after = _one_unit(np.nan, present=False), _one_unit(8.0, present=True)
-    o = outcome(before, after, np.array([True]), target=LevelSet(threshold=1.0), functionals=np.eye(1),
-                rng=np.random.default_rng(0), draws=20000, outer=50, recent_z=np.array([]), label="u")
+    o = outcome(before, after, np.array([True]), measurement_var=np.zeros(1), target=LevelSet(threshold=1.0),
+                functionals=np.eye(1), rng=np.random.default_rng(0), draws=20000, outer=50, recent_z=np.array([]),
+                label="u")
     assert o.confidence_before.tolist() == pytest.approx([0.6915], abs=0.01)
 
 
@@ -163,8 +165,9 @@ def _noisy_unit(value: float, *, mean: float, var: float) -> LinearGaussian:
 
 def _risk_rise(value: float, *, mean: float, var: float, threshold: float) -> tuple[Outcome, dict[str, float]]:
     before, after = _noisy_unit(math.nan, mean=mean, var=var), _noisy_unit(value, mean=mean, var=var)
-    o = outcome(before, after, np.array([True]), target=LevelSet(threshold=threshold), functionals=np.eye(1),
-                rng=np.random.default_rng(0), draws=4000, outer=4000, recent_z=np.array([]), label="u")
+    o = outcome(before, after, np.array([True]), measurement_var=np.zeros(1), target=LevelSet(threshold=threshold),
+                functionals=np.eye(1), rng=np.random.default_rng(0), draws=4000, outer=4000, recent_z=np.array([]),
+                label="u")
     return o, RiskRise(tail=0.01).reading(o)
 
 
@@ -215,7 +218,78 @@ def test_the_risks_after_are_read_on_the_same_random_numbers_as_the_one_found() 
         after = LinearGaussian(prior_mean=np.array([0.0]), prior_cov=np.array([[1.0]]), rows=np.array([[1.0]]),
                                values=np.array([1e4]), noise_cov=np.array([[1e8]]), present=np.array([True]),
                                predecessor=np.array([-1]))
-        o = outcome(before, after, np.array([True]), target=LevelSet(threshold=0.3), functionals=np.eye(1),
-                    rng=np.random.default_rng(seed), draws=500, outer=200, recent_z=np.array([]), label="u")
+        o = outcome(before, after, np.array([True]), measurement_var=np.zeros(1), target=LevelSet(threshold=0.3),
+                    functionals=np.eye(1), rng=np.random.default_rng(seed), draws=500, outer=200,
+                    recent_z=np.array([]), label="u")
         tails.append(RiskRise(tail=0.01).reading(o)["risk_upper_tail"])
     assert min(tails) > 0.01
+
+
+def _partial(value: float, *, var: float) -> LinearGaussian:
+    """One unit with prior N(0, 1), measured once with noise of variance 1 plus `var` (a forecast reading's own error);
+    present when `value` is not nan."""
+    present = not math.isnan(value)
+    return LinearGaussian(prior_mean=np.array([0.0]), prior_cov=np.array([[1.0]]), rows=np.array([[1.0]]),
+                          values=np.array([value]), noise_cov=np.array([[1.0 + var]]), present=np.array([present]),
+                          predecessor=np.array([-1]))
+
+
+def test_a_reading_s_measurement_variance_enters_z_and_the_preposterior_alike() -> None:
+    """The belief before read with the reading's variance added is the belief built with it by hand: z's denominator
+    and the predicted levels after (on the same random numbers) are that belief's exactly."""
+    before, by_hand, after = _partial(math.nan, var=0.0), _partial(math.nan, var=3.0), _partial(2.0, var=3.0)
+    take = np.array([True])
+    common = dict(target=LevelSet(threshold=0.5), functionals=np.eye(1), draws=300, outer=50,
+                  recent_z=np.array([]), label="u")
+    read = outcome(before, after, take, measurement_var=np.array([3.0]), rng=np.random.default_rng(1), **common)
+    built = outcome(by_hand, after, take, measurement_var=np.zeros(1), rng=np.random.default_rng(1), **common)
+    assert read.z.tolist() == pytest.approx([2.0 / math.sqrt(1.0 + 1.0 + 3.0)])
+    assert read == built
+    assert before.with_measurement_var(take, np.array([3.0])) == by_hand
+
+
+def test_an_after_that_conditioned_on_other_noise_is_refused() -> None:
+    """A belief after that took the reading's realized variance, paired with a belief before read as if it were exact:
+    the preposterior would be an exact reading's, narrower than the level found, and RiskRise's tail not exact."""
+    before, after = _partial(math.nan, var=0.0), _partial(2.0, var=3.0)
+    with pytest.raises(ValueError, match="another noise"):
+        outcome(before, after, np.array([True]), measurement_var=np.zeros(1), target=LevelSet(threshold=0.5),
+                functionals=np.eye(1), rng=np.random.default_rng(0), draws=100, outer=10, recent_z=np.array([]),
+                label="u")
+
+
+def test_a_measurement_variance_is_one_per_new_measurement_finite_and_not_negative() -> None:
+    before, take = _partial(math.nan, var=0.0), np.array([True])
+    for bad in (np.zeros(2), np.array([-1.0]), np.array([np.inf])):
+        with pytest.raises(ValueError):
+            before.with_measurement_var(take, bad)
+
+
+@pytest.mark.slow
+def test_risk_rise_stays_exact_and_z_normal_on_readings_with_realized_measurement_variances() -> None:
+    """Readings drawn from the belief, each with its own realized error variance (uniform on [0, 6], a partial curve's
+    forecast variance): with that variance in the belief before, RiskRise's upper-tail reading is uniform and z is
+    N(0, 1), each by a Kolmogorov-Smirnov test at 1% on 24 of 25 seeds. Standardized by the expected variance instead
+    (3, what a consumer's executor read before), z has unit variance but heavy tails: 1.65% of readings past
+    2.5 sd against a normal's 1.24%, past the normal's one-sided 1% bar on 20,000 readings (no outcome is read for
+    those) on 24 of 25 seeds; 300 readings cannot tell them apart (2026-11-08)."""
+    from scipy import stats
+
+    passed = heavy = 0
+    for seed in range(25):
+        rng = np.random.default_rng(seed)
+        tails, zs = [], []
+        for _ in range(300):
+            var = float(rng.uniform(0.0, 6.0))
+            value = float(rng.normal(0.0, math.sqrt(1.0 + 1.0 + var)))
+            o = outcome(_partial(math.nan, var=0.0), _partial(value, var=var), np.array([True]),
+                        measurement_var=np.array([var]), target=LevelSet(threshold=0.3), functionals=np.eye(1),
+                        rng=rng, draws=300, outer=200, recent_z=np.array([]), label="u")
+            tails.append(RiskRise(tail=0.01).reading(o)["risk_upper_tail"])
+            zs.append(float(o.z[0]))
+        passed += (stats.kstest(tails, "uniform").pvalue > 0.01) and (stats.kstest(zs, "norm").pvalue > 0.01)
+        n, normal = 20_000, 2.0 * stats.norm.sf(2.5)
+        var = rng.uniform(0.0, 6.0, n)
+        z_expected = rng.normal(0.0, np.sqrt(1.0 + 1.0 + var)) / math.sqrt(1.0 + 1.0 + 3.0)
+        heavy += float(np.mean(np.abs(z_expected) > 2.5)) > normal + 2.33 * math.sqrt(normal * (1.0 - normal) / n)
+    assert passed >= 24 and heavy >= 24

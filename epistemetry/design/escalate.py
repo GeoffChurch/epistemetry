@@ -199,12 +199,21 @@ class AnyOf(Recordable, namespace="epistemetry"):
         return any(rule.met_reading(r) for rule in self.rules)
 
 
-def outcome(before: LinearGaussian, after: LinearGaussian, take: np.ndarray, *, target: DrawTarget,
-            functionals: Float[np.ndarray, "p n"], rng: np.random.Generator, draws: int, outer: int,
-            recent_z: Float[np.ndarray, "r"], label: str) -> Outcome:
+def outcome(before: LinearGaussian, after: LinearGaussian, take: np.ndarray, *,
+            measurement_var: Float[np.ndarray, "k"], target: DrawTarget, functionals: Float[np.ndarray, "p n"],
+            rng: np.random.Generator, draws: int, outer: int, recent_z: Float[np.ndarray, "r"],
+            label: str) -> Outcome:
     """What the rules read after the measurements `take` arrived: `before` the belief that chose them, `after` the
     belief with their values present. Each new value is standardized by its marginal predictive under `before`; the
     decisions and the level before are the target's on `draws` joint draws of the functionals under each belief.
+
+    `measurement_var` is each new reading's own realized error variance, in `take`'s order (a value forecast from a
+    partial learning curve carries its forecast variance; an exact one 0), and `before` is read with it added to those
+    measurements' noise (`LinearGaussian.with_measurement_var`), for z and for the preposterior alike: added to z's
+    denominator alone, the levels after the belief predicted would be an exact reading's, narrower than the one found,
+    and `RiskRise`'s tail would not be exact (a consumer, 2026-11-08; the calibration-views spec, §4). `after`
+    must have conditioned on the same noise: its noise over every measurement present after is `before`'s with the
+    variance added, or the outcome is refused.
 
     The level after and the `outer` levels after the belief before predicted (its preposterior, `before.revise`) are
     read on ONE set of `draws` draws of what is left unknown after (whose covariance a Gaussian belief fixes before
@@ -217,6 +226,11 @@ def outcome(before: LinearGaussian, after: LinearGaussian, take: np.ndarray, *, 
     new = take & ~before.present
     if not after.present[new].all():
         raise ValueError("every measurement of the outcome must be present after it")
+    before = before.with_measurement_var(take, measurement_var)
+    seen = after.present
+    if not np.allclose(after.noise_cov[np.ix_(seen, seen)], before.noise_cov[np.ix_(seen, seen)], rtol=1e-12, atol=0.0):
+        raise ValueError("the belief after conditioned on another noise than the belief before with the readings' "
+                         "measurement variances added")
     mean, cov = before.predictive(take)
     z = (after.values[new] - mean) / np.sqrt(np.diag(cov))
     d_before = before.draw(functionals, rng, draws=draws)
