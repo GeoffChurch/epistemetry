@@ -73,6 +73,7 @@ files = [
     "tests/test_priors.py",
     "tests/test_checks.py",
     "tests/test_selection.py",
+    "tests/test_instruments.py",
     "tests/test_belief.py",
     "tests/test_decide.py",
     "tests/test_urn.py",

@@ -161,6 +161,39 @@ def simulate_factors_from_prior(rng: np.random.Generator, n_item: int, n_inst: i
     return data_of(cs, n_item, n_inst, factors=design), truth
 
 
+class Judged(NamedTuple):
+    """A store drawn under `InstrumentDecomposition.pooled_by("judge", ...)`'s prior, and its truth: each judge's order
+    advantage and affinity bonus, each instrument's deviations from them, and their spreads."""
+
+    data: ComparisonData[str, str]
+    truth: Truth
+    judge: tuple[str, ...]                 #: each instrument's judge
+    advantage: np.ndarray                  #: each instrument's order advantage, its judge's plus its deviation
+    bonus: np.ndarray                      #: each instrument's affinity bonus, likewise
+    tau: tuple[float, float]               #: the deviations' spreads: the order advantage's, the affinity bonus's
+
+
+def simulate_judged_from_prior(rng: np.random.Generator, n_item: int, judges: Sequence[str], n: int, *,
+                               spreads: InstrumentSpreads) -> Judged:
+    """One store drawn from the model's own prior under `pooled_by("judge", judges)`: each judge's order advantage and
+    affinity bonus from N(0, BIAS_SD^2), each instrument's deviations from N(0, tau^2) with each tau exponential at the
+    instrument terms' rate, its four spreads from `spreads`, the quality as `simulate_from_prior` draws it. Instrument
+    s is in affinity group `s % 2`."""
+    names = sorted(set(judges))
+    instruments = InstrumentDecomposition.pooled_by("judge", judges)
+    sq = float(rng.gamma(2.0, QUALITY.total_mode))
+    sig = instrument_spreads_from_prior(rng, spreads, instruments)
+    a = dict(zip(names, rng.normal(0.0, BIAS_SD, len(names)), strict=True))
+    c = dict(zip(names, rng.normal(0.0, BIAS_SD, len(names)), strict=True))
+    tau = (float(rng.exponential(1.0 / INSTRUMENTS.rate)), float(rng.exponential(1.0 / INSTRUMENTS.rate)))
+    advantage = np.array([a[j] for j in judges]) + rng.normal(0.0, tau[0], len(judges))
+    bonus = np.array([c[j] for j in judges]) + rng.normal(0.0, tau[1], len(judges))
+    cs, truth = simulate(rng, n_item, tuple((float(x), float(y), s % 2) for s, (x, y) in enumerate(zip(advantage, bonus))),
+                         n, sq=sq, su=sig[0], sv=sig[1], sw=sig[2], sz=sig[3])
+    return Judged(data=data_of(cs, n_item, len(judges), instruments=instruments), truth=truth, judge=tuple(judges),
+                  advantage=advantage, bonus=bonus, tau=tau)
+
+
 def true_percentiles(t: Truth, s: int, rated: list[int]) -> dict[int, float]:
     """Each rated item's percentile under instrument s: both orders averaged, bonus removed."""
     alpha = t.instruments[s][0]
