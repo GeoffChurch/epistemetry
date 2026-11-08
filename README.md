@@ -344,7 +344,7 @@ Design.of(d, units).covariance({"arm_sd": 0.3, "shift_sd": 0.05})   # consumer's
 `ratings.pairwise` is one fit over every comparison a panel of judges made: each item's quality per judge, net of
 the judge's order advantage and affinity offsets, with four random-effect spreads per judge
 (`docs/superpowers/specs/2026-09-25-pairwise-priors-checks-design.md` §1; ported from `a consumer`'s joint
-rating model). It is an instance of `models`: `declarations(decomposition, n_instruments, bias_sd=)` states the
+rating model). It is an instance of `models`: `declarations(decomposition, instruments, bias_sd=)` states the
 Bradley-Terry model as LGM declarations (each comparison a `Composite` of its first and second item, the quality
 and each judge's offset read first minus second, the order sensitivity first only, the pair terms on the pair) and
 `BradleyTerry.of(data, priors)` compiles it under the spec's drop rule, so a term that separates nothing in this
@@ -357,14 +357,21 @@ factor per attribute). Factors that split the compared items alike merge into on
 themselves; `Decomposition.aliasing(threshold=)` says which levels the items cannot separate, one row per item,
 before any comparison is spent, and `ComparisonData.restricted(comparisons)` is the data over some comparisons (the
 items and instruments they involve, renumbered, levels carried). Their contrasts are estimated jointly, and the quality's spreads share one prior on how its variance
-divides (`QualityPrior`, a `models.spread_priors.JointDivision`). Every prior is stated in
-`Priors(bias_sd, quality, spreads)`, the judges' spreads an `InstrumentSpreads` Strategy
-(`PenalizedComplexitySpreads` or `PooledSpreads`), and every optimiser setting in `Fitting`. `fit(data,
+divides (`QualityPrior`, a `models.spread_priors.JointDivision`). A judge's order advantage and affinity bonus
+decompose the same way (`InstrumentDecomposition`, `docs/superpowers/specs/2026-11-08-new-and-pooled-instruments.md`):
+each the sum of terms over the instruments' attributes, a term `Fixed` (a column per level at `N(0, bias_sd^2)`) or
+`Learned` (a random factor whose spread `tau[name]` the data decide); `InstrumentDecomposition.independent(n)` is each
+instrument on its own, and `pooled_by("judge", levels)` is each judge's fixed term plus each instrument's learned
+deviation from it, so a judge's instruments borrow from each other as far as they agree. Every prior is stated in
+`Priors(instruments, quality, spreads)`, the instrument terms' in `InstrumentPriors`, the judges' spreads an
+`InstrumentSpreads` Strategy (`PenalizedComplexitySpreads`, or `PooledSpreads` with one population per term and each
+level of its `by` attributes), and every optimiser setting in `Fitting`. `fit(data,
 priors=, fitting=)` is the mode, by Laplace over the latent model (`models.laplace`), always from cold: it ranks and
 chooses and states no interval. In between cold fits refit only the effects with `refit_parameters(data, held,
 fitting=)`, which holds `held`'s spreads and is exact given them.
 
-**Typed.** `pairwise` is generic in the caller's labels: `fit(ComparisonData.of(tocs, judges, comparisons, decomposition), ...)` is a
+**Typed.** `pairwise` is generic in the caller's labels: `fit(ComparisonData.of(tocs, judges, comparisons, decomposition,
+instrument_decomposition=InstrumentDecomposition.independent(len(judges))), ...)` is a
 `PairwiseFit[TocId, JudgeKey]` when those are the labels' types, and `percentiles` comes back keyed by `TocId`.
 
 ### Its posterior
@@ -373,7 +380,11 @@ fitting=)`, which holds `held`'s spreads and is exact given them.
 no-U-turn sampler and
 returns a `Posterior`, which answers the questions that carry an interval (`percentiles`,
 `terms`, `quality_draws`, `predict`) from the draws: an interval is a quantile of the draws, so it
-carries the uncertainty of every spread at once. `pairwise.fit` is the mode: it ranks and chooses
+carries the uncertainty of every spread at once. `predict(candidates, new=...)` forecasts under an instrument the data
+never saw only when `new` declares it, with its levels (`{"slot 7": {"judge": "gemma"}}`): it reads the terms of the
+levels the data hold and draws the rest from their priors, and an instrument neither held nor declared is refused.
+`PairwiseFit.predict(candidates, new=...)` is the same forecast at the mode, every effect without a column integrated
+over its prior. `pairwise.fit` is the mode: it ranks and chooses
 and states no interval. Four numbers decide whether to believe a fit: **R-hat** (chains agree), **effective sample size** (enough independent
 draws), **divergences** (the sampler did not fall off a cliff in the geometry), and
 `spread_prior_mass` (the prior probability of each spread's central 95% posterior interval;
