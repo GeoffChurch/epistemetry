@@ -15,10 +15,14 @@
 # locally with them out (2026-11-07), against 8m09s with them in.
 name: tests
 
+# Prose and write-ups run nothing this suite checks: neither the package nor tests/ imports experiments/,
+# and mypy covers the package. 61 of 156 pushes from Oct 1 to Nov 4 changed only these.
 on:
   push:
     branches: [master]
+    paths-ignore: ["docs/**", "experiments/**", "**/*.md"]
   pull_request:
+    paths-ignore: ["docs/**", "experiments/**", "**/*.md"]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -27,6 +31,9 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-latest
+    # With the slow tests weekly the suite took 2m59s on two workstation cores (2026-11-07); a hosted
+    # runner's are slower. The default cap is 6 h, which a hang would bill in full.
+    timeout-minutes: 30
     env:
       OPENBLAS_NUM_THREADS: "1"
       OMP_NUM_THREADS: "1"
