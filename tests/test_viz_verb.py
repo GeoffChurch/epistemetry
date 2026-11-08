@@ -114,8 +114,8 @@ def test_the_parser_refuses_what_it_cannot_read(tmp_path: Path, capsys: pytest.C
     source, plot = parse(_raw(tmp_path))
     assert isinstance(plot, Plot)
     assert plot.slice.interval == Observed(level=0.9) and plot.slice.display is viz.IDENTITY
-    for field, bad, match in (("x", "size:log10", "log2 or linear"), ("interval", "credible", "interval"),
-                              ("interval", "bayes:0.9", "credible, predictive or observed"),
+    for field, bad, match in (("x", "size:log10", "log2, <attribute>:linear"), ("interval", "credible", "interval"),
+                              ("interval", "bayes:0.9", "credible, predictive, observed or estimated"),
                               ("display", "tests.test_viz_verb:SOURCE", "not a Display")):
         with pytest.raises((ValueError, TypeError), match=match):
             parse({**_raw(tmp_path), field: bad})

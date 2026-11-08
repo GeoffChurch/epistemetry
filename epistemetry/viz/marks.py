@@ -28,6 +28,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal, NamedTuple
 
+from epistemetry.viz.tabular import Text
+
 
 class Tick(NamedTuple):
     """A tick's position and its label."""
@@ -38,13 +40,14 @@ class Tick(NamedTuple):
 
 @dataclass(frozen=True, kw_only=True)
 class Axis:
-    """An axis's extent and its ticks, and whether grid lines follow them (the value axis's do; a level axis's
-    labels are enough)."""
+    """An axis's extent and its ticks, whether grid lines follow them (the value axis's do; a level axis's labels
+    are enough), and whether its tick labels are slanted (long levels along x)."""
 
     lo: float
     hi: float
     ticks: tuple[Tick, ...]
     grid: bool
+    slanted: bool
 
 
 #: How a point is drawn: an observation of a slice's unit; a forecast's observation; a ring round one a rule is met
@@ -303,18 +306,10 @@ class Legend:
 
 
 @dataclass(frozen=True, kw_only=True)
-class Cells:
-    """A table as text: its columns and its rows, what the CSV holds and the page's table view shows."""
-
-    columns: tuple[str, ...]
-    rows: tuple[tuple[str, ...], ...]
-
-
-@dataclass(frozen=True, kw_only=True)
 class Drawing:
     """A figure: its `heading` (the title, or a default for the page), the `title` a paper's figure carries (given,
     or none), what its numbers are (`meta`, the table's header), the legend, the panels with as many to a row as
-    `columns` and each `width` main panels wide, and the table's cells."""
+    `columns` and each `width` main panels wide, and the table's text (what its CSV holds)."""
 
     heading: str
     title: str | None
@@ -323,4 +318,4 @@ class Drawing:
     panels: tuple[Panel, ...]
     columns: int
     width: float
-    cells: Cells
+    cells: Text

@@ -1,14 +1,17 @@
 """A belief's slice: a source's units, cut by a spec into one table of lines with intervals and the observations as
-points (docs/superpowers/specs/2026-11-01-belief-slices-and-plots.md §1.1-§4). numpy and the standard library only.
+points (docs/superpowers/specs/2026-11-01-belief-slices-and-plots.md §1.1-§4; categorical x and estimates,
+docs/superpowers/specs/2026-11-08-categories-pit-and-grids.md §1). numpy and the standard library only.
 
 A source (`SliceSource`, which a consumer implements, or the plain `Source`) gives its units, each a mapping from
 attribute name to level; its belief over them (`UnitBelief`: `Moments` for a Gaussian, read through
-`epistemetry.stats.belief.Belief.moments`, or `Draws`, its draws' quantiles), or none for data only; and its
-observations, each a unit, a value and its own attributes (the seed). A spec (`Slice`) names the x attribute and its
-coordinate (`Log2`, `Linear`), the series attribute, the facets (one panel per combination of their levels), the
-filters, the interval (`Credible`, `Predictive`, `Observed`: a Strategy, never defaulted, since the two belief
-intervals answer different questions), the display transform, and the series to draw in palette order. `take` reads
-the table (`SliceTable`): one line row per (panel, series, x), and each observation of a drawn unit as a point.
+`epistemetry.stats.belief.Belief.moments`, or `Draws`, its draws' quantiles), or each unit's estimate and its
+standard error (`Estimates`, a Monte Carlo value's), or none for data only; and its observations, each a unit, a value
+and its own attributes (the seed). A spec (`Slice`) names the x attribute and its coordinate (`Log2`, `Linear` for a
+number; `Ordinal`, `Nominal` for levels in an order or none; `Sorted`, levels in the order of their own centres), the
+series attribute, the facets (one panel per combination of their levels), the filters, the interval (`Credible`,
+`Predictive`, `Observed`, `Estimated`: a Strategy, never defaulted, since each answers its own question, each reading
+only its own kind of source), the display transform, and the series to draw in palette order. `take` reads the table
+(`SliceTable`): one line row per (panel, series, x), and each observation of a drawn unit as a point.
 
 The source decides which units exist and the slice never invents one: a unit no observation names is read from the
 belief like any other (`moments` on its row) and marked unmeasured (`Line.measured`), so a renderer can draw the
@@ -18,15 +21,14 @@ faceted nor filtered that varies) is refused, naming the attribute, rather than 
 The display transform is applied last, to the centre, the interval's ends and the points. It must be monotone over
 the values it carries, or an interval's ends would not map to an interval's (a decreasing one swaps them); the line is
 then the transform of the centre on the model's scale, a Gaussian's median rather than its mean, and the table
-records both the transform's name and what its centre is.
+records both the transform's name and what its centre is. A categorical x is placed after it, so `Sorted` orders the
+levels by the centres the table holds, and the table records the order its levels were placed in.
 """
 from __future__ import annotations
 
-import csv
 import math
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from pathlib import Path
 from statistics import NormalDist
 from typing import Any, NamedTuple, Protocol, runtime_checkable
 
@@ -36,6 +38,7 @@ from epistemetry._shape import Float
 from epistemetry._values import ByValue
 from epistemetry.stats.belief import Belief
 from epistemetry.viz.readings import Marginal, t_quantile
+from epistemetry.viz.tabular import Text, number_text
 
 #: How many series the palette tells apart (`epistemetry.viz.html.PALETTE`); a ninth is refused.
 MAX_SERIES = 8
@@ -106,6 +109,23 @@ def _check_noise(rows: np.ndarray, noise: np.ndarray) -> None:
         raise ValueError("every noise variance must be finite and non-negative")
 
 
+@dataclass(frozen=True, eq=False, kw_only=True)
+class Estimates(ByValue):
+    """What a source gives in place of a belief when each unit's number is an estimate (the categories spec §1.3): one
+    estimate and its standard error per unit, a Monte Carlo value's (`design.kg_star`'s `Valuation`, value and
+    standard error), read by `Estimated` and by no belief's interval."""
+
+    centre: Float[np.ndarray, "u"]
+    se: Float[np.ndarray, "u"]
+
+    def __post_init__(self) -> None:
+        if self.centre.ndim != 1 or self.se.shape != self.centre.shape:
+            raise ValueError(f"one estimate and one standard error per unit: centre {self.centre.shape}, se "
+                             f"{self.se.shape}")
+        if not (np.all(np.isfinite(self.centre)) and np.all(np.isfinite(self.se) & (self.se >= 0))):
+            raise ValueError("every estimate is finite and every standard error finite and non-negative")
+
+
 @dataclass(frozen=True, kw_only=True)
 class Observation:
     """One measurement of a unit (its index in the source's units): its value on the belief's scale, and its own
@@ -118,14 +138,14 @@ class Observation:
 
 @runtime_checkable
 class SliceSource(Protocol):
-    """What a slice reads: the units, each a mapping from attribute name to level; the belief over them, or None for
-    a source of data only; and the observations."""
+    """What a slice reads: the units, each a mapping from attribute name to level; the belief over them, or each
+    one's estimate and its standard error (`Estimates`), or None for a source of data only; and the observations."""
 
     @property
     def units(self) -> Sequence[Mapping[str, str]]: ...
 
     @property
-    def belief(self) -> UnitBelief | None: ...
+    def belief(self) -> UnitBelief | Estimates | None: ...
 
     @property
     def observations(self) -> Sequence[Observation]: ...
@@ -136,7 +156,7 @@ class Source:
     """A `SliceSource` as plain data."""
 
     units: Sequence[Mapping[str, str]]
-    belief: UnitBelief | None
+    belief: UnitBelief | Estimates | None
     observations: Sequence[Observation]
 
 
@@ -144,9 +164,28 @@ class Source:
 # The spec's parts
 # ---------------------------------------------------------------------------------------------------------------------
 
+class Placed(NamedTuple):
+    """A kept unit as its x level is placed: the level, its panel and series, and its centre on the display scale."""
+
+    level: str
+    facet: tuple[str, ...]
+    series: str
+    centre: float
+
+
+@dataclass(frozen=True, kw_only=True)
+class Placement:
+    """Where each x level sits (`at`), and the levels' order when the coordinate placed them one apart (None for a
+    number's coordinate), which the table records."""
+
+    at: Mapping[str, float]
+    order: tuple[str, ...] | None
+
+
 @runtime_checkable
 class Coordinate(Protocol):
-    """Where a level of the x attribute sits on the x axis."""
+    """Where each level of the x attribute sits on the x axis, and whether the axis is nominal: no line between its
+    levels, drawn down the page as a forest."""
 
     @property
     def attribute(self) -> str: ...
@@ -156,7 +195,12 @@ class Coordinate(Protocol):
         """`<attribute>:<name>`, as the verb's `--x` spells it."""
         ...
 
-    def at(self, level: str) -> float: ...
+    @property
+    def nominal(self) -> bool: ...
+
+    def place(self, cells: Sequence[Placed]) -> Placement:
+        """Each level of `cells` placed, the cells being every kept unit's (or forecast's) with its centre."""
+        ...
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -169,11 +213,18 @@ class Log2:
     def spelled(self) -> str:
         return f"{self.attribute}:log2"
 
-    def at(self, level: str) -> float:
-        v = _number(self.attribute, level)
-        if v <= 0:
-            raise ValueError(f"{self.attribute}={level!r} is not positive, so it has no log2 coordinate")
-        return math.log2(v)
+    @property
+    def nominal(self) -> bool:
+        return False
+
+    def place(self, cells: Sequence[Placed]) -> Placement:
+        at = {}
+        for level in {c.level for c in cells}:
+            v = _number(self.attribute, level)
+            if v <= 0:
+                raise ValueError(f"{self.attribute}={level!r} is not positive, so it has no log2 coordinate")
+            at[level] = math.log2(v)
+        return Placement(at=at, order=None)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -186,8 +237,12 @@ class Linear:
     def spelled(self) -> str:
         return f"{self.attribute}:linear"
 
-    def at(self, level: str) -> float:
-        return _number(self.attribute, level)
+    @property
+    def nominal(self) -> bool:
+        return False
+
+    def place(self, cells: Sequence[Placed]) -> Placement:
+        return Placement(at={level: _number(self.attribute, level) for level in {c.level for c in cells}}, order=None)
 
 
 def _number(attribute: str, level: str) -> float:
@@ -198,6 +253,107 @@ def _number(attribute: str, level: str) -> float:
     if not math.isfinite(v):
         raise ValueError(f"{attribute}={level!r} is not finite, so it has no coordinate")
     return v
+
+
+def _check_order(attribute: str, order: tuple[str, ...] | None) -> None:
+    if order is not None and (not order or len(set(order)) != len(order)):
+        raise ValueError(f"{attribute}'s order names each level once, got {order}")
+
+
+def _in_order(attribute: str, order: tuple[str, ...] | None, cells: Sequence[Placed]) -> Placement:
+    """Each level at its place in `order`, one apart, or in the levels' natural order when it is None; a level outside
+    a given order refused, naming it, so a filter that adds a level is not drawn off the axis."""
+    levels = {c.level for c in cells}
+    placed = tuple(natural(levels)) if order is None else order
+    outside = natural(levels - set(placed))
+    if outside:
+        raise ValueError(f"{attribute}'s order {list(placed)} does not place {outside}")
+    return Placement(at={level: float(i) for i, level in enumerate(placed)}, order=placed)
+
+
+@dataclass(frozen=True, kw_only=True)
+class Ordinal:
+    """Levels in an order (model sizes small, medium, large): each at its place in `order`, one apart, the line drawn
+    through them as for a number; `order` None for the levels' natural order. The order changes no number, only where
+    a level sits."""
+
+    attribute: str
+    order: tuple[str, ...] | None
+
+    def __post_init__(self) -> None:
+        _check_order(self.attribute, self.order)
+
+    @property
+    def spelled(self) -> str:
+        return f"{self.attribute}:ordinal" + ("" if self.order is None else ":" + ",".join(self.order))
+
+    @property
+    def nominal(self) -> bool:
+        return False
+
+    def place(self, cells: Sequence[Placed]) -> Placement:
+        return _in_order(self.attribute, self.order, cells)
+
+
+@dataclass(frozen=True, kw_only=True)
+class Nominal:
+    """Levels with no order between them (items, presets, venues): placed as `Ordinal`'s, and no line between them,
+    since a line implies a level between two; drawn down the page as a forest, the series side by side."""
+
+    attribute: str
+    order: tuple[str, ...] | None
+
+    def __post_init__(self) -> None:
+        _check_order(self.attribute, self.order)
+
+    @property
+    def spelled(self) -> str:
+        return f"{self.attribute}:nominal" + ("" if self.order is None else ":" + ",".join(self.order))
+
+    @property
+    def nominal(self) -> bool:
+        return True
+
+    def place(self, cells: Sequence[Placed]) -> Placement:
+        return _in_order(self.attribute, self.order, cells)
+
+
+@dataclass(frozen=True, kw_only=True)
+class Sorted:
+    """A nominal coordinate in the order of the table's own centres (on the display scale), `descending` from the
+    largest or not: which end is best is the reader's, so it is required. Refused unless the slice has one panel and
+    each level one line, since otherwise a level's centre names several numbers."""
+
+    attribute: str
+    descending: bool
+
+    @property
+    def spelled(self) -> str:
+        return f"{self.attribute}:sorted-{'descending' if self.descending else 'ascending'}"
+
+    @property
+    def nominal(self) -> bool:
+        return True
+
+    def place(self, cells: Sequence[Placed]) -> Placement:
+        missing = natural(c.level for c in cells if not math.isfinite(c.centre))
+        if missing:
+            raise ValueError(f"{self.spelled} orders the levels by their centres, and {missing} have none")
+        panels = {c.facet for c in cells}
+        if len(panels) > 1:
+            raise ValueError(f"{self.spelled} orders the levels by their centres, and with {len(panels)} panels a "
+                             f"level's centre is several numbers: filter to one panel")
+        counts: dict[str, int] = {}
+        for c in cells:
+            counts[c.level] = counts.get(c.level, 0) + 1
+        shared = natural(level for level, n in counts.items() if n > 1)
+        if shared:
+            raise ValueError(f"{self.spelled} orders the levels by their centres, and {shared} each have several "
+                             f"lines (series or references): filter to one line per level")
+        centre = {c.level: c.centre for c in cells}
+        placed = tuple(sorted(natural(centre), key=lambda level: -centre[level] if self.descending else
+                              centre[level]))
+        return Placement(at={level: float(i) for i, level in enumerate(placed)}, order=placed)
 
 
 class Interval(Protocol):
@@ -213,6 +369,12 @@ class Interval(Protocol):
         """What the line is, in words, for the table's header."""
         ...
 
+    @property
+    def extrapolates(self) -> bool:
+        """Whether a unit no observation names is read by extrapolation (a belief's, or data's absence), and so marked
+        unmeasured (`Line.measured`) and drawn apart; an estimate stands on its own, and is never marked."""
+        ...
+
     def read(self, source: SliceSource, units: np.ndarray) -> Marginal: ...
 
 
@@ -222,10 +384,14 @@ def check_level(level: float) -> None:
 
 
 def _believed(source: SliceSource, units: np.ndarray, *, level: float, predictive: bool, spelled: str) -> Marginal:
-    if source.belief is None:
+    belief = source.belief
+    if belief is None:
         raise ValueError(f"{spelled} reads the source's belief, and this source has no belief: a source of data "
                          f"only is drawn with observed:<level>")
-    q = source.belief.quantiles((0.5, (1 - level) / 2, (1 + level) / 2), predictive=predictive)[units]
+    if isinstance(belief, Estimates):
+        raise ValueError(f"{spelled} reads a belief (Moments or Draws), and this source gives Estimates (an estimate "
+                         f"and its standard error per unit): draw it with estimated:<level>")
+    q = belief.quantiles((0.5, (1 - level) / 2, (1 + level) / 2), predictive=predictive)[units]
     return Marginal(centre=q[:, 0], lo=q[:, 1], hi=q[:, 2], notes=("",) * len(units))
 
 
@@ -245,6 +411,10 @@ class Credible:
     @property
     def centre(self) -> str:
         return "posterior median"
+
+    @property
+    def extrapolates(self) -> bool:
+        return True
 
     def read(self, source: SliceSource, units: np.ndarray) -> Marginal:
         return _believed(source, units, level=self.level, predictive=False, spelled=self.spelled)
@@ -267,8 +437,48 @@ class Predictive:
     def centre(self) -> str:
         return "posterior median"
 
+    @property
+    def extrapolates(self) -> bool:
+        return True
+
     def read(self, source: SliceSource, units: np.ndarray) -> Marginal:
         return _believed(source, units, level=self.level, predictive=True, spelled=self.spelled)
+
+
+@dataclass(frozen=True, kw_only=True)
+class Estimated:
+    """Each unit's estimate with its standard error (a source's `Estimates`): centre +- q se, q the standard normal's
+    quantile at (1 + level) / 2. An interval of Monte Carlo error, not of a belief, so it reads no belief."""
+
+    level: float
+
+    def __post_init__(self) -> None:
+        check_level(self.level)
+
+    @property
+    def spelled(self) -> str:
+        return f"estimated:{self.level:g}"
+
+    @property
+    def centre(self) -> str:
+        return "estimate"
+
+    @property
+    def extrapolates(self) -> bool:
+        return False
+
+    def read(self, source: SliceSource, units: np.ndarray) -> Marginal:
+        estimates = source.belief
+        if not isinstance(estimates, Estimates):
+            gives = "nothing" if estimates is None else f"a belief ({type(estimates).__name__})"
+            raise ValueError(f"{self.spelled} reads Estimates (an estimate and its standard error per unit), and this "
+                             f"source gives {gives}: draw a belief with credible:<level> or predictive:<level>, data "
+                             f"with observed:<level>")
+        if len(estimates.centre) != len(source.units):
+            raise ValueError(f"the source has {len(source.units)} units and {len(estimates.centre)} estimates")
+        q = NormalDist().inv_cdf((1 + self.level) / 2)
+        centre, se = estimates.centre[units], estimates.se[units]
+        return Marginal(centre=centre, lo=centre - q * se, hi=centre + q * se, notes=("",) * len(units))
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -288,6 +498,10 @@ class Observed:
     @property
     def centre(self) -> str:
         return "mean of the observations"
+
+    @property
+    def extrapolates(self) -> bool:
+        return True
 
     def read(self, source: SliceSource, units: np.ndarray) -> Marginal:
         by_unit: dict[int, list[float]] = {int(u): [] for u in units}
@@ -323,6 +537,10 @@ class Display:
 
 
 IDENTITY = Display(name="identity", transform=_identity)
+
+
+#: The table's own columns, after one column per facet, the series and the x attribute.
+_COLUMNS = ("kind", "coordinate", "centre", "lo", "hi", "value", "measured", "note", "observation")
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -409,12 +627,16 @@ class Point:
 
 @dataclass(frozen=True, kw_only=True)
 class SliceTable:
-    """A slice's numbers and what they are: the attributes it was cut by, the panels in order, the series levels in
-    palette order and the references, the interval and display as spelled, what the centre is, and the rows (lines
-    by panel, series and x; points likewise)."""
+    """A slice's numbers and what they are: the x attribute, its coordinate as spelled, whether it is nominal (drawn
+    down the page, no line between levels) and the order its levels were placed in (None for a number's), the
+    attributes it was cut by, the panels in order, the series levels in palette order and the references, the
+    interval and display as spelled, what the centre is, and the rows (lines by panel, series and x; points
+    likewise)."""
 
     x: str
     coordinate: str
+    nominal: bool
+    levels: tuple[str, ...] | None
     series: str
     facets: tuple[str, ...]
     panels: tuple[tuple[str, ...], ...]
@@ -435,6 +657,28 @@ class SliceTable:
         stray = sorted(({ln.series for ln in self.lines} | {p.series for p in self.points}) - drawn)
         if stray:
             raise ValueError(f"rows of series the table does not draw: {stray}")
+
+    def header(self) -> tuple[str, ...]:
+        """What the table's numbers are, one line each: the CSV's comment lines, and the HTML page's caption."""
+        refs = f"; references: {', '.join(self.references)}" if self.references else ""
+        order = "" if self.levels is None else f" (order: {', '.join(self.levels)})"
+        return (f"interval: {self.interval}",
+                f"display: {self.display} (the centre is the {self.centre}, carried through it)",
+                f"x: {self.coordinate}{order}",
+                f"series: {self.series} (order: {', '.join(self.order)}{refs})",
+                f"facets: {', '.join(self.facets) or 'none'}")
+
+    def text(self) -> Text:
+        """The table as text cells: its columns, then a row per line and per point. What the CSV holds and the HTML
+        page's table view shows, so the two cannot differ."""
+        out = []
+        for ln in self.lines:
+            out.append((*ln.facet, ln.series, ln.level, "line", repr(ln.x), number_text(ln.centre),
+                        number_text(ln.lo), number_text(ln.hi), "", str(ln.measured), ln.note, ""))
+        for p in self.points:
+            out.append((*p.facet, p.series, p.level, "point", repr(p.x), "", "", "", number_text(p.value), "", "",
+                        p.label))
+        return Text(columns=(*self.facets, self.series, self.x, *_COLUMNS), rows=tuple(out))
 
 
 def natural(levels: Iterable[str]) -> list[str]:
@@ -553,10 +797,14 @@ def take(source: SliceSource, spec: Slice) -> SliceTable:
     panels = sort_panels((cell[0] for cell in cells), width=len(spec.facets))
     panel_rank = {f: i for i, f in enumerate(panels)}
     position = {k: i for i, k in enumerate(keep)}
+    placement = spec.x.place([Placed(level=units[k][spec.x.attribute], facet=tuple(units[k][a] for a in spec.facets),
+                                     series=units[k][spec.series], centre=float(band.centre[position[k]]))
+                              for k in keep])
 
     def where_in(k: int) -> tuple[tuple[str, ...], str, str, float]:
         u = units[k]
-        return tuple(u[a] for a in spec.facets), u[spec.series], u[spec.x.attribute], spec.x.at(u[spec.x.attribute])
+        level = u[spec.x.attribute]
+        return tuple(u[a] for a in spec.facets), u[spec.series], level, placement.at[level]
 
     def sort_key(k: int) -> tuple[int, int, float]:
         facet, series, _, x = where_in(k)
@@ -567,60 +815,14 @@ def take(source: SliceSource, spec: Slice) -> SliceTable:
         facet, series, level, x = where_in(k)
         i = position[k]
         lines.append(Line(facet=facet, series=series, level=level, x=x, centre=float(band.centre[i]),
-                          lo=float(band.lo[i]), hi=float(band.hi[i]), measured=k in measured, note=band.notes[i]))
+                          lo=float(band.lo[i]), hi=float(band.hi[i]),
+                          measured=k in measured or not spec.interval.extrapolates, note=band.notes[i]))
     points = []
     for j in sorted(range(len(observed)), key=lambda j: sort_key(observed[j].unit)):
         facet, series, level, x = where_in(observed[j].unit)
         label = ", ".join(f"{a}={v}" for a, v in observed[j].attributes.items())
         points.append(Point(facet=facet, series=series, level=level, x=x, value=float(values[j]), label=label))
-    return SliceTable(x=spec.x.attribute, coordinate=spec.x.spelled, series=spec.series, facets=spec.facets,
-                      panels=tuple(panels), order=order, references=spec.references, interval=spec.interval.spelled,
-                      display=spec.display.name, centre=spec.interval.centre, lines=tuple(lines),
-                      points=tuple(points))
-
-
-# ---------------------------------------------------------------------------------------------------------------------
-# The table as CSV
-# ---------------------------------------------------------------------------------------------------------------------
-
-#: The table's own columns, after one column per facet, the series and the x attribute.
-_COLUMNS = ("kind", "coordinate", "centre", "lo", "hi", "value", "measured", "note", "observation")
-
-
-def number_text(v: float) -> str:
-    return "" if math.isnan(v) else repr(v)
-
-
-def header(table: SliceTable) -> list[str]:
-    """What the table's numbers are, one line each: the CSV's comment lines, and the HTML page's caption."""
-    refs = f"; references: {', '.join(table.references)}" if table.references else ""
-    return [f"interval: {table.interval}",
-            f"display: {table.display} (the centre is the {table.centre}, carried through it)",
-            f"x: {table.coordinate}",
-            f"series: {table.series} (order: {', '.join(table.order)}{refs})",
-            f"facets: {', '.join(table.facets) or 'none'}"]
-
-
-def rows(table: SliceTable) -> tuple[list[str], list[list[str]]]:
-    """The table as text cells: its columns, then a row per line and per point. What the CSV holds and the HTML
-    page's table view shows, so the two cannot differ."""
-    out = []
-    for ln in table.lines:
-        out.append([*ln.facet, ln.series, ln.level, "line", repr(ln.x), number_text(ln.centre),
-                    number_text(ln.lo), number_text(ln.hi), "", str(ln.measured), ln.note, ""])
-    for p in table.points:
-        out.append([*p.facet, p.series, p.level, "point", repr(p.x), "", "", "", number_text(p.value), "", "",
-                    p.label])
-    return [*table.facets, table.series, table.x, *_COLUMNS], out
-
-
-def write_csv(table: SliceTable, path: Path) -> None:
-    """The table, its header as `# ` comment lines first, then the rows (`rows`); numbers by their repr, so they read
-    back exactly, and an absent number empty."""
-    columns, body = rows(table)
-    with open(path, "w", newline="") as f:
-        for line in header(table):
-            f.write(f"# {line}\n")
-        w = csv.writer(f)
-        w.writerow(columns)
-        w.writerows(body)
+    return SliceTable(x=spec.x.attribute, coordinate=spec.x.spelled, nominal=spec.x.nominal, levels=placement.order,
+                      series=spec.series, facets=spec.facets, panels=tuple(panels), order=order,
+                      references=spec.references, interval=spec.interval.spelled, display=spec.display.name,
+                      centre=spec.interval.centre, lines=tuple(lines), points=tuple(points))

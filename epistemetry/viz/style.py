@@ -43,7 +43,8 @@ def level_axis(at: Iterable[tuple[float, str]], *, grid: bool) -> Axis:
     ticks = sorted(set(at))
     lo, hi = ticks[0][0], ticks[-1][0]
     pad = 0.04 * (hi - lo) if hi > lo else 0.5
-    return Axis(lo=lo - pad, hi=hi + pad, ticks=tuple(Tick(at=x, text=t) for x, t in ticks), grid=grid)
+    return Axis(lo=lo - pad, hi=hi + pad, ticks=tuple(Tick(at=x, text=t) for x, t in ticks), grid=grid,
+                slanted=False)
 
 
 def round_axis(values: Iterable[float], *, grid: bool) -> Axis:
@@ -58,7 +59,7 @@ def round_axis(values: Iterable[float], *, grid: bool) -> Axis:
     first = math.ceil(lo / step)
     ticks = tuple(Tick(at=k * step, text=_tick_text(k * step, step))
                   for k in range(first, math.floor(hi / step) + 1))
-    return Axis(lo=lo, hi=hi, ticks=ticks, grid=grid)
+    return Axis(lo=lo, hi=hi, ticks=ticks, grid=grid, slanted=False)
 
 
 def _round_step(raw: float) -> float:

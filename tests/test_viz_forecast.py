@@ -25,8 +25,8 @@ from epistemetry.stats.belief import LinearGaussian
 from epistemetry.stats.checks import BoundOnZ, DriftOfZ
 from epistemetry.viz.cli import main
 from epistemetry.viz.forecast import (Along, Arrival, Calibration, CalibrationTable, Forecast, Forecasts,
-                                      GaussianPredictive, OnScale, Standardized, rows, rules_of, take,
-                                      write_csv)
+                                      GaussianPredictive, OnScale, Standardized, rules_of, take)
+from epistemetry.viz.tabular import write_csv
 from epistemetry.viz.html import Html, page
 from epistemetry.viz.readings import running_rms
 from epistemetry.viz.slice import IDENTITY, Display, Linear
@@ -92,8 +92,8 @@ def _stream(seed: int) -> tuple[list[Forecast], list[Outcome], list[np.ndarray]]
 
 
 def _spec(**over: object) -> Calibration:
-    fields: dict[str, object] = dict(x=Arrival(), series="arm", facets=(), where={}, order=None, references=(),
-                                     view=Standardized(), rules=(SURPRISE, DRIFT))
+    fields: dict[str, object] = dict(series="arm", facets=(), where={}, order=None, references=(),
+                                     view=Standardized(x=Arrival()), rules=(SURPRISE, DRIFT))
     fields.update(over)
     return Calibration(**fields)  # type: ignore[arg-type]
 
@@ -175,14 +175,15 @@ def test_on_scale_draws_the_predictive_interval_and_the_values_own_error_bar() -
     source = Forecasts(forecasts=[_forecast(0, 3.0, mean=1.0, var=4.0, measurement_var=0.0),
                                   _forecast(1, 2.0, mean=1.5, var=0.5, measurement_var=2.0)])
     q = NormalDist().inv_cdf(0.95)
-    table = take(source, _spec(view=OnScale(level=0.9, display=IDENTITY), rules=()))
+    table = take(source, _spec(view=OnScale(x=Arrival(), level=0.9, display=IDENTITY), rules=()))
     exact, noisy = table.rows
     assert (exact.y, exact.centre, exact.lo, exact.hi) == (3.0, 1.0, 1.0 - q * 2.0, 1.0 + q * 2.0)
     assert math.isnan(exact.bar_lo) and math.isnan(exact.bar_hi)           # a finished run has no error of its own
     assert (noisy.bar_lo, noisy.bar_hi) == (2.0 - q * math.sqrt(2.0), 2.0 + q * math.sqrt(2.0))
     assert noisy.z == (2.0 - 1.5) / math.sqrt(0.5 + 2.0)
     assert table.band is None and table.dashed == () and table.view == "on-scale:0.9"
-    negated = take(source, _spec(view=OnScale(level=0.9, display=Display(name="negated", transform=np.negative)),
+    negated = take(source, _spec(view=OnScale(x=Arrival(), level=0.9,
+                                              display=Display(name="negated", transform=np.negative)),
                                  rules=()))
     for r, n in zip(table.rows, negated.rows, strict=True):
         assert (n.y, n.centre, n.lo, n.hi) == (-r.y, -r.centre, -r.hi, -r.lo)
@@ -193,15 +194,16 @@ def test_on_scale_draws_the_predictive_interval_and_the_values_own_error_bar() -
 def test_a_non_monotone_display_is_refused() -> None:
     source = Forecasts(forecasts=[_forecast(0, -2.0, mean=1.0, var=1.0, measurement_var=0.0)])
     with pytest.raises(ValueError, match="monotone"):
-        take(source, _spec(view=OnScale(level=0.9, display=Display(name="square", transform=np.square)), rules=()))
+        take(source, _spec(view=OnScale(x=Arrival(), level=0.9, display=Display(name="square", transform=np.square)),
+                           rules=()))
 
 
 def test_a_rule_is_drawn_on_z_only_and_the_running_rms_along_arrival_only() -> None:
     with pytest.raises(ValueError, match="standardized"):
-        _spec(view=OnScale(level=0.9, display=IDENTITY), rules=(SURPRISE,))
+        _spec(view=OnScale(x=Arrival(), level=0.9, display=IDENTITY), rules=(SURPRISE,))
     with pytest.raises(ValueError, match="arrival order only"):
-        _spec(x=Along(coordinate=Linear(attribute="t")))
-    along = _spec(x=Along(coordinate=Linear(attribute="t")), rules=(SURPRISE,))
+        _spec(view=Standardized(x=Along(coordinate=Linear(attribute="t"))))
+    along = _spec(view=Standardized(x=Along(coordinate=Linear(attribute="t"))), rules=(SURPRISE,))
     forecasts, _, _ = _stream(0)
     table = take(Forecasts(forecasts=forecasts), along)
     assert table.x == "t" and table.coordinate == "t:linear" and table.running == () and table.drift is None
@@ -303,7 +305,7 @@ def test_each_observations_hover_holds_its_attributes() -> None:
 def test_the_page_on_scale_draws_each_interval_and_error_bar() -> None:
     source = Forecasts(forecasts=[_forecast(k, float(k), mean=0.5 * k, var=1.0, measurement_var=float(k % 2))
                                   for k in range(6)])
-    table = take(source, _spec(view=OnScale(level=0.9, display=IDENTITY), rules=()))
+    table = take(source, _spec(view=OnScale(x=Arrival(), level=0.9, display=IDENTITY), rules=()))
     c = _parsed(page(compose.calibration(table, title=None, y_label=None)))
     assert sum(1 for t, a in c.tags if t == "line" and a.get("class") == "bar") == 6
     assert sum(1 for t, a in c.tags if t == "line" and a.get("class") == "err") == 3
@@ -317,8 +319,8 @@ def test_the_csv_holds_every_row_with_its_header(tmp_path: Path) -> None:
     text = path.read_text()
     assert "# view: standardized" in text and "correlated" in text
     assert f'# rule: {json.dumps(SURPRISE.record(), sort_keys=True)}' in text
-    columns, body = rows(table)
-    assert all(len(r) == len(columns) for r in body)
+    text_ = table.text()
+    assert all(len(r) == len(text_.columns) for r in text_.rows)
     read = list(csv.DictReader(line for line in text.splitlines() if not line.startswith("#")))
     observations = [r for r in read if r["kind"] == "forecast"]
     assert [float(r["z"]) for r in observations] == [r.z for r in table.rows]
@@ -337,7 +339,7 @@ def test_the_figure_renders_as_pdf_and_svg(tmp_path: Path) -> None:
     assert all(c in svg for c in (LIGHT[0], LIGHT[1], REFERENCE_LIGHT)) and LIGHT[2] not in svg
     source = Forecasts(forecasts=[_forecast(k, float(k), mean=0.5 * k, var=1.0, measurement_var=float(k % 2))
                                   for k in range(6)])
-    on_scale = take(source, _spec(view=OnScale(level=0.9, display=IDENTITY), rules=()))
+    on_scale = take(source, _spec(view=OnScale(x=Arrival(), level=0.9, display=IDENTITY), rules=()))
     Mpl().draw(compose.calibration(on_scale, title=None, y_label="P@1"), tmp_path / "v.pdf")
     assert (tmp_path / "v.pdf").stat().st_size > 1000
 
@@ -376,11 +378,12 @@ def test_the_three_spellings_build_the_same_calibration(tmp_path: Path) -> None:
     out = tmp_path / "z.html"
     spec = tmp_path / "spec.yaml"
     spec.write_text(YAML.replace("OUT", str(out)))
-    python = make_calibration(x=Arrival(), series="arm", facets=(), where={}, view=Standardized(),
+    python = make_calibration(series="arm", facets=(), where={}, view=Standardized(x=Arrival()),
                               rules=(SURPRISE, DRIFT), order=None, references=(), out=out, title=None, y_label=None)
     from_flags = parse(flags(parser().parse_args(["plot", *FLAGS, "--out", str(out)])))
     assert from_flags == parse(load_yaml(spec)) == ("tests.test_viz_forecast:SOURCE", python)
-    table = viz.calibration(SOURCE, x=Arrival(), series="arm", view=Standardized(), rules=(SURPRISE, DRIFT), out=out)
+    table = viz.calibration(SOURCE, series="arm", view=Standardized(x=Arrival()), rules=(SURPRISE, DRIFT),
+                            out=out)
     assert table == take(SOURCE, python.calibration)
     assert (tmp_path / "z.csv").exists()
 
@@ -391,10 +394,14 @@ def test_the_parser_reads_a_calibration_view_s_own_fields(tmp_path: Path) -> Non
                               "out": str(tmp_path / "v.svg")}
     _, plot = parse(raw)
     assert isinstance(plot, CalibrationPlot)
-    assert plot.calibration.view == OnScale(level=0.8, display=IDENTITY)
-    assert plot.calibration.x == Along(coordinate=Linear(attribute="t")) and plot.calibration.rules == ()
+    assert plot.calibration.view == OnScale(x=Along(coordinate=Linear(attribute="t")), level=0.8, display=IDENTITY)
+    assert plot.calibration.rules == ()
     for field, bad, match in (("display", None, "never defaulted"), ("view", "standardized", "give no display"),
-                              ("view", "z", "standardized or on-scale"), ("interval", "credible:0.9", "unknown"),
+                              ("view", "z", "standardized, on-scale"),
+                              ("x", None, "never defaulted"), ("view", "pit:10:0.9", "give no x"),
+                              ("view", "pit:ten:0.9", "pit:<bins>:<level>"),
+                              ("view", "reliability:10", "reliability:<bins>:<level>"),
+                              ("interval", "credible:0.9", "unknown"),
                               ("rules", [{"type": "epistemetry.DecisionChange"}], "DecisionChange"),
                               ("rules", ["surprise:3"], "record")):
         with pytest.raises((ValueError, TypeError), match=match):

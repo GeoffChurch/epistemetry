@@ -7,8 +7,11 @@
         --interval credible:0.95 --display identity --out curves.html
     epistemetry plot --figure calibration --source mod:attr --x arrival --series arm --view standardized \\
         --rule '{"type": "epistemetry.Surprise", "bound": 3.0}' --out z.html
+    epistemetry plot --figure calibration --source mod:attr --series arm --view pit:10:0.95 --out pit.html
+    epistemetry plot --figure grid --source mod:attr --reading ranks:item:descending --out ranks.html
 
-Every field of either figure's schema (`epistemetry.viz.spec.SLICE_FIELDS`, `CALIBRATION_FIELDS`) is a flag:
+Every field of each figure's schema (`epistemetry.viz.spec.SLICE_FIELDS`, `CALIBRATION_FIELDS`, `GRID_FIELDS`) is a
+flag:
 `--facet`, `--where ATTR=L1,L2`, `--reference` and `--rule` (a rule's record, as JSON) repeat, `--order` takes its
 levels comma-separated, `y_label` is `--y-label`. Flags turn into the same mapping a YAML spec is, a flag replacing
 its field of the spec (`where` attribute by attribute), and one parser (`epistemetry.viz.spec.parse`) reads either,
@@ -50,7 +53,8 @@ def _records(items: Sequence[str]) -> list[object]:
 def flags(ns: argparse.Namespace) -> dict[str, object]:
     """The flags given, as a spec's fields."""
     given = {"figure": ns.figure, "source": ns.source, "x": ns.x, "series": ns.series, "interval": ns.interval,
-             "view": ns.view, "display": ns.display, "out": ns.out, "title": ns.title, "y_label": ns.y_label}
+             "view": ns.view, "display": ns.display, "reading": ns.reading, "out": ns.out, "title": ns.title,
+             "y_label": ns.y_label}
     raw: dict[str, object] = {k: v for k, v in given.items() if v is not None}
     if ns.facet is not None:
         raw["facets"] = ns.facet
@@ -81,16 +85,24 @@ def load_yaml(path: Path) -> Mapping[str, object]:
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="epistemetry")
     verbs = p.add_subparsers(dest="verb", required=True)
-    plot = verbs.add_parser("plot", help="draw a figure (a belief's slice, or a calibration view) and its table's CSV")
+    plot = verbs.add_parser("plot", help="draw a figure (a belief's slice, a calibration view or a grid) and its "
+                                         "table's CSV")
     plot.add_argument("spec", nargs="?", type=Path, help="a YAML spec; flags replace its fields")
-    plot.add_argument("--figure", help="slice or calibration (required)")
-    plot.add_argument("--source", help="module:attr naming the source (a slice source, or a forecast source)")
-    plot.add_argument("--x", help="ATTR:log2 or ATTR:linear; a calibration view's may be arrival")
+    plot.add_argument("--figure", help="slice, calibration or grid (required)")
+    plot.add_argument("--source", help="module:attr naming the source (a slice source, a forecast source, or a rank "
+                                       "source)")
+    plot.add_argument("--x", help="ATTR:log2, ATTR:linear, ATTR:ordinal[:L1,L2...], ATTR:nominal[:L1,L2...] or "
+                                  "ATTR:sorted-<descending|ascending>; a calibration view's may be arrival, and is "
+                                  "given with standardized and on-scale only")
     plot.add_argument("--series", help="the attribute each line, or each point's colour, is a level of")
     plot.add_argument("--facet", action="append", help="an attribute with one panel per level (repeats)")
     plot.add_argument("--where", action="append", help="ATTR=LEVEL[,LEVEL...]: the levels kept (repeats)")
-    plot.add_argument("--interval", help="a slice's: credible:LEVEL, predictive:LEVEL or observed:LEVEL (required)")
-    plot.add_argument("--view", help="a calibration view's: standardized or on-scale:LEVEL (required)")
+    plot.add_argument("--interval", help="a slice's: credible:LEVEL, predictive:LEVEL, observed:LEVEL or "
+                                         "estimated:LEVEL (required)")
+    plot.add_argument("--view", help="a calibration view's: standardized, on-scale:LEVEL, pit:BINS:LEVEL or "
+                                     "reliability:BINS:LEVEL (required)")
+    plot.add_argument("--reading", help="a grid's: ranks:ITEM:<descending|ascending> or "
+                                        "residuals:ROWS:COLUMNS:<mirror|no-mirror> (required)")
     plot.add_argument("--display", help="identity, or module:attr naming a Display (a slice's and on-scale's, "
                                         "required)")
     plot.add_argument("--rule", action="append", help="a calibration view's: an escalation rule's record as JSON "

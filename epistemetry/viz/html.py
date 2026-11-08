@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import assert_never
 
 from epistemetry.viz.marks import (Band, Bars, Diagonal, Drawing, Drawn, Entry, ErrorBars, Legend, Levels, Line,
-                                   Mark, Panel, Plot, Points, Series, Spans, Texts, Tiles, Trace)
+                                   Mark, Panel, Plot, Points, Ramp, Series, Spans, Texts, Tiles, Trace)
 from epistemetry.viz.style import DARK, LIGHT, REFERENCE_DARK, REFERENCE_LIGHT
 
 #: A main panel's drawing size in SVG units, and its margins: left (at least; wider for long tick labels), right, top,
@@ -58,14 +58,18 @@ class _Frame:
 
     def __init__(self, plot: Plot, *, width: float) -> None:
         self.x, self.y = plot.x, plot.y
-        self.width, self.height = width, HEIGHT * plot.height
-        self.left = max(LEFT, 10.0 + 6.0 * max((len(t.text) for t in plot.y.ticks), default=0))
+        self.left = max(LEFT, 22.0 + 6.0 * max((len(t.text) for t in plot.y.ticks), default=0))
+        #: Slanted x labels take the room they would run across, down the page, under the plot.
+        self.under = 4.5 * max((len(t.text) for t in plot.x.ticks), default=0) if plot.x.slanted else 0.0
+        self.width, self.height = width, HEIGHT * plot.height + self.under
+        self.bottom = BOTTOM + self.under
 
     def px(self, v: float) -> float:
         return self.left + (v - self.x.lo) / (self.x.hi - self.x.lo) * (self.width - self.left - RIGHT)
 
     def py(self, v: float) -> float:
-        return self.height - BOTTOM - (v - self.y.lo) / (self.y.hi - self.y.lo) * (self.height - TOP - BOTTOM)
+        return self.height - self.bottom - (v - self.y.lo) / (self.y.hi - self.y.lo) * (self.height - TOP
+                                                                                        - self.bottom)
 
     def across(self, v: float, cls: str) -> str:
         """A horizontal line at `v` across the plot."""
@@ -75,7 +79,7 @@ class _Frame:
     def upright(self, v: float, cls: str) -> str:
         """A vertical line at `v` up the plot."""
         x = self.px(v)
-        return f'<line class="{cls}" x1="{x:.2f}" x2="{x:.2f}" y1="{TOP:g}" y2="{self.height - BOTTOM:g}"/>'
+        return f'<line class="{cls}" x1="{x:.2f}" x2="{x:.2f}" y1="{TOP:g}" y2="{self.height - self.bottom:g}"/>'
 
 
 def _axes(f: _Frame, plot: Plot) -> list[str]:
@@ -85,13 +89,14 @@ def _axes(f: _Frame, plot: Plot) -> list[str]:
         out.append((f.across(v, "rule") if f.y.grid else "") + f'<text class="tick" x="{f.left - 6:g}" '
                    f'y="{f.py(v) + 4:.2f}" text-anchor="end">{escape(text)}</text>')
     for v, text in f.x.ticks:
-        out.append((f.upright(v, "rule") if f.x.grid else "") + f'<text class="tick" x="{f.px(v):.2f}" '
-                   f'y="{f.height - BOTTOM + 16:g}" text-anchor="middle">{escape(text)}</text>')
-    out.append(f'<line class="axis" x1="{f.left:g}" x2="{f.width - RIGHT:g}" y1="{f.height - BOTTOM:g}" '
-               f'y2="{f.height - BOTTOM:g}"/>')
+        at = (f'x="{f.px(v):.2f}" y="{f.height - f.bottom + 16:g}" text-anchor="middle"' if not f.x.slanted else
+              f'transform="translate({f.px(v):.2f} {f.height - f.bottom + 12:g}) rotate(-45)" text-anchor="end"')
+        out.append((f.upright(v, "rule") if f.x.grid else "") + f'<text class="tick" {at}>{escape(text)}</text>')
+    out.append(f'<line class="axis" x1="{f.left:g}" x2="{f.width - RIGHT:g}" y1="{f.height - f.bottom:g}" '
+               f'y2="{f.height - f.bottom:g}"/>')
     out.append(f'<text class="label" x="{(f.left + f.width - RIGHT) / 2:g}" y="{f.height - 4:g}" '
                f'text-anchor="middle">{escape(plot.x_label)}</text>')
-    out.append(f'<text class="label" transform="translate(12 {(TOP + f.height - BOTTOM) / 2:g}) rotate(-90)" '
+    out.append(f'<text class="label" transform="translate(12 {(TOP + f.height - f.bottom) / 2:g}) rotate(-90)" '
                f'text-anchor="middle">{escape(plot.y_label)}</text>')
     return out
 
@@ -358,8 +363,25 @@ def _entry(e: Entry) -> str:
             f'{escape(e.level)}{" (reference)" if e.colour is None else ""}</span>')
 
 
+def _ramp(ramp: Ramp) -> str:
+    """A colour scale's key: its low end's text, the ramp (none to each hue, a diverging scale's first hue below its
+    middle), its high end's."""
+    if len(ramp.hues) == 1:
+        stops = (f'<stop offset="0" stop-color="var(--c{ramp.hues[0]})" stop-opacity="0"/>'
+                 f'<stop offset="1" stop-color="var(--c{ramp.hues[0]})" stop-opacity="1"/>')
+    else:
+        stops = (f'<stop offset="0" stop-color="var(--c{ramp.hues[0]})" stop-opacity="1"/>'
+                 f'<stop offset="0.5" stop-color="var(--c{ramp.hues[0]})" stop-opacity="0"/>'
+                 f'<stop offset="0.5" stop-color="var(--c{ramp.hues[1]})" stop-opacity="0"/>'
+                 f'<stop offset="1" stop-color="var(--c{ramp.hues[1]})" stop-opacity="1"/>')
+    return (f'<span class="ramp">{escape(ramp.lo)} <svg viewBox="0 0 120 10" width="120" height="10" '
+            f'aria-hidden="true"><defs><linearGradient id="ramp">{stops}</linearGradient></defs>'
+            f'<rect width="120" height="10" fill="url(#ramp)" stroke="var(--grid)"/></svg> {escape(ramp.hi)}</span>')
+
+
 def _legend(legend: Legend) -> str:
     items = [_entry(e) for e in legend.series]
+    items += [] if legend.ramp is None else [_ramp(legend.ramp)]
     items += [f'<span class="note">{escape(n)}</span>' for n in legend.notes]
     return f'<div class="legend">{"".join(items)}</div>'
 

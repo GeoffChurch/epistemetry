@@ -10,7 +10,8 @@ from typing import get_args
 import pytest
 
 from epistemetry.viz import html
-from epistemetry.viz.marks import (Across, Axis, Band, Bars, BarStyle, Cells, Diagonal, Dot, Drawing, Drawn, Entry,
+from epistemetry.viz.tabular import Text
+from epistemetry.viz.marks import (Across, Axis, Band, Bars, BarStyle, Diagonal, Dot, Drawing, Drawn, Entry,
                                    ErrorBars, Key, KeySample, Label, Legend, Level, Levels, LevelStyle, Line, LineStyle,
                                    Panel, Plot, Points, PointStyle, Ramp, Range, Rect, Series, Span, Spans, Texts,
                                    Tick, Tile, Tiles, Trace, Vertex)
@@ -25,7 +26,8 @@ def test_the_page_knows_every_style() -> None:
 
 
 def _axis() -> Axis:
-    return Axis(lo=-0.5, hi=3.5, ticks=tuple(Tick(at=float(k), text=str(k)) for k in range(4)), grid=True)
+    return Axis(lo=-0.5, hi=3.5, ticks=tuple(Tick(at=float(k), text=str(k)) for k in range(4)), grid=True,
+                slanted=False)
 
 
 def _every_mark() -> Drawing:
@@ -58,7 +60,7 @@ def _every_mark() -> Drawing:
                                  caption="caption", caption_small=False,
                                  ramp=Ramp(hues=(0, 1), lo="-3", hi="3", text="r")),
                    panels=(Panel(facet=("p",), title="p", main=plot, strip=strip),), columns=1, width=1.0,
-                   cells=Cells(columns=("c",), rows=(("1",),)))
+                   cells=Text(columns=("c",), rows=(("1",),)))
 
 
 def test_the_page_draws_every_mark() -> None:

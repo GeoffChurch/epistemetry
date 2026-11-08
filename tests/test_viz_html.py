@@ -37,8 +37,8 @@ def _table(order: tuple[str, ...] = ("cap90", "pm100")) -> SliceTable:
                    for s, d in ((1, -0.4), (2, 0.3)))
     return SliceTable(x="size", coordinate="size:log2", series="arm", facets=("venue",),
                       panels=(("dewiki",), ("frnews",)), order=order, references=("chance",),
-                      interval="credible:0.95", display="percent", centre="posterior median", lines=tuple(lines),
-                      points=points)
+                      interval="credible:0.95", display="percent", centre="posterior median", nominal=False,
+                      levels=None, lines=tuple(lines), points=points)
 
 
 class _Collect(HTMLParser):

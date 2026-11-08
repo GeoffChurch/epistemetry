@@ -113,6 +113,9 @@ files = [
     "tests/test_viz_verb.py",
     "tests/test_viz_forecast.py",
     "tests/test_viz_marks.py",
+    "tests/test_viz_categories.py",
+    "tests/test_viz_pit.py",
+    "tests/test_viz_grid.py",
     "tests/test_schedule.py",
     "tests/test_scope.py",
 ]

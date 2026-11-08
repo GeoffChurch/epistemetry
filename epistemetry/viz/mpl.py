@@ -97,6 +97,10 @@ def _frame(ax: Axes, x: Axis, y: Axis) -> None:
     ax.set_xlim(x.lo, x.hi)
     ax.set_ylim(y.lo, y.hi)
     ax.set_xticks([t.at for t in x.ticks], [t.text for t in x.ticks])
+    if x.slanted:
+        ax.tick_params(axis="x", labelrotation=45)
+        for label in ax.get_xticklabels():
+            label.set_horizontalalignment("right")
     ax.set_yticks([t.at for t in y.ticks], [t.text for t in y.ticks])
     if x.grid:
         ax.grid(axis="x", color=GRID_LIGHT, linewidth=0.6)

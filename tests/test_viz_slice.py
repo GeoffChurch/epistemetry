@@ -14,7 +14,8 @@ import scipy.stats
 
 from epistemetry.stats.belief import LinearGaussian
 from epistemetry.viz.slice import (IDENTITY, Credible, Display, Draws, Linear, Log2, Moments, Observation, Observed,
-                                   Predictive, Slice, Source, SliceTable, take, write_csv)
+                                   Placed, Predictive, Slice, Source, SliceTable, take)
+from epistemetry.viz.tabular import write_csv
 from epistemetry.viz.readings import t_quantile
 
 ARMS, SIZES, VENUES = ("b", "a"), ("1", "2", "4", "8"), ("p", "q")
@@ -231,8 +232,10 @@ def test_levels_and_interval_refusals() -> None:
         with pytest.raises(ValueError, match="level"):
             Credible(level=bad)
     with pytest.raises(ValueError, match="positive"):
-        Log2(attribute="size").at("0")
-    assert Linear(attribute="size").at("4") == 4.0 and Log2(attribute="size").at("4") == 2.0
+        Log2(attribute="size").place([Placed(level="0", facet=(), series="", centre=math.nan)])
+    four = [Placed(level="4", facet=(), series="", centre=math.nan)]
+    assert Linear(attribute="size").place(four).at == {"4": 4.0} and Log2(attribute="size").place(four).at == {"4": 2.0}
+    assert Log2(attribute="size").place(four).order is None
     with pytest.raises(ValueError, match="facet"):
         _slice(facets=("arm",))
 
