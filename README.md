@@ -20,7 +20,7 @@ refactor.
 | [`models`](#models-latent-gaussian-models-over-declared-factors) | what is a result made of, which of its causes can the data separate, and how do its parts covary? | `declarations`, `kernels`, `lgm`, `likelihoods`, `panel_fit` | numpy (scipy from its inference Strategies on; jax, the `jax` extra, to sample `panel_fit`'s posterior) | `a consumer`, `a consumer` (both to come) |
 | [`ratings`](#ratings-items-judged-in-pairs) | which item wins, net of each judge's biases, how sure is that, and which comparison should be made next? | `pairwise`, `posterior`, `selection`, `candidate` | scipy | `a consumer` |
 | [`design`](#design-what-to-measure-next-and-when-to-stop) | which action is worth its cost, how to fill parallel capacity, which way to run it against which resources, when to stop, and what can be claimed afterwards? | `decide`, `calibrate`, `adaptive`, `screen`, `replay`, `schedule` | numpy | `a consumer` |
-| [`viz`](#viz-a-beliefs-slice-drawn) | what does the model believe at each cell of a figure, how sure is it, and where does it lean on borrowing rather than measurement? were its forecasts right? | `slice`, `forecast`, `style`, `html`, `mpl`, `spec`, `cli` | numpy (matplotlib and pyyaml under the `viz` extra) | `a consumer` (to come) |
+| [`viz`](#viz-a-beliefs-slice-drawn) | what does the model believe at each cell of a figure, how sure is it, and where does it lean on borrowing rather than measurement? were its forecasts right? | `slice`, `forecast`, `grid`, `readings`, `marks`, `compose`, `tabular`, `style`, `html`, `mpl`, `spec`, `cli` | numpy (matplotlib and pyyaml under the `viz` extra) | `a consumer` (to come) |
 | [`stats`](#stats-shared-underneath) | how far should a sparse estimate shrink, is the model telling the truth, did the sampler mix, and what of its draws is kept? | `priors`, `shares`, `checks`, `nuts`, `diagnostics`, `belief`, `urn`, `records`, `retention` | numpy | all of the above, and `a consumer` |
 
 ## Install and use
@@ -35,7 +35,7 @@ over data drawn from the prior. CI runs them weekly (`.github/workflows/slow.yml
 that the code computes what it says, mostly by exact identities on a few draws.
 
 `panel` re-exports its public names, so `from epistemetry.panel import Consensus` works whichever module defines
-`Consensus`; `viz` re-exports `plot`, `calibration` and both figures' specs (`from epistemetry import viz; viz.plot(...)`). The other parts are imported by module: `from epistemetry.ratings.pairwise import fit`,
+`Consensus`; `viz` re-exports `plot`, `calibration`, `grid` and the figures' specs (`from epistemetry import viz; viz.plot(...)`). The other parts are imported by module: `from epistemetry.ratings.pairwise import fit`,
 `from epistemetry.design.decide import kg_star`, `from epistemetry.stats.priors import shrink`. Their names are
 generic (`fit`, `sample`, `value`), and the module says which one is meant.
 
@@ -579,6 +579,10 @@ that varies) is refused, naming the attribute.
 | `Credible(level=0.95)` | the posterior of the unit's latent, $m \pm z\,s$ | where the cell's value is; it narrows as seeds accumulate |
 | `Predictive(level=0.95)` | the same plus one more draw's noise, $m \pm z\sqrt{s^2 + \sigma^2}$ | where a new seed would land; never narrower than the seed noise |
 | `Observed(level=0.95)` | a t interval over the unit's own observations (none with one, said so in the table) | the honest version of a range over seeds, for a source of data only |
+| `Estimated(level=0.95)` | an estimate $\pm z\,\text{se}$, from a source whose `belief` is `Estimates(centre=, se=)` | a Monte Carlo value's error (a candidate's value of information), not a belief's |
+
+Each interval admits only its own reading (`Credible` and `Predictive` a belief, `Estimated` the `Estimates`,
+`Observed` any), and a mismatch is refused naming both.
 
 A cell with one seed still has a credible interval (what the model borrows for it), and the distance between the
 points and the band shows where the model leans on borrowing. A non-Gaussian belief's interval is its draws'
@@ -586,6 +590,13 @@ quantiles. **The display transform is required too** (`IDENTITY` names none): a 
 the centre, the ends and the points from the model's scale to the reader's (an arcsine square root's inverse to a
 percent). It must be monotone over the values it carries, or it is refused; the line is then the posterior *median*
 on the display scale, which the table's header says, with the transform's name.
+
+**The x axis** is `Log2` or `Linear` for a number, `Ordinal(attribute=, order=)` for levels in an order (each at its
+place, one apart, a line through them), `Nominal(attribute=, order=)` for levels with none (items, presets: no line
+between them, drawn down the page as a forest, the series side by side), or `Sorted(attribute=, descending=)`, a
+nominal axis in the order of the table's own centres (one panel and one line per level, or refused). `order` is
+optional (the levels' natural order when left out), and a level outside a given one is refused; the table's header
+records the order it placed.
 
 Colours follow the series level, never its rank, from one fixed eight-colour palette (light and dark, validated for
 colour-blind separation of adjacent pairs): a level keeps its colour across panels and filters, a ninth series is
@@ -608,11 +619,11 @@ epistemetry plot --figure slice --source consumer.figures:history --x size:log2 
 # figs/curves.yaml
 figure: slice                      # or calibration (below)
 source: consumer.figures:history     # module:attr, a SliceSource, resolved once (the current directory is importable)
-x: size:log2                       # or <attribute>:linear
+x: size:log2                       # or <attribute>:linear | :ordinal[:L1,L2..] | :nominal[:L1,L2..] | :sorted-descending
 series: arm
 facets: [venue]
 where: {V: 5000}                   # attribute: a level or a list of levels kept
-interval: credible:0.95            # credible | predictive | observed : level
+interval: credible:0.95            # credible | predictive | observed | estimated : level
 display: consumer.figures:percent    # identity, or module:attr naming a Display
 order: [cap90, pm100]              # optional: the series drawn, in palette order (sorted levels when omitted)
 references: [chance]               # optional
@@ -633,7 +644,7 @@ gets), the references, the title and y label, and the facets and filters (leavin
 share a cell, which is refused). A flag replaces its field of a saved spec, `--where` attribute by attribute. The YAML
 spelling and `.pdf`/`.svg` output need the `viz` extra (`pip install 'epistemetry[viz]'`); the slice, the HTML page and
 the flags need nothing beyond numpy. `viz.take(source, slice)` gives the table without drawing it, and
-`viz.write_csv` writes it.
+`viz.write_csv` writes it (every figure's table, its header naming everything that changes a number).
 
 ### The calibration view: each observation against the forecast that chose it
 
@@ -642,16 +653,21 @@ each observation is read against the belief *before* it arrived, the one that ch
 (`docs/superpowers/specs/2026-11-08-calibration-views.md`). A consumer implements `ForecastSource`, or builds the
 plain `Forecasts`, from its ledger: each `Forecast` its arrival `order`, the `batch` (the decision that took it), the
 `value`, the belief's `predictive` for it as an exact measurement (`GaussianPredictive(mean=, var=)`: the latent's
-variance plus the noise the belief models), the **realized** `measurement_var` of the value's own error (a value
+variance plus the noise the belief models; `DrawsPredictive(draws=)` for one given as draws; `BernoulliPredictive(p=)`
+for a binary outcome, its value 0 or 1 and its measurement variance 0), the **realized** `measurement_var` of the value's own error (a value
 forecast from a partial learning curve its forecast variance, a finished run 0; required, never defaulted), and its
 `attributes`. The figure computes every standardized error itself, $z = (y - m) / \sqrt{v + v_\text{meas}}$, and is
-never handed one; a forecast with both variances 0 has no z and is refused.
+never handed one; a forecast with both variances 0 has no z and is refused. It computes each forecast's probability
+integral transform too, the interval from its predictive's CDF just below the value to the CDF at it, convolved with
+the value's own error (`cdf_interval`: $\Phi(z)$ at both ends for a Gaussian, the jump at the outcome for a binary one).
 
 | part | choices | what it draws |
 |---|---|---|
-| view (required) | `Standardized()` | z, a shaded band at $\pm 1$ and dashed lines at $\pm 2$ |
-| | `OnScale(level=0.9, display=IDENTITY)` | each value over its predictive interval $m \pm q\sqrt{v}$, with its own error bar $\pm q\sqrt{v_\text{meas}}$ (none at 0), under a monotone display |
-| x (required) | `Arrival()` | the arrival order |
+| view (required) | `Standardized(x=Arrival())` | z along x, a shaded band at $\pm 1$ and dashed lines at $\pm 2$ |
+| | `OnScale(x=Arrival(), level=0.9, display=IDENTITY)` | each value along x over its predictive interval $m \pm q\sqrt{v}$, with its own error bar $\pm q\sqrt{v_\text{meas}}$ (none at 0), under a monotone display |
+| | `Pit(bins=10, level=0.95)` | each series' histogram of the PIT over equal bins of [0, 1] (a binary forecast's mass spread over its jump, so no seed), with the band a calibrated histogram's bins fall in: flat when calibrated, U-shaped too sure, humped too unsure, sloped biased |
+| | `Reliability(bins=10, level=0.9)` | binary forecasts only: each series' forecasts in groups of equal count by p, each group's observed frequency with its Jeffreys interval against its mean p, over the diagonal |
+| x (`Standardized`'s and `OnScale`'s, required) | `Arrival()` | the arrival order |
 | | `Along(coordinate=Log2(attribute="size"))` | an attribute through the slice's coordinates: time, a covariate, an attribute holding the predictive mean (a wrong variance function shows as z's spread trending with it) |
 | rules | `Surprise(bound=3.0)` | lines at $\pm$bound, and each observation the rule's own `met_reading` is met on ringed |
 | | `CalibrationDrift(window=20, too_sure=0.5, too_unsure=0.5)` | under each panel, the running rms of the last `window` z's from the window's first full point, computed as the rule's `reading` computes it (equal to the bit), its lines at $1 +$ too_sure and $1 -$ too_unsure, the points it is met on marked |
@@ -659,19 +675,21 @@ never handed one; a forecast with both variances 0 has no z and is refused.
 The rules are `epistemetry.design.escalate`'s, drawn from the rules themselves and never restated, so a figure and the
 rules a campaign runs cannot disagree. A rule says it reads z by inheriting `BoundOnZ` or `DriftOfZ`
 (`epistemetry.stats.checks`), as `Surprise` and `CalibrationDrift` do; any other rule is refused by name, whatever its
-fields (`DecisionChange`, `SettledFlip` and `RiskRise` read decisions and risks, not z). Rules draw on `Standardized()` only, and the running rms along
+fields (`DecisionChange`, `SettledFlip` and `RiskRise` read decisions and risks, not z). Rules draw on `Standardized` only, and the running rms along
 `Arrival()` only, since a window over a covariate is not the rule's reading. With facets (or a filter that drops a
 forecast) the running rms is per panel, which is not the rule's reading, and the table says which. Observations chosen
 together share the belief that chose them, so their z's are correlated, and the running rms reads them as
 independent, as `CalibrationDrift` does: the page says so beside the curve, and the table records each one's batch.
-Series, facets, filters, order and references are the slice's.
+`Standardized` and `OnScale` refuse a binary forecast (its z falls on two curves, and an interval of 0 and 1 says
+nothing), and `Pit` and `Reliability` draw no forecast along x, so they take none. Series, facets, filters, order and
+references are the slice's.
 
 ```python
 from epistemetry import viz
 from epistemetry.design.escalate import CalibrationDrift, Surprise
 from epistemetry.viz import Arrival, Standardized
 
-table = viz.calibration(ledger, x=Arrival(), series="arm", facets=(), where={}, view=Standardized(),
+table = viz.calibration(ledger, series="arm", facets=(), where={}, view=Standardized(x=Arrival()),
                         rules=(Surprise(bound=3.0), CalibrationDrift(window=20, too_sure=0.5, too_unsure=0.5)),
                         out="z.html")
 ```
@@ -680,9 +698,9 @@ table = viz.calibration(ledger, x=Arrival(), series="arm", facets=(), where={}, 
 # figs/z.yaml
 figure: calibration
 source: consumer.figures:ledger      # module:attr, a ForecastSource
-x: arrival                         # or <attribute>:log2 | <attribute>:linear
+x: arrival                         # or a slice's coordinate; with standardized and on-scale only
 series: arm
-view: standardized                 # or on-scale:<level>, with display: (required there, refused here)
+view: standardized                 # or on-scale:<level> (with display:), pit:<bins>:<level>, reliability:<bins>:<level>
 rules:                             # the rules' records, as a ledger holds them (optional: none drawn when left out)
   - {type: epistemetry.Surprise, bound: 3.0}
   - {type: epistemetry.CalibrationDrift, window: 20, too_sure: 0.5, too_unsure: 0.5}
@@ -691,14 +709,36 @@ out: figs/z.html
 
 On the command line a rule is its record as JSON, `--rule '{"type": "epistemetry.Surprise", "bound": 3.0}'`
 (repeating), revived by `epistemetry.stats.records.revive`, so the module defining it must be imported (a source
-module that runs the rules has). The table (`viz.CalibrationTable`, `epistemetry.viz.forecast.write_csv`) holds a row
-per observation (its panel, series, x, order, batch, value, predictive moments, measurement variance, z, the view's
-centre and ends on the display scale, its label and the rules marking it), the running rms per panel with its window,
-and in its header the view, the display, how each predictive was read, and each rule's record.
+module that runs the rules has). The table (`viz.CalibrationTable`, written by `viz.write_csv`) holds a row per
+observation (its panel, series, x, order, batch, value, predictive moments, measurement variance, z, PIT interval, the
+view's centre and ends on the display scale, its label and the rules marking it), the running rms per panel with its
+window, the PIT's bins and the reliability groups (each with its edges, count and band), and in its header the view,
+the display, how each predictive was read, and each rule's record.
 
-Not built yet: the reliability diagram for binary outcomes (a `BernoulliPredictive` and a third view), the probability
-integral transform for a predictive with a CDF, and the seed-spread figure (replicate groups, not forecasts): the
-spec's §6.
+Not built yet: the seed-spread figure (replicate groups, not forecasts), the calibration views spec's §6.
+
+### Grids: rank probabilities, and observed against predicted by cell
+
+A grid is a matrix of cells, each a number shaded on a declared scale with a short text over it, its table one row
+per cell (`docs/superpowers/specs/2026-11-08-categories-pit-and-grids.md` §3). Its reading is required:
+
+| reading | source | each cell |
+|---|---|---|
+| `Ranks(item="group", descending=True)` | a `RankSource` (or `JointDraws(units=, draws=)`): the units and **joint** draws of their values, one row per draw | P(the item holds rank r), rows by expected rank; the table adds each row's expected rank and P(rank r or better) |
+| `Residuals(rows="judge", columns="item", mirror=False)` | a `ForecastSource`, as the calibration view's | $r = \sum (y - m) / \sqrt{\sum (v + v_\text{meas})}$ of the cell's forecasts, on a diverging scale; an empty cell marked |
+
+`mirror=True` folds a pairwise comparison's two orders into one cell (a binary outcome and its p flipped), the lower
+triangle the upper with the sign turned. Joint draws are required for ranks because items' qualities are correlated,
+and a ranking read from marginals misstates it; the consumer draws them, with its seed in its own record.
+
+```python
+table = viz.grid(source, reading=Ranks(item="group", descending=True), out="ranks.html")
+```
+
+```bash
+epistemetry plot --figure grid --source consumer.figures:draws --reading ranks:group:descending --out ranks.pdf
+epistemetry plot --figure grid --source consumer.figures:verdicts --reading residuals:first:second:mirror --out r.html
+```
 
 ---
 
