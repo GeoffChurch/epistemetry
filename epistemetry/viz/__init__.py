@@ -33,7 +33,7 @@ observation against the forecast that chose it (docs/superpowers/specs/2026-11-0
 from epistemetry.viz.forecast import (Along, Arrival, BernoulliPredictive, Calibration, CalibrationTable,
                                       DrawsPredictive, Forecast, ForecastSource, Forecasts, GaussianPredictive, OnScale,
                                       Pit, Reliability, Standardized)
-from epistemetry.viz.grid import GridTable, JointDraws, RankSource, Ranks, Residuals
+from epistemetry.viz.cells import GridTable, JointDraws, RankSource, Ranks, Residuals
 from epistemetry.viz.slice import (IDENTITY, Credible, Display, Draws, Estimated, Estimates, Linear, Log2, Moments,
                                    Nominal, Observation, Observed, Ordinal, Predictive, Slice, SliceSource, SliceTable,
                                    Sorted, Source, take)

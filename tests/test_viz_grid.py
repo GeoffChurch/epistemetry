@@ -13,7 +13,7 @@ from epistemetry import viz
 from epistemetry.viz import compose
 from epistemetry.viz.cli import main
 from epistemetry.viz.forecast import BernoulliPredictive, Forecast, Forecasts, GaussianPredictive
-from epistemetry.viz.grid import Cell, GridTable, JointDraws, Ranks, Residuals, take
+from epistemetry.viz.cells import Cell, GridTable, JointDraws, Ranks, Residuals, take
 from epistemetry.viz.html import page
 from epistemetry.viz.spec import GridPlot, make_grid, parse
 from epistemetry.viz.tabular import write_csv

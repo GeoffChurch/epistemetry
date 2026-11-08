@@ -3,7 +3,7 @@ schema per figure, spelled three ways, read by one parser.
 
 Every spec names its `figure`, required in every text spelling: `slice` (a belief's slice, `epistemetry.viz.slice`),
 `calibration` (each observation against the forecast that chose it, `epistemetry.viz.forecast`) or `grid` (a matrix
-of cells, `epistemetry.viz.grid`). `parse` resolves it once into the matching `Figure`, a `Plot`, a
+of cells, `epistemetry.viz.cells`). `parse` resolves it once into the matching `Figure`, a `Plot`, a
 `CalibrationPlot` or a `GridPlot`, whose fields it then reads, so nothing downstream asks which figure it has.
 
 A slice's fields are `source`, `x`, `series`, `facets`, `where`, `interval`, `display`, `order`, `references`, `out`,
@@ -41,10 +41,10 @@ from typing import Protocol
 from epistemetry.stats.checks import BoundOnZ, DriftOfZ
 from epistemetry.stats.records import revive
 from epistemetry.viz import compose, forecast
-from epistemetry.viz import grid as grids
+from epistemetry.viz import cells
 from epistemetry.viz.forecast import (Along, Arrival, Calibration, CalibrationTable, ForecastSource, OnScale, Pit,
                                       Reliability, Standardized, View, XAxis)
-from epistemetry.viz.grid import GridReading, GridTable, Ranks, Residuals
+from epistemetry.viz.cells import GridReading, GridTable, Ranks, Residuals
 from epistemetry.viz.html import Html
 from epistemetry.viz.slice import (IDENTITY, Coordinate, Credible, Display, Estimated, Interval, Linear, Log2,
                                    Nominal, Observed, Ordinal, Predictive, Slice, SliceSource, SliceTable, Sorted, take)
@@ -453,7 +453,7 @@ def draw_grid(source: object, plot: GridPlot) -> GridTable:
     """A grid's figure and its table's CSV beside it (`<stem>.csv`); the table returned. The reading refuses a source
     of a kind it does not read."""
     renderer = renderer_for(plot.out)
-    table = grids.take(source, plot.reading)
+    table = cells.take(source, plot.reading)
     plot.out.parent.mkdir(parents=True, exist_ok=True)
     renderer.draw(compose.grid(table, title=plot.title), plot.out)
     write_csv(table, plot.out.with_suffix(".csv"))

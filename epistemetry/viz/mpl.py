@@ -9,6 +9,7 @@ legend's samples and caption under the panels. What a reader would hover over is
 from __future__ import annotations
 
 import math
+import textwrap
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -295,8 +296,16 @@ def _legend(fig: Figure, legend: Legend) -> None:
     handles = _handles(legend.series, legend.keys)
     if not handles:
         return
+    size = 7 if legend.caption_small else 8
     fig.legend(handles=handles, loc="outside lower center", ncols=min(len(handles), 6), frameon=False, fontsize=8,
-               title=legend.caption, title_fontsize=7 if legend.caption_small else 8)
+               title=_wrapped(legend.caption, fig=fig, size=size), title_fontsize=size)
+
+
+def _wrapped(caption: str, *, fig: Figure, size: float) -> str:
+    """The caption's lines wrapped to the figure's width, at an average glyph of 0.55 of the font size, so a long
+    note does not widen the figure past its panels."""
+    width = max(40, int(fig.get_figwidth() * 72 / (0.55 * size)))
+    return "\n".join(textwrap.fill(line, width=width) for line in caption.split("\n"))
 
 
 def figure(drawing: Drawing) -> Figure:

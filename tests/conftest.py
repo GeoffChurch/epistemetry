@@ -37,7 +37,7 @@ SHAPE_CHECKED = (
     "epistemetry.stats.checks",
     "epistemetry.stats.retention",
     "epistemetry.viz.forecast",
-    "epistemetry.viz.grid",
+    "epistemetry.viz.cells",
     "epistemetry.viz.readings",
 )
 

@@ -29,7 +29,7 @@ from collections.abc import Sequence
 from typing import Protocol
 
 from epistemetry.viz.forecast import CORRELATED, CalibrationTable, ForecastRow, PitBin, ReliabilityGroup, drift_note
-from epistemetry.viz.grid import GridTable
+from epistemetry.viz.cells import GridTable
 from epistemetry.viz.marks import (Across, Axis, Band, Bars, Diagonal, Dot, Drawing, Drawn, Entry, ErrorBars, Key,
                                    Label, Legend, Level, Levels, Line, Mark, Panel, Plot, Points, Ramp, Range, Rect,
                                    Series, Span, Spans, Texts, Tick, Tile, Tiles, Trace, Vertex)
