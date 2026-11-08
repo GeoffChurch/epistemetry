@@ -12,7 +12,7 @@ density's gradient with the gradient of the rest of a log density in the log spr
 - `PenalizedComplexity`: independent exponential priors at a stated rate (Simpson et al., 2017): a term is off unless
   the data demand it.
 - `Pooled`: each group's log spreads drawn from a population whose mean and scale are themselves learned, so a spread
-  with little data borrows from its group's.
+  with little data borrows from its group's. A group is named (`SpreadGroup`), and its coordinates by its name.
 
 **The mode fit reads each spread's density on its own scale, not its log's** (`on_log_scale` names the coordinates
 that are logs of a spread or a scale). A penalized-complexity prior's mode on the spread's own scale is zero, the term
@@ -253,14 +253,24 @@ class PenalizedComplexity(Recordable, namespace="epistemetry"):
 
 
 @dataclass(frozen=True, kw_only=True)
+class SpreadGroup(Recordable, namespace="epistemetry"):
+    """One population of a pooled prior: its `name`, which names its coordinates (`Pooled.mean_coordinate`,
+    `Pooled.scale_coordinate`), and the spreads drawn from it."""
+
+    name: str
+    spreads: tuple[str, ...]
+
+
+@dataclass(frozen=True, kw_only=True)
 class Pooled(Recordable, namespace="epistemetry"):
     """Each group's log spreads from a population: log sigma_i = m_g + s_g eps_i, m_g ~ N(mean, mean_sd^2), s_g
     half-normal with `scale`, eps_i ~ N(0, 1). A spread with little data then sits near its group's, not at a
     penalized-complexity prior's zero (consumer's weakly informative choice: mean log 0.25, mean_sd 1.5, scale 1, each
-    term's instruments a group). Coordinates per group: m_g, log s_g, then each spread's eps. Starts at m_g = log
+    term's instruments a group). Coordinates per group: m_g, log s_g, then each spread's eps, each named by the group
+    or the spread, so a reader finds a group's coordinates by name, never by position. Starts at m_g = log
     `start_spread`, s_g = `start_scale`, eps = 0; unbounded."""
 
-    groups: tuple[tuple[str, ...], ...]
+    groups: tuple[SpreadGroup, ...]
     mean: float
     mean_sd: float
     scale: float
@@ -268,8 +278,9 @@ class Pooled(Recordable, namespace="epistemetry"):
     start_scale: float
 
     def __post_init__(self) -> None:
-        _distinct(tuple(s for g in self.groups for s in g), "a pooled prior")
-        if any(not g for g in self.groups):
+        _distinct(tuple(s for g in self.groups for s in g.spreads), "a pooled prior")
+        _distinct(tuple(g.name for g in self.groups), "a pooled prior's groups")
+        if any(not g.spreads for g in self.groups):
             raise ValueError("a pooled prior's group needs at least one spread")
         if not math.isfinite(self.mean):
             raise ValueError(f"mean must be finite, got {self.mean}")
@@ -277,30 +288,41 @@ class Pooled(Recordable, namespace="epistemetry"):
                         ("start_scale", self.start_scale)):
             _positive(name, v)
 
+    @staticmethod
+    def mean_coordinate(group: str) -> str:
+        """The name of group `group`'s mean m_g among the coordinates."""
+        return f"mean[{group}]"
+
+    @staticmethod
+    def scale_coordinate(group: str) -> str:
+        """The name of group `group`'s log scale, log s_g, among the coordinates."""
+        return f"log scale[{group}]"
+
     @property
     def spreads(self) -> tuple[str, ...]:
-        return tuple(s for g in self.groups for s in g)
+        return tuple(s for g in self.groups for s in g.spreads)
 
     @property
     def coordinates(self) -> tuple[str, ...]:
-        return tuple(c for k, g in enumerate(self.groups)
-                     for c in (f"mean[{k}]", f"log scale[{k}]", *(f"eps[{s}]" for s in g)))
+        return tuple(c for g in self.groups
+                     for c in (self.mean_coordinate(g.name), self.scale_coordinate(g.name),
+                               *(f"eps[{s}]" for s in g.spreads)))
 
     @property
     def on_log_scale(self) -> tuple[bool, ...]:
-        return tuple(b for g in self.groups for b in (False, True, *(False,) * len(g)))
+        return tuple(b for g in self.groups for b in (False, True, *(False,) * len(g.spreads)))
 
     def over(self, used: Set[str]) -> Pooled:
-        groups = tuple(kept for kept in (tuple(s for s in g if s in used) for g in self.groups) if kept)
-        return Pooled(groups=groups, mean=self.mean, mean_sd=self.mean_sd, scale=self.scale,
-                      start_spread=self.start_spread, start_scale=self.start_scale)
+        kept = (SpreadGroup(name=g.name, spreads=tuple(s for s in g.spreads if s in used)) for g in self.groups)
+        return Pooled(groups=tuple(g for g in kept if g.spreads), mean=self.mean, mean_sd=self.mean_sd,
+                      scale=self.scale, start_spread=self.start_spread, start_scale=self.start_scale)
 
     def _split(self) -> list[tuple[int, int]]:
         """Each group's (start of its coordinates, its size)."""
         out, at = [], 0
         for g in self.groups:
-            out.append((at, len(g)))
-            at += 2 + len(g)
+            out.append((at, len(g.spreads)))
+            at += 2 + len(g.spreads)
         return out
 
     def log_spreads(self, x: Float[np.ndarray, "*b c"]) -> Float[np.ndarray, "*b s"]:
@@ -330,12 +352,12 @@ class Pooled(Recordable, namespace="epistemetry"):
         return ((None, None),) * len(self.coordinates)
 
     def start(self) -> Float[np.ndarray, "c"]:
-        return np.concatenate([[math.log(self.start_spread), math.log(self.start_scale), *np.zeros(len(g))]
+        return np.concatenate([[math.log(self.start_spread), math.log(self.start_scale), *np.zeros(len(g.spreads))]
                                for g in self.groups]) if self.groups else np.empty(0)
 
     def sample(self, rng: np.random.Generator, n: int) -> Float[np.ndarray, "n s"]:
         out = [np.exp(rng.normal(self.mean, self.mean_sd, (n, 1))
-                      + np.abs(rng.normal(0.0, self.scale, (n, 1))) * rng.standard_normal((n, len(g))))
+                      + np.abs(rng.normal(0.0, self.scale, (n, 1))) * rng.standard_normal((n, len(g.spreads))))
                for g in self.groups]
         return np.concatenate(out, axis=1) if out else np.empty((n, 0))
 

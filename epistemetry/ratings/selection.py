@@ -26,7 +26,9 @@ parameters enter at their prior: mean zero, independent of everything else, with
 - the total spread squared for an item the fit has not seen (its levels are not in the fit);
 - a factor's spread squared for a level the fit has not seen;
 - the total spread squared for a level of a factor the fit lacks;
-- the stated `bias_sd` squared for the order advantage and the affinity bonus;
+- for the order advantage and the affinity bonus of an instrument the fit never saw, the sum of its terms' prior
+  variances (`pairwise.InstrumentDecomposition`): a fixed term's stated sd squared, a learned term's spread squared,
+  each term at a level of its own, since nothing here is told the instrument's levels;
 - the instrument's own spread squared for each random effect, including an item's order sensitivity under an
   instrument that never showed it first;
 - the instrument spreads' stated start squared where the instrument has no spreads yet.
@@ -51,7 +53,7 @@ from scipy.special import expit, ndtr
 from epistemetry._shape import Float
 from epistemetry.models._threads import one_blas_thread
 from epistemetry.ratings.candidate import Candidate as Candidate
-from epistemetry.ratings.pairwise import Z95, PairwiseFit
+from epistemetry.ratings.pairwise import Z95, KeptTerm, PairwiseFit
 from epistemetry.ratings.posterior import Posterior
 from epistemetry.stats.belief import GaussianRevision, gaussian_draw
 from epistemetry.stats.diagnostics import Diagnostics, diagnose
@@ -131,16 +133,22 @@ class Space(Generic[Item, Instrument]):
         """A linear combination of columns at the fit."""
         return sum(c * self.mean(col) for col, c in row.items())
 
-    def _bias(self, name: str, instrument: Instrument, cols: np.ndarray) -> int:
+    def _bias(self, name: str, instrument: Instrument, cols: tuple[tuple[int, ...], ...],
+              terms: tuple[KeptTerm, ...]) -> dict[int, float]:
         s = self._inst.get(instrument)
-        return (int(cols[s]) if s is not None
-                else self._allocate((name, instrument), self.fit.model.priors.bias_sd ** 2))
+        if s is not None:
+            return {col: 1.0 for col in cols[s]}
+        variance = sum(self.fit.new_level_sd(k) ** 2 for k in terms)
+        return {self._allocate((name, instrument), variance): 1.0}
 
-    def alpha(self, instrument: Instrument) -> int:
-        return self._bias("alpha", instrument, self.fit.model.alpha)
+    def alpha(self, instrument: Instrument) -> dict[int, float]:
+        """The columns an instrument's order advantage is the sum of: its terms' for an instrument the fit has, one new
+        column at its terms' prior variances' sum for one it has not."""
+        return self._bias("alpha", instrument, self.fit.model.alpha, self.fit.model.order_terms)
 
-    def gamma(self, instrument: Instrument) -> int:
-        return self._bias("gamma", instrument, self.fit.model.gamma)
+    def gamma(self, instrument: Instrument) -> dict[int, float]:
+        """The columns an instrument's affinity bonus is the sum of, as `alpha`."""
+        return self._bias("gamma", instrument, self.fit.model.gamma, self.fit.model.affinity_terms)
 
     def _held(self, effects: Mapping[tuple[int, int], int], item: Item, instrument: Instrument) -> int | None:
         t, s = self._item.get(item), self._inst.get(instrument)
@@ -307,8 +315,8 @@ class PercentileVariance(Generic[Item, Instrument]):
                 pair = space.compared(t, r, s)
                 w, z, o = (0.0, 0.0, 0.0) if pair is None else (m(pair[0]), m(pair[1]), pair[2])
                 delta = space.value(qt) + m(ut) - space.value(qr) - m(ur)
-                p1 = float(expit(delta + m(a) + m(vt) + o * w + z))
-                p2 = float(expit(-delta + m(a) + m(vr) - o * w + z))
+                p1 = float(expit(delta + space.value(a) + m(vt) + o * w + z))
+                p2 = float(expit(-delta + space.value(a) + m(vr) - o * w + z))
                 acc += 0.5 * (p1 + 1.0 - p2)
                 c1, c2 = 0.5 * p1 * (1 - p1), -0.5 * p2 * (1 - p2)
                 dd = c1 - c2
@@ -316,8 +324,10 @@ class PercentileVariance(Generic[Item, Instrument]):
                     _add(row, col, dd * c / n)
                 for col, c in qr.items():
                     _add(row, col, -dd * c / n)
-                for col, value in ((ut, dd), (ur, -dd), (a, c1 + c2), (vt, c1), (vr, c2)):
+                for col, value in ((ut, dd), (ur, -dd), (vt, c1), (vr, c2)):
                     _add(row, col, value / n)
+                for col, c in a.items():
+                    _add(row, col, (c1 + c2) * c / n)
                 if pair is not None:
                     _add(row, pair[0], o * dd / n)
                     _add(row, pair[1], (c1 + c2) / n)
@@ -600,15 +610,16 @@ def _loss_after(target: Target[Item, Instrument], x: np.ndarray, logw: np.ndarra
 @one_blas_thread
 def value_of_calls(post: Posterior[Item, Instrument], target: Target[Item, Instrument],
                    candidates: Sequence[Candidate[Item, Instrument]],
-                   horizons: Sequence[int] = (4, 8, 16), *, patterns: int = 32,
-                   evaluate_patterns: int = 512, shortlist: int = 64, blocks: int = 10,
+                   horizons: Sequence[int] = (4, 8, 16), *, new: Mapping[Instrument, Mapping[str, str]],
+                   patterns: int = 32, evaluate_patterns: int = 512, shortlist: int = 64, blocks: int = 10,
                    seed: int | None = None) -> Lookahead[Item, Instrument]:
     """What judging more of `candidates` is expected to be worth, per call, for each horizon,
     and the calls in the order the posterior would judge them (spec §3, amended 2026-09-29).
 
     One new verdict multiplies the posterior by its likelihood, so the posterior after a
     hypothetical verdict is the draws reweighted by the probability each gave it; an effect the
-    data never touched is drawn from its prior (`Posterior.win_draws`). Exact up to Monte Carlo
+    data never touched is drawn from its prior (`Posterior.win_draws`), a candidate's instrument the data never saw
+    among them where `new` declares its levels. Exact up to Monte Carlo
     error, which the standard error reports. Raises `Unrated` while any of the target's items is
     unrated. Seeded from the posterior's digest unless `seed` is given.
 
@@ -631,7 +642,7 @@ def value_of_calls(post: Posterior[Item, Instrument], target: Target[Item, Instr
         return Lookahead(picks=(), loss_now=loss_now, horizons=tuple(Horizon(h, 0, 0.0, math.inf) for h in horizons))
     root = np.random.SeedSequence(int(post.digest[16:32], 16) if seed is None else seed)
     rng, value_rng = (np.random.default_rng(s) for s in root.spawn(2))
-    p = np.clip(post.win_draws(candidates, rng), 1e-12, 1.0 - 1e-12)          # (D, C)
+    p = np.clip(post.win_draws(candidates, rng, new=new), 1e-12, 1.0 - 1e-12)  # (D, C)
     c = p.shape[1]
     # each call alone, exactly: its two verdicts
     alone = np.concatenate([p.T, 1.0 - p.T])                                  # (2C, D)
@@ -701,11 +712,14 @@ def _row(space: Space[Item, Instrument], c: Candidate[Item, Instrument]) -> dict
     for col, value in space.quality(c.second).items():
         _add(row, col, -value)
     for col, value in ((space.u(c.first, s), 1.0), (space.u(c.second, s), -1.0),
-                       (space.alpha(s), 1.0), (space.v(c.first, s), 1.0), (w, o), (z, 1.0)):
+                       (space.v(c.first, s), 1.0), (w, o), (z, 1.0)):
+        _add(row, col, value)
+    for col, value in space.alpha(s).items():
         _add(row, col, value)
     affinity = c.first_affine - c.second_affine
     if affinity:
-        _add(row, space.gamma(s), affinity)
+        for col, value in space.gamma(s).items():
+            _add(row, col, affinity * value)
     return row
 
 

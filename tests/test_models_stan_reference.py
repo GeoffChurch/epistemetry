@@ -26,7 +26,8 @@ def _store() -> pairwise.ComparisonData[str, str]:
     assert store["comparison_fields"] == list(pairwise.Comparison._fields)
     return pairwise.ComparisonData.of(
         store["items"], store["instruments"], [pairwise.Comparison(*c) for c in store["comparisons"]],
-        pairwise.Decomposition.categorical((f["name"],), [{f["name"]: f["levels"][k]} for k in f["level_of"]]))
+        pairwise.Decomposition.categorical((f["name"],), [{f["name"]: f["levels"][k]} for k in f["level_of"]]),
+        instrument_decomposition=pairwise.InstrumentDecomposition.independent(len(store["instruments"])))
 
 
 def _summary(draws: np.ndarray) -> tuple[float, float]:
@@ -52,7 +53,8 @@ def test_nuts_agrees_with_stan() -> None:
     for t, item in enumerate(data.items):
         mine[f"quality[{item}]"] = np.sum([effects[..., c] for c in m.quality_columns(t)], axis=0)
     for s in range(len(data.instruments)):
-        mine[f"alpha[{s}]"], mine[f"gamma[{s}]"] = effects[..., m.alpha[s]], effects[..., m.gamma[s]]
+        (a,), (g,) = m.alpha[s], m.gamma[s]                     # one fixed term each under `independent`
+        mine[f"alpha[{s}]"], mine[f"gamma[{s}]"] = effects[..., a], effects[..., g]
     stan = json.loads((HERE / "summaries.json").read_text())["summaries"]
     assert set(mine) == set(stan)
     gaps = {}

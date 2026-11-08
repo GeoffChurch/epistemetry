@@ -15,14 +15,15 @@ which the general one equals at mapped positions.
 
 An effect the posterior holds no column for is read at its prior, drawn once per effect from a stream seeded by the
 digest: an item's order sensitivity under an instrument that never showed it first (the old design held a column for
-it that no comparison read), and in `win_draws` every effect a candidate names that the data never touched.
+it that no comparison read), and in `win_draws` every effect a candidate names that the data never touched, a declared
+new instrument's terms and spreads among them (docs/superpowers/specs/2026-11-08-new-and-pooled-instruments.md §3).
 """
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import asdict, dataclass
-from typing import Generic
+from typing import Generic, NamedTuple
 
 import numpy as np
 import scipy.sparse as sp
@@ -38,13 +39,17 @@ from epistemetry.ratings.pairwise import (
     TERMS,
     BradleyTerry,
     ComparisonData,
+    Coordinates,
     Estimate,
     Instrument,
     InstrumentTerms,
     Item,
+    KeptTerm,
     Priors,
     Spread,
     Spreads,
+    check_candidates,
+    declared_new,
     factor_spread,
     instrument_spread,
 )
@@ -65,11 +70,11 @@ _CELLS = 4_000_000
 
 def input_digest(data: ComparisonData[Item, Instrument], sampling: Sampling, priors: Priors) -> str:
     """A digest of everything a fit is a function of: the comparisons and their labels, the
-    factors, the sampler's settings, the priors, and `SAMPLER_VERSION`. Its first 16
+    items' and the instruments' decompositions, the sampler's settings, the priors, and `SAMPLER_VERSION`. Its first 16
     hex digits seed the chains, so one machine reproduces a fit; another agrees statistically,
     not to the last digit (a vectorized `exp` can differ by CPU)."""
     text = repr((SAMPLER_VERSION, data.items, data.instruments, data.comparisons, data.decomposition.canonical(),
-                 asdict(sampling), priors.record()))
+                 data.instrument_decomposition.canonical(), asdict(sampling), priors.record()))
     return hashlib.sha256(text.encode()).hexdigest()
 
 
@@ -84,7 +89,8 @@ def sample(data: ComparisonData[Item, Instrument], *, sampling: Sampling, priors
     model = BradleyTerry.of(data, priors)
     draws = sample_latent(model.latent, sampling=sampling, seed=root, parallel=parallel)
     return Posterior(data=data, model=model, sampling=sampling, digest=digest, chains=draws.chains,
-                     spreads=draws.spreads(), effects=draws.effects(), divergences=draws.divergences)
+                     spreads=draws.spreads(), effects=draws.effects(), coordinates=draws.coordinates(),
+                     divergences=draws.divergences)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -95,24 +101,30 @@ class PosteriorDraws:
     sampling: Sampling
     spreads: Sample          #: the model's spreads, by name (`LatentModel.spreads`)
     effects: Sample          #: the latent effects, centred, by column index
+    coordinates: Sample      #: the spread treatments' coordinates, by name (`Treatment.coordinates`)
     divergences: int
 
 
 def rebuilt(data: ComparisonData[Item, Instrument], *, priors: Priors,
             draws: PosteriorDraws) -> Posterior[Item, Instrument]:
     """The posterior `draws` were sampled as, from `data` and `priors`, without sampling. The model is rebuilt, and must
-    be the one the draws are of: its spreads by name, its effects by number."""
+    be the one the draws are of: its spreads and its treatments' coordinates by name, its effects by number."""
     model = BradleyTerry.of(data, priors)
     columns = tuple(str(j) for j in range(len(model.latent.spread_of)))
-    if draws.spreads.names != model.latent.spreads or draws.effects.names != columns:
-        raise ValueError(f"the draws are of spreads {draws.spreads.names} and {len(draws.effects.names)} effects; "
-                         f"this model has spreads {model.latent.spreads} and {len(columns)} effects")
-    if draws.spreads.chains.shape[:2] != draws.effects.chains.shape[:2]:
+    coordinates = model.latent.treatments.coordinates
+    if (draws.spreads.names != model.latent.spreads or draws.effects.names != columns
+            or draws.coordinates.names != coordinates):
+        raise ValueError(f"the draws are of spreads {draws.spreads.names}, {len(draws.effects.names)} effects and "
+                         f"coordinates {draws.coordinates.names}; this model has spreads {model.latent.spreads}, "
+                         f"{len(columns)} effects and coordinates {coordinates}")
+    shapes = {draws.spreads.chains.shape[:2], draws.effects.chains.shape[:2], draws.coordinates.chains.shape[:2]}
+    if len(shapes) != 1:
         raise ValueError(f"spreads drawn as {draws.spreads.chains.shape[:2]} (chains, draws), effects as "
-                         f"{draws.effects.chains.shape[:2]}")
+                         f"{draws.effects.chains.shape[:2]}, coordinates as {draws.coordinates.chains.shape[:2]}")
     return Posterior(data=data, model=model, sampling=draws.sampling,
                      digest=input_digest(data, draws.sampling, priors), chains=draws.spreads.chains.shape[0],
-                     spreads=draws.spreads.flat(), effects=draws.effects.flat(), divergences=draws.divergences)
+                     spreads=draws.spreads.flat(), effects=draws.effects.flat(), coordinates=draws.coordinates.flat(),
+                     divergences=draws.divergences)
 
 
 class NotMixed(ValueError):
@@ -162,17 +174,42 @@ def _prior_mass(post: np.ndarray, prior: np.ndarray) -> float:
     return float(np.mean((prior >= lo) & (prior <= hi)))
 
 
+class NewInstrument(NamedTuple):
+    """A declared new instrument under every draw: its order advantage, its affinity bonus, and its four spreads
+    (`TERMS`' order; zero for a term the design left out)."""
+
+    order_advantage: np.ndarray        #: (D,)
+    affinity_bonus: np.ndarray         #: (D,)
+    spreads: np.ndarray                #: (D, 4)
+
+
+class _Normals:
+    """One batch's draws of N(0, 1), one array of every draw per key, drawn from `rng` the first time the key is asked
+    for: two candidates naming one unseen effect share its draw."""
+
+    def __init__(self, rng: np.random.Generator, n: int) -> None:
+        self.rng, self.n = rng, n
+        self.drawn: dict[tuple[object, ...], np.ndarray] = {}
+
+    def __call__(self, key: tuple[object, ...]) -> np.ndarray:
+        if key not in self.drawn:
+            self.drawn[key] = self.rng.standard_normal(self.n)
+        return self.drawn[key]
+
+
 class Posterior(Generic[Item, Instrument]):
     """The draws, and every estimand read from them."""
 
     def __init__(self, *, data: ComparisonData[Item, Instrument], model: BradleyTerry, sampling: Sampling,
-                 digest: str, chains: int, spreads: np.ndarray, effects: np.ndarray, divergences: int) -> None:
+                 digest: str, chains: int, spreads: np.ndarray, effects: np.ndarray, coordinates: np.ndarray,
+                 divergences: int) -> None:
         self.data, self.model, self.sampling, self.digest = data, model, sampling, digest
         self.divergences = divergences
         n = spreads.shape[0]
         self._shape = (chains, n // chains)
         self._spreads = spreads                                              # (D, s), the model's order
         self._eff = effects                                                  # (D, n), centred
+        self.coordinates = Coordinates(names=model.latent.treatments.coordinates, draws=coordinates)  # (D, c)
         S = len(data.instruments)
         self._sig = np.stack([np.zeros((n, S)) if g in model.left_out else
                               spreads[:, [model.spread_index(instrument_spread(g, s)) for s in range(S)]]
@@ -199,6 +236,7 @@ class Posterior(Generic[Item, Instrument]):
                               spreads=Sample.of(self.model.latent.spreads, self._spreads.reshape(c, d, -1)),
                               effects=Sample.of(tuple(str(j) for j in range(self._eff.shape[1])),
                                                 self._eff.reshape(c, d, -1)),
+                              coordinates=Sample.of(self.coordinates.names, self.coordinates.draws.reshape(c, d, -1)),
                               divergences=self.divergences)
 
     @property
@@ -220,6 +258,14 @@ class Posterior(Generic[Item, Instrument]):
     def rated(self, i: int) -> tuple[Item, ...]:
         """Every item instrument i rated: its reference set, in item order."""
         return tuple(self.data.items[t] for t in self.model.rated_by(i))
+
+    def spread_draws(self, name: str) -> np.ndarray:
+        """Spread `name` (`model.latent.spreads`) under every draw."""
+        return np.asarray(self._spreads[:, self.model.spread_index(name)])
+
+    def _sum(self, columns: Sequence[int]) -> np.ndarray:
+        """The sum of `columns`' effects under every draw (zero for none)."""
+        return np.asarray(self._eff[:, list(columns)].sum(axis=1))
 
     def _offset(self, t: int, i: int) -> np.ndarray:
         """u_ti under every draw: zero where the design left u out."""
@@ -254,14 +300,14 @@ class Posterior(Generic[Item, Instrument]):
         has, kw, kz = kw >= 0, np.maximum(kw, 0), np.maximum(kz, 0)
         qu = np.column_stack([self._q[:, t] + self._offset(int(t), i) for t in t_idx])   # (D, n_r)
         v = np.column_stack([self._sensitivity(int(t), i) for t in t_idx])               # (D, n_r)
-        alpha_col = int(m.alpha[i])
+        alpha_draws = self._sum(m.alpha[i])[:, None]
         out = np.empty((self.n_draws, n_r))
         step = max(1, _CELLS // max(1, len(T)))
         for a in range(0, self.n_draws, step):
             s = slice(a, a + step)
             e = self._eff[s]
             delta = qu[s][:, rows] - qu[s][:, cols]
-            alpha = e[:, [alpha_col]]
+            alpha = alpha_draws[s]
             w = np.where(has, e[:, kw], 0.0)
             c = np.where(has, e[:, kz], 0.0)
             p1 = expit(delta + alpha + v[s][:, rows] + o * w + c)
@@ -306,12 +352,24 @@ class Posterior(Generic[Item, Instrument]):
 
     # --- the instrument's terms ---------------------------------------------------------------
     def terms(self, i: int) -> InstrumentTerms:
+        """Instrument i's order advantage and affinity bonus (each its terms' sum) and its four spreads."""
         m = self.model
         across = bool(np.any(m.affinity[m.instrument == i] != 0.0))
-        bonus = _estimate(self._eff[:, m.gamma[i]]) if across else None
-        return InstrumentTerms(_estimate(self._eff[:, m.alpha[i]]), bonus,
+        bonus = _estimate(self._sum(m.gamma[i])) if across else None
+        return InstrumentTerms(_estimate(self._sum(m.alpha[i])), bonus,
                                Spreads(*(None if k in m.left_out else _spread(self._sig[:, k, i])
                                          for k in range(len(TERMS)))))
+
+    def term_effect_draws(self, term: str) -> tuple[tuple[str, ...], np.ndarray]:
+        """An instrument term's level labels, by any of its names, and each level's effect under every draw
+        (`BradleyTerry.term_columns`)."""
+        levels = self.model.term_columns(term)
+        labels = tuple(sorted(levels, key=levels.__getitem__))
+        return labels, self._eff[:, [levels[lv] for lv in labels]]
+
+    def term_spread_draws(self, term: str) -> np.ndarray:
+        """A learned instrument term's spread under every draw, by any of its names (`BradleyTerry.term_spread`)."""
+        return self.spread_draws(self.model.term_spread(term))
 
     def _prior(self) -> np.ndarray:
         """Draws of every spread from the prior: (_PRIOR_DRAWS, s), the model's order."""
@@ -378,74 +436,120 @@ class Posterior(Generic[Item, Instrument]):
         return tuple(_prior_mass(post[:, j], shares[:, j]) for j in range(post.shape[1]))
 
     # --- prediction ---------------------------------------------------------------------------
-    def win_draws(self, candidates: Sequence[Candidate[Item, Instrument]],
-                  rng: np.random.Generator) -> np.ndarray:
+    def _new_side(self, terms: tuple[KeptTerm, ...], levels: Mapping[str, str], normal: _Normals) -> np.ndarray:
+        """A new instrument's order advantage or affinity bonus under every draw, term by term: a level the data hold
+        reads its fitted column, a new one is drawn once per (term, level) at its term's sd (a fixed term's stated
+        one, a learned term's spread under each draw)."""
+        out = np.zeros(self.n_draws)
+        for k in terms:
+            label = self.data.instrument_decomposition.level_of(k.term, levels)
+            if label is None:
+                continue
+            col = k.columns.get(label)          # an open set: a level the data do not hold has no column
+            out = out + (self._eff[:, col] if col is not None
+                         else k.new_level.sd_of(self.spread_draws) * normal(("term", k.term.name, label)))
+        return out
+
+    def _new_instrument(self, name: Hashable, levels: Mapping[str, str], normal: _Normals) -> NewInstrument:
+        sig = np.array(self.model.priors.spreads.new_member(levels, name=name, coordinates=self.coordinates,
+                                                             normal=normal), dtype=np.float64)
+        sig[:, sorted(self.model.left_out)] = 0.0       # a term the design left out stays out
+        return NewInstrument(order_advantage=self._new_side(self.model.order_terms, levels, normal),
+                             affinity_bonus=self._new_side(self.model.affinity_terms, levels, normal), spreads=sig)
+
+    def new_instrument_draws(self, new: Mapping[Instrument, Mapping[str, str]],
+                             rng: np.random.Generator) -> dict[Instrument, NewInstrument]:
+        """Each declared new instrument's terms and spreads under every draw, as `win_draws` draws them from `rng`:
+        `new` gives each one's levels of the instruments' attributes (`{}` when none), resolved through the
+        decomposition's implications and absent rules. One in the data, or levels the attributes reject, is refused."""
+        declared = declared_new(self.data, new)
+        normal = _Normals(rng, self.n_draws)
+        return {k: self._new_instrument(k, levels, normal) for k, levels in declared.items()}
+
+    def win_draws(self, candidates: Sequence[Candidate[Item, Instrument]], rng: np.random.Generator, *,
+                  new: Mapping[Instrument, Mapping[str, str]]) -> np.ndarray:
         """P(the first item wins) for each candidate under each draw: (n_draws, candidates). An
         effect the data never touched -- an item's quality, at the total spread W since its
-        levels are not in the data; an item under an instrument; a pair -- is drawn from its
+        levels are not in the data; an item under an instrument; a pair; a declared new instrument's terms and its
+        spreads (`new`, each one's levels, as `new_instrument_draws` reads them) -- is drawn from its
         prior given the draw's spreads, ONCE per effect: two candidates naming the same unseen
-        effect share its draw, so the verdicts of a batch are jointly the posterior predictive's.
-        Every candidate's instrument must be in the data."""
+        effect share its draw, and a new instrument is drawn once, the first time a candidate names it, so the verdicts
+        of a batch are jointly the posterior predictive's. A new instrument's term at a level the data hold reads its
+        fitted column (a new slot of a known judge reads the judge's), and a new level is drawn once per (term, level)
+        (two new slots of one new judge share the judge's draw); its spreads are the instruments' prior's
+        (`InstrumentSpreads.new_member`), and its item, pair and order effects are drawn from them. Every candidate's
+        instrument must be in the data or in `new`."""
         m, D = self.model, self.n_draws
-        unseen: dict[tuple[object, ...], np.ndarray] = {}
+        declared = declared_new(self.data, new)
+        check_candidates(self.data, candidates, declared)
+        normal = _Normals(rng, D)
+        made: dict[Instrument, NewInstrument] = {}
         shown_first: dict[tuple[object, ...], tuple[Item, Item]] = {}
 
-        def fresh(key: tuple[object, ...]) -> np.ndarray:
-            if key not in unseen:
-                unseen[key] = rng.standard_normal(D)
-            return unseen[key]
-
         def effect(col: int | None, spread: np.ndarray, key: tuple[object, ...]) -> np.ndarray:
-            return np.asarray(self._eff[:, col]) if col is not None else spread * fresh(key)
+            return np.asarray(self._eff[:, col]) if col is not None else spread * normal(key)
 
         out = np.empty((D, len(candidates)))
         for n, c in enumerate(candidates):
-            if c.instrument not in self._inst_index:
-                raise ValueError(f"instrument {c.instrument!r} is not in the data")
-            s = self._inst_index[c.instrument]
-            sig = self._sig[:, :, s]
+            s = self._inst_index.get(c.instrument)      # open: a declared new instrument is not in the data
+            if s is None:
+                if c.instrument not in made:
+                    made[c.instrument] = self._new_instrument(c.instrument, declared[c.instrument], normal)
+                held = made[c.instrument]
+                alpha, gamma, sig = held.order_advantage, held.affinity_bonus, held.spreads
+            else:
+                alpha, gamma, sig = self._sum(m.alpha[s]), self._sum(m.gamma[s]), self._sig[:, :, s]
             ti, tj = self._item_index.get(c.first), self._item_index.get(c.second)
 
             def quality(t: int | None, label: Item) -> np.ndarray:
-                q = self._q[:, t] if t is not None else self._w * fresh(("q", label))
+                q = self._q[:, t] if t is not None else self._w * normal(("q", label))
                 # sig[:, 0] is zero where the design left u out, so its effect is too
-                return q + effect(None if t is None else m.u.get((t, s)), sig[:, 0], ("u", label, s))
+                col = None if t is None or s is None else m.u.get((t, s))
+                return q + effect(col, sig[:, 0], ("u", label, c.instrument))
 
-            v = effect(None if ti is None else m.v.get((ti, s)), sig[:, 1], ("v", c.first, s))
+            v = effect(None if ti is None or s is None else m.v.get((ti, s)), sig[:, 1], ("v", c.first, c.instrument))
             kw: int | None = None
             kz: int | None = None
             o = 1.0
-            if ti is not None and tj is not None:
+            if ti is not None and tj is not None and s is not None:
                 kw, kz = m.w.get((min(ti, tj), max(ti, tj), s)), m.z.get((min(ti, tj), max(ti, tj), s))
                 o = 1.0 if ti < tj else -1.0
             if kw is not None and kz is not None:
                 pair = o * self._eff[:, kw] + self._eff[:, kz]
             else:
-                key: tuple[object, ...] = ("pair", frozenset((c.first, c.second)), s)
+                key: tuple[object, ...] = ("pair", frozenset((c.first, c.second)), c.instrument)
                 o = 1.0 if shown_first.setdefault(key, (c.first, c.second)) == (
                     c.first, c.second) else -1.0
-                pair = o * sig[:, 2] * fresh((*key, "w")) + sig[:, 3] * fresh((*key, "z"))
-            eta = (quality(ti, c.first) - quality(tj, c.second) + self._eff[:, m.alpha[s]]
-                   + v + pair + self._eff[:, m.gamma[s]] * (c.first_affine - c.second_affine))
+                pair = o * sig[:, 2] * normal((*key, "w")) + sig[:, 3] * normal((*key, "z"))
+            eta = (quality(ti, c.first) - quality(tj, c.second) + alpha
+                   + v + pair + gamma * (c.first_affine - c.second_affine))
             out[:, n] = expit(eta)
         return out
 
-    def predict(self, candidates: Sequence[Candidate[Item, Instrument]]) -> np.ndarray:
+    def predict(self, candidates: Sequence[Candidate[Item, Instrument]], *,
+                new: Mapping[Instrument, Mapping[str, str]]) -> np.ndarray:
         """P(the first item wins) for each candidate, averaged over the draws: the posterior
-        predictive (`win_draws`, seeded from the digest). The instrument must be in the data."""
+        predictive (`win_draws`, seeded from the digest). The instrument must be in the data or declared in `new`."""
         rng = np.random.default_rng(int(self.digest[8:16], 16))
-        return np.asarray(self.win_draws(candidates, rng).mean(axis=0))
+        return np.asarray(self.win_draws(candidates, rng, new=new).mean(axis=0))
 
     # --- did the chains mix? --------------------------------------------------------------------
     def diagnostics(self) -> Diagnostics:
         """R-hat and effective sample size over everything a rating stores: the total spread,
         with factors its shares and the level effects, the four spreads and the order advantage
-        of every instrument, and every percentile."""
+        of every instrument, each instrument term's level effects and each learned one's spread, and every
+        percentile."""
         if self._diagnostics is None:
             m, (C, D) = self.model, self._shape
             kept = [g for g in range(len(TERMS)) if g not in m.left_out]
             q = {"total_spread": self._w.reshape(C, D),
-                 "alpha": self._eff[:, m.alpha].reshape(C, D, -1)}
+                 "alpha": np.column_stack([self._sum(a) for a in m.alpha]).reshape(C, D, -1)}
+            terms = sorted({c for k in (*m.order_terms, *m.affinity_terms) for c in k.columns.values()})
+            if terms:                               # a decomposition may declare no instrument term
+                q["instrument terms"] = self._eff[:, terms].reshape(C, D, -1)
+            taus = sorted(set(m.term_spreads.values()))
+            if taus:
+                q["tau"] = np.column_stack([self.spread_draws(t) for t in taus]).reshape(C, D, -1)
             if kept:                                # the drop rule can leave out all four (one judgment)
                 q["sigma"] = self._sig[:, kept].reshape(C, D, -1)
             if m.factors:

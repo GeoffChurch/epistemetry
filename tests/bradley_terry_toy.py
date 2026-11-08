@@ -27,7 +27,8 @@ FIRST = pairwise.FIRST
 #: The old fit's priors, at its constants: the joint division of the quality's total over the residual and the topic,
 #: and a penalized-complexity prior on each instrument's four spreads.
 PRIORS = pairwise.Priors(
-    bias_sd=BIAS_SD,
+    instruments=pairwise.InstrumentPriors(bias_sd=BIAS_SD, rate=CONSTANTS["PC_RATE"], floor=FLOOR, cap=CAP,
+                                          start_spread=CONSTANTS["SPREAD_START"]),
     quality=pairwise.QualityPrior(total_mode=CONSTANTS["QUALITY_SPREAD_MODE"], floor=FLOOR, cap=CAP,
                                   start_total=CONSTANTS["QUALITY_SPREAD_START"]),
     spreads=pairwise.PenalizedComplexitySpreads(rate=CONSTANTS["PC_RATE"], floor=FLOOR, cap=CAP,
@@ -51,12 +52,14 @@ def toy(seed: int) -> pairwise.ComparisonData[str, str]:
         raise ValueError(f"toy store {seed} leaves an item or an instrument out; pick another seed")
     return pairwise.ComparisonData.of(
         [f"t{t}" for t in range(n_item)], [f"k{s}" for s in range(n_inst)], comparisons,
-        pairwise.Decomposition.categorical(("topic",), [{"topic": topics[k]} for k in (0, 1, 2, 0, 1, 2, 0)]))
+        pairwise.Decomposition.categorical(("topic",), [{"topic": topics[k]} for k in (0, 1, 2, 0, 1, 2, 0)]),
+        instrument_decomposition=pairwise.InstrumentDecomposition.independent(n_inst))
 
 
 def bradley_terry(n_inst: int) -> Declarations:
     """The pairwise model's terms over the toy's one factor, as `ratings.pairwise` declares them."""
-    return pairwise.declarations(pairwise.Decomposition.categorical(("topic",), []), n_inst, bias_sd=BIAS_SD)
+    return pairwise.declarations(pairwise.Decomposition.categorical(("topic",), []),
+                                 pairwise.InstrumentDecomposition.independent(n_inst), bias_sd=BIAS_SD)
 
 
 observations = pairwise.observations
@@ -66,8 +69,8 @@ def treatments(n_inst: int) -> Treatments:
     """The old fit's priors as the treatments over the toy's spreads."""
     return Treatments(treatments=(
         PRIORS.quality.treatment(("topic",)),
-        PRIORS.spreads.treatment(tuple(tuple(pairwise.instrument_spread(g, s) for s in range(n_inst))
-                                       for g in range(len(pairwise.TERMS))))))
+        PRIORS.spreads.treatment(pairwise.InstrumentDecomposition.independent(n_inst).resolved()),
+        PRIORS.instruments.treatment(())))
 
 
 def model_over(data: pairwise.ComparisonData[str, str]) -> LatentModel:
@@ -106,8 +109,10 @@ def store(seed: int) -> pairwise.ComparisonData[str, str]:
     r = recorded(seed)["store"]
     f = r["factors"]
     levels = [{name: f["levels"][k][row[k]] for k, name in enumerate(f["names"])} for row in f["level_of"]]
-    return pairwise.ComparisonData.of(r["items"], r["instruments"], [pairwise.Comparison(*c) for c in r["comparisons"]],
-                                      pairwise.Decomposition.categorical(f["names"], levels))
+    return pairwise.ComparisonData.of(
+        r["items"], r["instruments"], [pairwise.Comparison(*c) for c in r["comparisons"]],
+        pairwise.Decomposition.categorical(f["names"], levels),
+        instrument_decomposition=pairwise.InstrumentDecomposition.independent(len(r["instruments"])))
 
 
 def old_layout(seed: int) -> OldLayout:

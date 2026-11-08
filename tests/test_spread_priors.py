@@ -10,28 +10,30 @@ import pytest
 
 from epistemetry.models.posterior import Sampling
 from epistemetry.ratings.posterior import sample
+from epistemetry.ratings.pairwise import InstrumentDecomposition
 from tests.pairwise_sim import PENALIZED_COMPLEXITY, POOLED, data_of, instrument_spreads_from_prior, priors_with, \
     sampled, simulate
 
 S = 3
+INSTRUMENTS = InstrumentDecomposition.independent(S)
 
 
 def test_its_draws_have_the_tail_it_is_named_for() -> None:
     """P(spread > 1) = 0.05: that is what PC_RATE is."""
     rng = np.random.default_rng(0)
-    d = np.stack([instrument_spreads_from_prior(rng, PENALIZED_COMPLEXITY, S) for _ in range(5000)])
+    d = np.stack([instrument_spreads_from_prior(rng, PENALIZED_COMPLEXITY, INSTRUMENTS) for _ in range(5000)])
     assert d.shape == (5000, 4, S)
     assert 0.04 < float(np.mean(d > 1.0)) < 0.06
 
 
 def test_pooled_draws_share_a_population_and_have_its_centre() -> None:
     rng = np.random.default_rng(2)
-    d = np.stack([instrument_spreads_from_prior(rng, POOLED, S) for _ in range(10000)])
+    d = np.stack([instrument_spreads_from_prior(rng, POOLED, INSTRUMENTS) for _ in range(10000)])
     assert bool(np.all(d > 0))
     log = np.log(d[:, 0, :])
     assert abs(float(log.mean()) - math.log(0.25)) < 0.1
     assert float(np.corrcoef(log[:, 0], log[:, 1])[0, 1]) > 0.1        # a shared m
-    indep = np.log(np.stack([instrument_spreads_from_prior(rng, PENALIZED_COMPLEXITY, S) for _ in range(10000)]))
+    indep = np.log(np.stack([instrument_spreads_from_prior(rng, PENALIZED_COMPLEXITY, INSTRUMENTS) for _ in range(10000)]))
     assert abs(float(np.corrcoef(indep[:, 0, 0], indep[:, 0, 1])[0, 1])) < 0.05
 
 

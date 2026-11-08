@@ -10,7 +10,7 @@ from scipy.special import expit
 
 import epistemetry.ratings.posterior as posterior
 from epistemetry.models.posterior import Sampling
-from epistemetry.ratings.pairwise import RESIDUAL, Decomposition, factor_spread
+from epistemetry.ratings.pairwise import RESIDUAL, Decomposition, InstrumentDecomposition, factor_spread
 from epistemetry.ratings.posterior import Posterior, input_digest, sample_gated
 from epistemetry.stats.diagnostics import Diagnostics, diagnose
 from tests.pairwise_sim import GATE, PRIORS, factor_store, sampled
@@ -157,8 +157,12 @@ def test_a_share_the_data_determine_has_little_prior_mass() -> None:
 def test_the_digest_covers_the_factors() -> None:
     data, _ = factor_store(n=100)
     relabelled = type(data).of(data.items, data.instruments, data.comparisons,
-                               Decomposition.categorical(tuple(f.name for f in data.decomposition.factors), [{**r, "a": "x" + r["a"]} for r in data.decomposition.levels]))
+                               Decomposition.categorical(tuple(f.name for f in data.decomposition.factors), [{**r, "a": "x" + r["a"]} for r in data.decomposition.levels]),
+                               instrument_decomposition=data.instrument_decomposition)
     assert input_digest(data, SMALL, PRIORS) != input_digest(relabelled, SMALL, PRIORS)
+    judged = type(data).of(data.items, data.instruments, data.comparisons, data.decomposition,
+                           instrument_decomposition=InstrumentDecomposition.pooled_by("judge", ["j0"]))
+    assert input_digest(data, SMALL, PRIORS) != input_digest(judged, SMALL, PRIORS)
 
 
 def test_an_unknown_factor_is_named() -> None:

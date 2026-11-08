@@ -85,15 +85,15 @@ def _refit_agreement(which: str, sampling: Sampling, allowance: float) -> None:
     pair = (0, 5)
     cand = Candidate(instrument="instrument0", first=f"item{pair[0]:03d}",
                      second=f"item{pair[1]:03d}", first_affine=0.0, second_affine=0.0)
-    look = value_of_calls(post, target, [cand], horizons=(1,), shortlist=1)
+    look = value_of_calls(post, target, [cand], horizons=(1,), shortlist=1, new={})
     (h,) = look.horizons
-    win = float(post.predict([cand])[0])
+    win = float(post.predict([cand], new={})[0])
     now, se_now = _loss_and_se(target, post)
     after = []
     for won in (1.0, 0.0):
         extended = ComparisonData.of(data.items, data.instruments,
                                      [*cs, Comparison(0, pair[0], pair[1], won, 0.0, 0.0)],
-                                     data.decomposition)
+                                     data.decomposition, instrument_decomposition=data.instrument_decomposition)
         after.append(_loss_and_se(target, sampled(extended, sampling)))
     exact = now - (win * after[0][0] + (1 - win) * after[1][0])
     se_exact = math.sqrt(se_now ** 2 + (win * after[0][1]) ** 2 + ((1 - win) * after[1][1]) ** 2)
@@ -137,7 +137,7 @@ def _seen(cs: list[Comparison], items: tuple[str, ...]) -> list[Candidate[str, s
 
 
 def _p(post: Posterior[str, str], picks: list[Candidate[str, str]]) -> np.ndarray:
-    return np.clip(post.win_draws(picks, np.random.default_rng(0)), 1e-12, 1.0 - 1e-12)
+    return np.clip(post.win_draws(picks, np.random.default_rng(0), new={}), 1e-12, 1.0 - 1e-12)
 
 
 @pytest.mark.parametrize("which", ["percentile", "top3", "contrast"])
@@ -148,7 +148,7 @@ def test_a_short_horizon_is_the_enumeration_of_its_verdict_patterns(which: str) 
     cs, data = _store_for(which)
     target = _target(which, data.items)
     post = sampled(data, SMALL)
-    look = value_of_calls(post, target, _seen(cs, data.items))
+    look = value_of_calls(post, target, _seen(cs, data.items), new={})
     h4 = look.horizons[0]
     assert (h4.requested, h4.calls) == (4, 4) and math.isfinite(h4.se)
     p = _p(post, list(look.picks[:4]))
@@ -178,7 +178,7 @@ def test_the_picks_are_not_valued_on_the_patterns_that_chose_them() -> None:
     fresh_n = 1000
     diffs, variances = [], []
     for seed in range(4):
-        look = value_of_calls(post, target, _seen(cs, data.items), seed=seed)
+        look = value_of_calls(post, target, _seen(cs, data.items), seed=seed, new={})
         h8 = look.horizons[1]
         p = _p(post, list(look.picks[:8]))
         rng = np.random.default_rng(100 + seed)
@@ -215,7 +215,7 @@ def test_a_pair_judged_many_times_is_worth_less_than_one_never_judged() -> None:
                       first_affine=0.0, second_affine=0.0)
     never = Candidate(instrument="instrument0", first="item000", second="item004",
                       first_affine=0.0, second_affine=0.0)
-    v = [value_of_calls(post, target, [c], horizons=(1,), shortlist=1).horizons[0].value_per_call
+    v = [value_of_calls(post, target, [c], horizons=(1,), shortlist=1, new={}).horizons[0].value_per_call
          for c in (often, never)]
     assert v[0] < v[1], v
 
@@ -227,7 +227,7 @@ def test_values_are_not_negative_beyond_their_error() -> None:
     target = PercentileVariance(instrument="instrument0", items=data.items)
     cands = [Candidate(instrument="instrument0", first=a, second=b, first_affine=0.0,
                        second_affine=0.0) for a in data.items for b in data.items if a != b]
-    look = value_of_calls(post, target, cands)
+    look = value_of_calls(post, target, cands, new={})
     assert [h.requested for h in look.horizons] == [4, 8, 16]
     for h in look.horizons:
         assert h.value_per_call + 3 * h.se >= 0.0, h
@@ -240,11 +240,11 @@ def test_the_picks_are_distinct_and_in_greedy_order() -> None:
     target = PercentileVariance(instrument="instrument0", items=data.items)
     cands = [Candidate(instrument="instrument0", first=a, second=b, first_affine=0.0,
                        second_affine=0.0) for a in data.items for b in data.items if a != b]
-    look = value_of_calls(post, target, cands)
+    look = value_of_calls(post, target, cands, new={})
     assert isinstance(look, Lookahead)
     assert len(look.picks) == 16 and len(set(look.picks)) == 16
     assert set(look.picks) <= set(cands)
-    again = value_of_calls(post, target, cands)
+    again = value_of_calls(post, target, cands, new={})
     assert again == look, "a lookahead is a function of the posterior and its inputs"
 
 
@@ -255,11 +255,11 @@ def test_a_horizon_longer_than_the_candidates_uses_the_calls_there_are() -> None
     target = PercentileVariance(instrument="instrument0", items=data.items)
     cands = [Candidate(instrument="instrument0", first="item000", second=b, first_affine=0.0,
                        second_affine=0.0) for b in data.items[1:4]]
-    look = value_of_calls(post, target, cands)
+    look = value_of_calls(post, target, cands, new={})
     assert len(look.picks) == 3
     assert [(h.requested, h.calls) for h in look.horizons] == [(4, 3), (8, 3), (16, 3)]
     assert len({h.value_per_call for h in look.horizons}) == 1
-    empty = value_of_calls(post, target, [])
+    empty = value_of_calls(post, target, [], new={})
     assert empty.picks == () and all(h.calls == 0 and h.se == math.inf for h in empty.horizons)
 
 
@@ -285,6 +285,6 @@ def test_a_horizon_whose_weights_collapse_reports_an_infinite_error() -> None:
     target = PercentileVariance(instrument="instrument0", items=data.items)
     cands = [Candidate(instrument="instrument0", first=a, second=b, first_affine=0.0,
                        second_affine=0.0) for a in data.items for b in data.items if a != b]
-    h4, _, h16 = value_of_calls(post, target, cands).horizons
+    h4, _, h16 = value_of_calls(post, target, cands, new={}).horizons
     assert h16.calls == 16 and h16.se == math.inf, h16
     assert math.isfinite(h4.se), h4

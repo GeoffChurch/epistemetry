@@ -14,8 +14,8 @@ from scipy.special import expit
 from epistemetry.models.laplace import EliminateSmallBlocks, Newton, Optimiser
 from epistemetry.models.posterior import Sampling
 from epistemetry.ratings.pairwise import (
-    TERMS, Comparison, ComparisonData, Fitting, InstrumentSpreads, Decomposition, PenalizedComplexitySpreads,
-    PooledSpreads, Priors, QualityPrior, instrument_spread,
+    TERMS, Comparison, ComparisonData, Fitting, InstrumentDecomposition, InstrumentPriors, InstrumentSpreads,
+    Decomposition, PenalizedComplexitySpreads, PooledSpreads, Priors, QualityPrior, instrument_spread,
 )
 from epistemetry.ratings.posterior import Posterior, sample
 from epistemetry.stats import shares
@@ -24,14 +24,15 @@ from epistemetry.stats.priors import PC_RATE
 
 #: The priors these tests fit under: a consumer's stored ratings' (the order advantage's sd 2 on the logit
 #: scale; the quality total's mode 1; the spreads in [0.001, 10], starting at 0.1 and the total at 1; the
-#: instruments' spreads penalized-complexity at P(spread > 1) = 0.05).
+#: instruments' spreads, and a learned instrument term's, penalized-complexity at P(spread > 1) = 0.05).
 FLOOR, CAP = 1e-3, 10.0
 PENALIZED_COMPLEXITY = PenalizedComplexitySpreads(rate=PC_RATE, floor=FLOOR, cap=CAP, start_spread=0.1)
 #: The pooled alternative at consumer's weakly informative hyperparameters.
-POOLED = PooledSpreads(mean=float(np.log(0.25)), mean_sd=1.5, scale=1.0, start_spread=0.1, start_scale=0.5)
+POOLED = PooledSpreads(by=(), mean=float(np.log(0.25)), mean_sd=1.5, scale=1.0, start_spread=0.1, start_scale=0.5)
 QUALITY = QualityPrior(total_mode=1.0, floor=FLOOR, cap=CAP, start_total=1.0)
 BIAS_SD = 2.0
-PRIORS = Priors(bias_sd=BIAS_SD, quality=QUALITY, spreads=PENALIZED_COMPLEXITY)
+INSTRUMENTS = InstrumentPriors(bias_sd=BIAS_SD, rate=PC_RATE, floor=FLOOR, cap=CAP, start_spread=0.1)
+PRIORS = Priors(instruments=INSTRUMENTS, quality=QUALITY, spreads=PENALIZED_COMPLEXITY)
 #: How the fit at the mode is found here: Newton to a decrement of 1e-20, L-BFGS-B at the old fit's tolerances, the
 #: pair blocks eliminated.
 FITTING = Fitting(newton=Newton(tolerance=1e-20, max_iterations=100),
@@ -40,7 +41,7 @@ FITTING = Fitting(newton=Newton(tolerance=1e-20, max_iterations=100),
 
 
 def priors_with(spreads: InstrumentSpreads) -> Priors:
-    return Priors(bias_sd=BIAS_SD, quality=QUALITY, spreads=spreads)
+    return Priors(instruments=INSTRUMENTS, quality=QUALITY, spreads=spreads)
 
 
 class Levels(NamedTuple):
@@ -56,12 +57,13 @@ class Levels(NamedTuple):
                                            for row in self.level_of])
 
 
-def instrument_spreads_from_prior(rng: np.random.Generator, spreads: InstrumentSpreads, n_inst: int) -> np.ndarray:
-    """One draw of every instrument's four spreads from `spreads`' prior: (4, n_inst)."""
-    groups = tuple(tuple(instrument_spread(g, s) for s in range(n_inst)) for g in range(len(TERMS)))
-    t = spreads.treatment(groups)
+def instrument_spreads_from_prior(rng: np.random.Generator, spreads: InstrumentSpreads,
+                                  instruments: InstrumentDecomposition) -> np.ndarray:
+    """One draw of every instrument's four spreads from `spreads`' prior: (4, instruments)."""
+    t = spreads.treatment(instruments.resolved())
     drawn = dict(zip(t.spreads, t.sample(rng, 1)[0], strict=True))
-    return np.array([[drawn[name] for name in g] for g in groups])
+    return np.array([[drawn[instrument_spread(g, s)] for s in range(len(instruments.levels))]
+                     for g in range(len(TERMS))])
 
 Spreadish = float | Sequence[float] | np.ndarray
 
@@ -129,7 +131,7 @@ def simulate_from_prior(rng: np.random.Generator, n_item: int, n_inst: int, n: i
     N(0, BIAS_SD^2), its four spreads from `spreads`. Instrument s is in group `s % 2`, so about
     half of every instrument's comparisons cross its affinity."""
     sq = float(rng.gamma(2.0, QUALITY.total_mode))
-    sig = instrument_spreads_from_prior(rng, spreads, n_inst)
+    sig = instrument_spreads_from_prior(rng, spreads, InstrumentDecomposition.independent(n_inst))
     instruments = tuple((float(rng.normal(0, BIAS_SD)), float(rng.normal(0, BIAS_SD)), s % 2)
                         for s in range(n_inst))
     return simulate(rng, n_item, instruments, n, sq=sq, su=sig[0], sv=sig[1], sw=sig[2], sz=sig[3])
@@ -151,7 +153,7 @@ def simulate_factors_from_prior(rng: np.random.Generator, n_item: int, n_inst: i
     design = Levels(names=tuple(f"f{f}" for f in range(k)),
                     labels=tuple(tuple(f"f{f}_{j}" for j in range(n_l)) for f, n_l in enumerate(levels)),
                     level_of=tuple(tuple(int(a[t]) for a in assigned) for t in range(n_item)))
-    sig = instrument_spreads_from_prior(rng, spreads, n_inst)
+    sig = instrument_spreads_from_prior(rng, spreads, InstrumentDecomposition.independent(n_inst))
     instruments = tuple((float(rng.normal(0, BIAS_SD)), float(rng.normal(0, BIAS_SD)), s % 2)
                         for s in range(n_inst))
     cs, truth = simulate(rng, n_item, instruments, n, sq=float(res[0]), su=sig[0], sv=sig[1],
@@ -179,11 +181,15 @@ def true_percentiles(t: Truth, s: int, rated: list[int]) -> dict[int, float]:
 
 
 def data_of(comparisons: list[Comparison], n_item: int, n_inst: int,
-            factors: Levels | None = None) -> ComparisonData[str, str]:
-    """The fit's input with placeholder labels: item i is `f"item{i:03d}"`."""
+            factors: Levels | None = None, instruments: InstrumentDecomposition | None = None
+            ) -> ComparisonData[str, str]:
+    """The fit's input with placeholder labels: item i is `f"item{i:03d}"`, instrument s `f"instrument{s}"`; each
+    instrument's terms its own (`InstrumentDecomposition.independent`) unless `instruments` says otherwise."""
     return ComparisonData.of(tuple(f"item{i:03d}" for i in range(n_item)),
                              tuple(f"instrument{s}" for s in range(n_inst)), comparisons,
-                             Decomposition.none(n_item) if factors is None else factors.decomposition())
+                             Decomposition.none(n_item) if factors is None else factors.decomposition(),
+                             instrument_decomposition=InstrumentDecomposition.independent(n_inst)
+                             if instruments is None else instruments)
 
 
 def factor_store(seed: int = 0, n: int = 1500, *, noise: bool = False

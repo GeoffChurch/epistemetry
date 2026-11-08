@@ -2,10 +2,11 @@
 latent-model grammar (`epistemetry.models`) and fitted by its Strategies.
 
 docs/superpowers/specs/2026-09-25-pairwise-priors-checks-design.md §1 is the model's account; the latent-model spec
-(2026-10-15) §8 and step 3's plan (2026-11-04, D1 and D6) are how it is stated now. It was ported from the prototype
-a consumer wrote for its joint rating model, with its items renamed items and its own-family bonus renamed
-affinity. consumer keeps its match-log adapter and what an instrument is; a consumer will use the same model with
-questions as the items.
+(2026-10-15) §8 and step 3's plan (2026-11-04, D1 and D6) are how it is stated now, and
+docs/superpowers/specs/2026-11-08-new-and-pooled-instruments.md how an instrument's terms decompose. It was ported from
+the prototype a consumer wrote for its joint rating model, with its items renamed items and its own-family bonus
+renamed affinity. consumer keeps its match-log adapter and what an instrument is; a consumer will use the same
+model with questions as the items.
 
 For a comparison by instrument s with item a shown first against item b, the log-odds that a wins is
 
@@ -15,18 +16,25 @@ For a comparison by instrument s with item a shown first against item b, the log
         + gamma_s * (aff_as - aff_bs)           the affinity bonus
 
     where q_t = sum_f beta_f[level_f(t)] + epsilon_t
+          alpha_s = sum over order terms k of x_k[level_k(s)],  gamma_s likewise over the affinity terms
 
 where o_ab = +1 when a sorts before b, and -1 otherwise, so w is one number per unordered pair. An item's quality is
 its factors' level effects (`Decomposition`) plus its own residual: epsilon ~ N(0, sigma_epsilon^2) and each factor's
-beta_f ~ N(0, sigma_f^2); alpha, gamma ~ N(0, bias_sd^2); each random effect ~ N(0, spread^2), one spread per term per
-instrument.
+beta_f ~ N(0, sigma_f^2); each random effect ~ N(0, spread^2), one spread per term per instrument.
+
+**An instrument's terms decompose** as an item's quality does (`InstrumentDecomposition`): its order advantage and its
+affinity bonus are each a sum of terms over the instruments' attributes, each term `Fixed` (a fixed effect per level,
+N(0, bias_sd^2)) or `Learned` (a random factor whose spread is learned, so the data decide how much its levels pool).
+`InstrumentDecomposition.independent` is one fixed term per instrument for each, the model as it was first stated;
+`InstrumentDecomposition.pooled_by` adds a judge's term and lets its instruments' deviations from it pool.
 
 **As declarations** (`BradleyTerry.of`): a comparison is a `Composite` observation whose members are the item shown
 first and the item shown second. epsilon, each quality factor and u read first minus second; v reads the first only;
-w reads the pair's own level weighted by the orientation; z reads the pair. alpha is a fixed column per instrument and
-gamma one per instrument times the affinity difference. The likelihood is `BernoulliContrast`. A level both items hold
-cancels in J, as it did when the design was built by hand; `tests/data/pairwise_reference/` records that design, and
-the models tests hold the compiled one to it column for column.
+w reads the pair's own level weighted by the orientation; z reads the pair. A fixed instrument term is a fixed column
+per level, times the affinity difference on the affinity's side; a learned one reads the comparison's own row, at
+weight 1 or the affinity difference. The likelihood is `BernoulliContrast`. A level both items hold cancels in J, as it
+did when the design was built by hand; `tests/data/pairwise_reference/` records that design, and the models tests hold
+the compiled one (under `independent`) to it column for column.
 
 **Affinity** is whatever relation the consumer declares between an instrument and an item that might bias its
 verdict: consumer's "the judge's own model family wrote this item", a consumer's "this grader wrote this question". The model
@@ -44,7 +52,8 @@ Without that, sparse data sent the quality spread toward zero, and every interva
 Each instrument's four spreads take the prior `InstrumentSpreads` builds: penalized-complexity (exponential at a
 stated rate, Simpson et al., 2017), which shrinks a term to zero -- plain Bradley-Terry -- unless the data demand it,
 or pooled across instruments. On consumer's store a pair is judged about once and the pair-level likelihood is nearly
-flat; without a prior the estimates sat wherever the optimizer started (prototype, 2026-09-25).
+flat; without a prior the estimates sat wherever the optimizer started (prototype, 2026-09-25). The instrument terms'
+priors are `InstrumentPriors`: a fixed term's sd, and a learned term's spread under a penalized-complexity prior.
 
 **The fit at the mode** (`fit`) maximises the Laplace evidence plus the spreads' prior over the spreads, by
 L-BFGS-B with the exact gradient (`models.laplace`), the latent mode found by Newton at each evaluation. Its settings
@@ -53,14 +62,15 @@ are stated too (`Fitting`).
 **This fit ranks and chooses; it states no interval.** Its spreads are plugged in at their mode, which where the data
 are thin is the floor, and its curvature intervals covered x of true percentiles where the posterior's covered
 y (a consumer's benchmark spec §5, decision 40). Intervals are the posterior's
-(`epistemetry.ratings.posterior`).
+(`epistemetry.ratings.posterior`). Its forecast (`PairwiseFit.predict`) integrates every effect it holds no column
+for over its prior, so a new instrument's verdict is not read as if its terms were known to be zero.
 """
 from __future__ import annotations
 
 import math
 from collections import Counter
-from collections.abc import Hashable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 import functools
 from functools import cached_property
 from types import MappingProxyType
@@ -68,12 +78,12 @@ from typing import Generic, NamedTuple, Protocol, TypeVar, runtime_checkable
 
 import numpy as np
 import scipy.sparse as sp
-from scipy.special import expit
+from scipy.special import expit, log_ndtr
 
 from epistemetry._shape import Float, Int
 from epistemetry.models._threads import one_blas_thread
 from epistemetry.models.declarations import (
-    AbsentLevel, ByCovariate, Categorical, Composed, Composite, Constant, Declarations, Factor, FixedEffect,
+    ABSENT, AbsentLevel, ByCovariate, Categorical, Composed, Composite, Constant, Declarations, Factor, FixedEffect,
     GroupedSpread, Implied, Itself, Member, Nesting, Normal, NotApplicable, Observation, Ordered, Orthogonal, Part,
     PerDistinct, PerLevel, PerLevelTimes, Raw, Read, ShiftedPart, Tree,
 )
@@ -81,12 +91,22 @@ from epistemetry.models.declarations import Spread as SpreadName
 from epistemetry.models.kernels import Identity
 from epistemetry.models.laplace import Centring, Curvature, Elimination, LatentModel, Mode, Newton, Optimiser
 from epistemetry.models.laplace import fit as laplace_fit
-from epistemetry.models.lgm import Aliasing, Design, Structure
+from epistemetry.models.lgm import LEVEL_JOIN, Aliasing, Design, Structure
 from epistemetry.models.likelihoods import BernoulliContrast
-from epistemetry.models.spread_priors import JointDivision, PenalizedComplexity, Pooled, Treatment, Treatments
+from epistemetry.models.spread_priors import (
+    JointDivision, PenalizedComplexity, Pooled, SpreadGroup, Treatment, Treatments,
+)
+from epistemetry.ratings.candidate import Candidate
 from epistemetry.stats.records import Recordable
 
 Z95 = 1.959963984540054
+
+#: Gauss-Hermite nodes `PairwiseFit.predict` integrates E[expit(m + sd Z)] with. Exempt from the required-parameter
+#: rule: it changes a forecast only by the quadrature's error, measured 2026-11-08 against a trapezoid rule of 400,001
+#: points over means in [-5, 5]: at most 2e-12 for sd <= 2, 1.4e-10 for sd <= 3, 3.1e-8 for sd <= 4 and 6.5e-6 for
+#: sd <= 6 (64 nodes: 8.9e-11, 1.3e-7, 5.4e-6 and 2.0e-4).
+GAUSS_HERMITE_NODES = 128
+_NODES, _WEIGHTS = np.polynomial.hermite.hermgauss(GAUSS_HERMITE_NODES)
 
 #: An item's label and an instrument's: whatever hashable the caller chose, handed back as given.
 #: Old-style TypeVars, not PEP 695's `class C[T]`: under `from __future__ import annotations`,
@@ -103,13 +123,15 @@ Instrument_co = TypeVar("Instrument_co", bound=Hashable, covariant=True)
 # first), so a label the caller chose never has to be a string.
 _ITEM, _INSTRUMENT, _PAIR = "item", "instrument", "pair"
 _ORIENTATION, _AFFINITY = "orientation", "affinity"
+#: The model's own instrument attribute, each instrument its own level: always available as an instrument term's part.
+INSTRUMENT = _INSTRUMENT
 #: A comparison's members: the item shown first, and the item shown second.
 FIRST, SECOND = Member(name="first"), Member(name="second")
 _CONTRAST = (Read(of=FIRST, weight=Constant(value=1.0)), Read(of=SECOND, weight=Constant(value=-1.0)))
 _EPSILON = "epsilon"
 #: The four random-effect factors, in the order of `TERMS`.
 _TERM_FACTORS = ("u", "v", "w", "z")
-#: Names a quality factor may not take: the model's own factors and attributes.
+#: Names a quality factor, an instrument term or an attribute may not take: the model's own factors and attributes.
 _RESERVED = frozenset({_EPSILON, *_TERM_FACTORS, _ITEM, _INSTRUMENT, _PAIR})
 
 #: An orthogonal quality factor's weights over the rated items, each counted once however often it was compared (E10
@@ -126,9 +148,20 @@ def factor_spread(factor: str) -> str:
     return f"beta[{factor}]"
 
 
+def term_spread(term: str) -> str:
+    """The name of a learned instrument term's spread (`Learned`)."""
+    return f"tau[{term}]"
+
+
 def instrument_spread(term: int, instrument: int) -> str:
     """The name of instrument `instrument`'s spread of term `term` (an index into `TERMS`)."""
     return f"{_TERM_FACTORS[term]}[{instrument}]"
+
+
+def new_instrument_level(k: int) -> str:
+    """The level of the model's own `instrument` attribute that the k-th declared new instrument holds: no held
+    instrument's (those are indices), so a term over `instrument` draws it anew."""
+    return f"new {k}"
 
 
 class Comparison(NamedTuple):
@@ -140,6 +173,10 @@ class Comparison(NamedTuple):
     first_won: float
     first_affine: float     #: 1.0 when `first` is affine to the instrument
     second_affine: float
+
+
+def _twice(names: Sequence[str]) -> list[str]:
+    return sorted({n for n in names if names.count(n) > 1})
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -229,6 +266,11 @@ class Decomposition:
         """Everything but the items' levels: what two decompositions of different items share."""
         return self.attributes, self.implications, self.nestings, self.factors
 
+    @property
+    def attribute_names(self) -> tuple[str, ...]:
+        """Every attribute an item's row may carry, a tree's depths included, but the item itself."""
+        return tuple(a for a in self.declarations().attribute_names if a != _ITEM)
+
     @classmethod
     def none(cls, n_items: int) -> Decomposition:
         """No factors: each item's quality is its own."""
@@ -249,21 +291,353 @@ class Decomposition:
         return repr(self.declared), tuple(tuple(sorted(r.items())) for r in self.levels)
 
 
+# -- the instruments' terms -------------------------------------------------------------------------------------------
+
+@runtime_checkable
+class _Side(Protocol):
+    """Which of an instrument's two terms a term adds to: the order advantage (read at weight 1) or the affinity bonus
+    (read weighted by the comparison's affinity difference)."""
+
+    @property
+    def weight(self) -> Constant | ByCovariate: ...
+
+    def columns(self, attribute: str) -> PerLevel | PerLevelTimes:
+        """A fixed term's columns over `attribute`'s levels."""
+        ...
+
+    def label(self, attribute: str, level: str) -> str:
+        """The label `columns` gives `level`'s column."""
+        ...
+
+
+@dataclass(frozen=True, kw_only=True)
+class _Order:
+    @property
+    def weight(self) -> Constant:
+        return Constant(value=1.0)
+
+    def columns(self, attribute: str) -> PerLevel:
+        return PerLevel(attribute=attribute)
+
+    def label(self, attribute: str, level: str) -> str:
+        return f"{attribute}={level}"
+
+
+@dataclass(frozen=True, kw_only=True)
+class _Affine:
+    @property
+    def weight(self) -> ByCovariate:
+        return ByCovariate(name=_AFFINITY)
+
+    def columns(self, attribute: str) -> PerLevelTimes:
+        return PerLevelTimes(attribute=attribute, covariate=_AFFINITY)
+
+    def label(self, attribute: str, level: str) -> str:
+        return f"{attribute}={level}*{_AFFINITY}"
+
+
+_ORDER, _AFFINE = _Order(), _Affine()
+
+
+@dataclass(frozen=True, kw_only=True)
+class AtSd:
+    """A fixed term's level the data do not hold: N(0, sd^2) at the stated sd."""
+
+    sd: float
+
+    def sd_of(self, spread: Callable[[str], np.ndarray]) -> np.ndarray:
+        return np.asarray(self.sd)
+
+
+@dataclass(frozen=True, kw_only=True)
+class AtSpread:
+    """A learned term's level the data do not hold: N(0, spread^2) at its spread, `spread` (one value at the mode, one
+    per draw in the posterior)."""
+
+    spread: str
+
+    def sd_of(self, spread: Callable[[str], np.ndarray]) -> np.ndarray:
+        return spread(self.spread)
+
+
+@dataclass(frozen=True, kw_only=True)
+class KeptTerm:
+    """An instrument term as an instrument's sum reads it: its levels' columns by label (`InstrumentDecomposition.
+    level_of`), and how a level the data do not hold is drawn (`new_level`)."""
+
+    term: InstrumentTerm
+    columns: Mapping[str, int]
+    new_level: AtSd | AtSpread
+
+
+class _TermRead(NamedTuple):
+    """What a compiled design holds of one instrument term: its levels' columns by label (None where the drop rule left
+    it out), the spread its levels are drawn at (None for a fixed term), and what an instrument's sum reads of it
+    (None where it is left out or merged into another, whose own entry reads the columns)."""
+
+    levels: Mapping[str, int] | None
+    spread: str | None
+    kept: KeptTerm | None
+
+
+class _Compiled(NamedTuple):
+    """What a term reads its columns off: the design, its latent model, the fixed columns by label, the
+    decomposition, each instrument's resolved levels, the fixed terms' sd and every learned term's name."""
+
+    design: Design
+    latent: LatentModel
+    fixed: Mapping[str, int]
+    instruments: InstrumentDecomposition
+    held: tuple[Mapping[str, str], ...]
+    bias_sd: float
+    learned: frozenset[str]
+
+
+@dataclass(frozen=True, kw_only=True)
+class Fixed:
+    """A fixed effect per level of the term's one categorical part (`PerLevel`, or `PerLevelTimes` over the affinity),
+    each N(0, bias_sd^2): for a structure with too few levels to learn a population (consumer's three judges)."""
+
+    def check(self, term: InstrumentTerm) -> None:
+        if len(term.parts) != 1:
+            raise ValueError(f"fixed instrument term {term.name!r} has parts {term.parts}: a fixed term is a column "
+                             "per level of one attribute")
+
+    def spreads(self, term: InstrumentTerm) -> tuple[str, ...]:
+        return ()
+
+    def factors(self, term: InstrumentTerm, side: _Side) -> tuple[Composed, ...]:
+        return ()
+
+    def fixed(self, term: InstrumentTerm, side: _Side, *, bias_sd: float) -> tuple[FixedEffect, ...]:
+        return (FixedEffect(name=term.name, columns=side.columns(term.parts[0]), prior=Normal(sd=bias_sd)),)
+
+    def read(self, term: InstrumentTerm, side: _Side, compiled: _Compiled) -> _TermRead:
+        columns: dict[str, int] = {}
+        for r in compiled.held:
+            level = compiled.instruments.level_of(term, r)
+            if level is not None:
+                columns[level] = compiled.fixed[f"{term.name}[{side.label(term.parts[0], level)}]"]
+        levels = MappingProxyType(columns)
+        return _TermRead(levels=levels, spread=None,
+                         kept=KeptTerm(term=term, columns=levels, new_level=AtSd(sd=compiled.bias_sd)))
+
+
+@dataclass(frozen=True, kw_only=True)
+class Learned:
+    """A random factor over the term's parts (one, or several for a joint term), read off the comparison's own row
+    (`Itself`, at weight 1 or the affinity difference), N(0, spread^2) with its spread `term_spread(name)` learned
+    under a penalized-complexity prior (`InstrumentPriors`), so the data decide how much its levels pool."""
+
+    def check(self, term: InstrumentTerm) -> None:
+        if not term.parts:
+            raise ValueError(f"learned instrument term {term.name!r} needs at least one part")
+
+    def spreads(self, term: InstrumentTerm) -> tuple[str, ...]:
+        return (term_spread(term.name),)
+
+    def factors(self, term: InstrumentTerm, side: _Side) -> tuple[Composed, ...]:
+        return (Composed(factor=Factor(name=term.name, parts=tuple(Part(attribute=p, kernel=Identity())
+                                                                   for p in term.parts),
+                                       spread=SpreadName(name=term_spread(term.name)), centring=Raw()),
+                         reads=(Read(of=Itself(), weight=side.weight),)),)
+
+    def fixed(self, term: InstrumentTerm, side: _Side, *, bias_sd: float) -> tuple[FixedEffect, ...]:
+        return ()
+
+    def read(self, term: InstrumentTerm, side: _Side, compiled: _Compiled) -> _TermRead:
+        design = compiled.design
+        if term.name in design.left_out:
+            return _TermRead(levels=None, spread=None, kept=None)
+        head = design.factor(term.name)
+        if head.name not in compiled.learned:
+            raise ValueError(f"instrument term {term.name!r} merged into the model's own {head.name!r}, whose spread "
+                             "is not a term's")
+        k = design.factors.index(head)
+        own = next(g for g in (head, *head.merged) if g.name == term.name)
+        on = np.flatnonzero(own.level_of >= 0)
+        levels = MappingProxyType({own.label(int(a)): compiled.latent.offsets[k] + int(b)
+                                   for a, b in zip(own.level_of[on], head.level_of[on], strict=True)})
+        spread = term_spread(head.name)
+        return _TermRead(levels=levels, spread=spread,
+                         kept=KeptTerm(term=term, columns=levels, new_level=AtSpread(spread=spread))
+                         if own is head else None)
+
+
+@dataclass(frozen=True, kw_only=True)
+class InstrumentTerm:
+    """One term of an instrument's order advantage or affinity bonus: its `name`, the instrument attributes it is over
+    (`parts`; the model's own `INSTRUMENT` among them if it likes), and how it is declared (`effect`, a Strategy)."""
+
+    name: str
+    parts: tuple[str, ...]
+    effect: Fixed | Learned
+
+    def __post_init__(self) -> None:
+        if not self.name or "[" in self.name:
+            raise ValueError(f"an instrument term's name must be non-empty and hold no '[', got {self.name!r}")
+        twice = _twice(self.parts)
+        if twice:
+            raise ValueError(f"instrument term {self.name!r} names part(s) {twice} twice")
+        self.effect.check(self)
+
+
+@dataclass(frozen=True, kw_only=True)
+class InstrumentDecomposition:
+    """What each instrument's order advantage and affinity bonus decompose over, as `Decomposition` is for an item's
+    quality: the attributes instruments record (consumer's judge, backend, standard kind, prompt version), the
+    implications and nestings over them, the terms the order advantage is the sum of (`order`) and those the affinity
+    bonus is (`affinity`), and each instrument's recorded levels (`levels[s]`, aligned with
+    `ComparisonData.instruments`). The model's own attribute `INSTRUMENT`, each instrument its own level, is always
+    available as a part. Term names are distinct, and none is the model's own."""
+
+    attributes: tuple[Categorical | Ordered, ...]
+    implications: tuple[Implied | Tree, ...]
+    nestings: tuple[Nesting, ...]
+    order: tuple[InstrumentTerm, ...]
+    affinity: tuple[InstrumentTerm, ...]
+    levels: tuple[Mapping[str, str], ...]
+    _declarations: Declarations = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        names = [a.name for a in self.attributes] + [k for r in self.levels for k in r]
+        reserved = sorted(_RESERVED & set(names))
+        if reserved:
+            raise ValueError(f"name(s) {reserved} are the model's own")
+        object.__setattr__(self, "_declarations", Declarations(
+            attributes=self._attributes(), implications=self.implications, nestings=self.nestings, factors=(),
+            fixed=(), covariates=()))
+        terms = [t.name for t in self.terms]
+        twice = _twice(terms)
+        if twice:
+            raise ValueError(f"instrument term(s) {twice} are named twice")
+        reserved = sorted(_RESERVED & set(terms))
+        if reserved:
+            raise ValueError(f"instrument term name(s) {reserved} are the model's own")
+        declarations = self.declarations()
+        for t in self.terms:
+            for p in t.parts:
+                if p not in declarations.attribute_names:
+                    raise ValueError(f"instrument term {t.name!r} names {p!r}, which is not a declared attribute")
+                if declarations.attribute(p).coordinate is not None:
+                    raise ValueError(f"instrument term {t.name!r} names {p!r}, which is ordered: a term's parts are "
+                                     "categorical")
+        try:
+            self.resolved()
+        except ValueError as e:
+            raise ValueError(f"the instrument decomposition: {e}") from None
+
+    @property
+    def terms(self) -> tuple[InstrumentTerm, ...]:
+        """The order advantage's terms, then the affinity bonus's."""
+        return *self.order, *self.affinity
+
+    @property
+    def spreads(self) -> tuple[str, ...]:
+        """Every learned term's spread, in the terms' order."""
+        return tuple(s for t in self.terms for s in t.effect.spreads(t))
+
+    @property
+    def attribute_names(self) -> tuple[str, ...]:
+        """Every attribute a comparison's own row may carry of its instrument, a tree's depths included, but the
+        model's own `INSTRUMENT`."""
+        return tuple(a for a in self.declarations().attribute_names if a != _INSTRUMENT)
+
+    def _attributes(self) -> tuple[Categorical | Ordered, ...]:
+        return Categorical(name=_INSTRUMENT, absent=NotApplicable()), *self.attributes
+
+    def declarations(self) -> Declarations:
+        """The instruments' attributes and the model's own `INSTRUMENT`, without the terms."""
+        return self._declarations
+
+    def _rows(self, new: Sequence[Mapping[str, str]]) -> list[Observation]:
+        held = [Observation(levels={_INSTRUMENT: str(s), **r}, covariates={}) for s, r in enumerate(self.levels)]
+        return held + [Observation(levels={_INSTRUMENT: new_instrument_level(k), **r}, covariates={})
+                       for k, r in enumerate(new)]
+
+    def resolved(self) -> tuple[Mapping[str, str], ...]:
+        """Each instrument's level of every declared attribute, `INSTRUMENT` included: recorded, absent or implied."""
+        return self.declarations().resolve(self._rows(()))
+
+    def resolve_new(self, new: Sequence[Mapping[str, str]]) -> tuple[Mapping[str, str], ...]:
+        """Each of `new`'s instruments' levels, resolved beside the held instruments' (so a nesting holds across
+        both), the k-th at `INSTRUMENT` level `new_instrument_level(k)`. Levels the attributes reject are refused."""
+        own = sorted({k for r in new for k in r} & _RESERVED)
+        if own:
+            raise ValueError(f"a new instrument records {own}, which are the model's own")
+        try:
+            return self.declarations().resolve(self._rows(new))[len(self.levels):]
+        except ValueError as e:
+            raise ValueError(f"a new instrument's levels: {e}") from None
+
+    def level_of(self, term: InstrumentTerm, levels: Mapping[str, str]) -> str | None:
+        """The level of `term` an instrument with resolved `levels` holds, labelled as the design labels it (its parts'
+        levels joined); None where the term does not apply to it (a part absent under `NotApplicable`)."""
+        declarations = self.declarations()
+        held = [levels[p] for p in term.parts]
+        if any(v == ABSENT and not declarations.attribute(p).absent.applies
+               for p, v in zip(term.parts, held, strict=True)):
+            return None
+        return LEVEL_JOIN.join(held)
+
+    @property
+    def declared(self) -> tuple[object, ...]:
+        """Everything but the instruments' levels: what two decompositions of different instruments share."""
+        return self.attributes, self.implications, self.nestings, self.order, self.affinity
+
+    def canonical(self) -> tuple[str, tuple[tuple[tuple[str, str], ...], ...]]:
+        """The decomposition as plain data in a fixed order, for a digest."""
+        return repr(self.declared), tuple(tuple(sorted(r.items())) for r in self.levels)
+
+    @classmethod
+    def independent(cls, n_instruments: int) -> InstrumentDecomposition:
+        """Each instrument's order advantage and affinity bonus its own: one `Fixed` term over `INSTRUMENT` for each,
+        named `alpha` and `gamma`, their columns labelled `alpha[instrument=s]` and `gamma[instrument=s*affinity]`."""
+        return cls(attributes=(), implications=(), nestings=(),
+                   order=(InstrumentTerm(name="alpha", parts=(_INSTRUMENT,), effect=Fixed()),),
+                   affinity=(InstrumentTerm(name="gamma", parts=(_INSTRUMENT,), effect=Fixed()),),
+                   levels=tuple(MappingProxyType({}) for _ in range(n_instruments)))
+
+    @classmethod
+    def pooled_by(cls, attribute: str, levels: Sequence[str]) -> InstrumentDecomposition:
+        """An instrument's order advantage and affinity bonus each its level of `attribute`'s (`levels[s]`, a `Fixed`
+        term named `alpha_{attribute}` or `gamma_{attribute}`) plus its own deviation (a `Learned` term over
+        `INSTRUMENT`, `alpha_instrument` or `gamma_instrument`), whose spread is learned: alpha_s = a_judge(s) + d_s,
+        gamma_s = c_judge(s) + e_s."""
+        return cls(attributes=(Categorical(name=attribute, absent=AbsentLevel()),), implications=(), nestings=(),
+                   order=(InstrumentTerm(name=f"alpha_{attribute}", parts=(attribute,), effect=Fixed()),
+                          InstrumentTerm(name="alpha_instrument", parts=(_INSTRUMENT,), effect=Learned())),
+                   affinity=(InstrumentTerm(name=f"gamma_{attribute}", parts=(attribute,), effect=Fixed()),
+                             InstrumentTerm(name="gamma_instrument", parts=(_INSTRUMENT,), effect=Learned())),
+                   levels=tuple(MappingProxyType({attribute: lv}) for lv in levels))
+
+
 @dataclass(frozen=True, kw_only=True)
 class ComparisonData(Generic[Item_co, Instrument_co]):
     """Items and instruments are opaque labels the caller chooses; a comparison refers to them by index. Every item
-    and every instrument is in some comparison: one in none has nothing the model could say about it. `factors`
-    declares what each item's quality decomposes over."""
+    and every instrument is in some comparison: one in none has nothing the model could say about it. `decomposition`
+    declares what each item's quality decomposes over, `instrument_decomposition` what each instrument's terms do."""
 
     items: tuple[Item_co, ...]
     instruments: tuple[Instrument_co, ...]
     comparisons: tuple[Comparison, ...]            #: sorted
     decomposition: Decomposition
+    instrument_decomposition: InstrumentDecomposition
 
     def __post_init__(self) -> None:
         if len(self.decomposition.levels) != len(self.items):
             raise ValueError(f"the decomposition has levels for {len(self.decomposition.levels)} items, not the "
                              f"{len(self.items)} items")
+        if len(self.instrument_decomposition.levels) != len(self.instruments):
+            raise ValueError(f"the instrument decomposition has levels for {len(self.instrument_decomposition.levels)} "
+                             f"instruments, not the {len(self.instruments)} instruments")
+        both = sorted(set(self.decomposition.attribute_names) & set(self.instrument_decomposition.attribute_names))
+        if both:
+            raise ValueError(f"attribute(s) {both} are declared both of the items and of the instruments")
+        both = sorted({f.name for f in self.decomposition.factors}
+                      & {t.name for t in self.instrument_decomposition.terms})
+        if both:
+            raise ValueError(f"name(s) {both} are both a quality factor and an instrument term")
         n, s = len(self.items), len(self.instruments)
         for c in self.comparisons:
             if not (0 <= c.instrument < s and 0 <= c.first < n and 0 <= c.second < n) or c.first == c.second:
@@ -279,8 +653,8 @@ class ComparisonData(Generic[Item_co, Instrument_co]):
 
     def restricted(self, comparisons: Iterable[Comparison]) -> ComparisonData[Item_co, Instrument_co]:
         """The data over some of its comparisons: the items and instruments they involve, renumbered in order, each
-        item's levels carried. An item none of them compares has no effect in a fit of them, and a prediction reads it
-        from its prior, as an item the data have not seen (a held-out split's training data)."""
+        item's and instrument's levels carried. An item none of them compares has no effect in a fit of them, and a
+        prediction reads it from its prior, as an item the data have not seen (a held-out split's training data)."""
         cs = list(comparisons)
         spare = Counter(self.comparisons)
         spare.subtract(cs)
@@ -291,36 +665,92 @@ class ComparisonData(Generic[Item_co, Instrument_co]):
         instruments = sorted({c.instrument for c in cs})
         item_at = {t: k for k, t in enumerate(items)}
         instrument_at = {s: k for k, s in enumerate(instruments)}
-        d = self.decomposition
+        d, di = self.decomposition, self.instrument_decomposition
         return ComparisonData.of(
             [self.items[t] for t in items], [self.instruments[s] for s in instruments],
             [c._replace(instrument=instrument_at[c.instrument], first=item_at[c.first], second=item_at[c.second])
              for c in cs],
-            replace(d, levels=tuple(d.levels[t] for t in items)))
+            replace(d, levels=tuple(d.levels[t] for t in items)),
+            instrument_decomposition=replace(di, levels=tuple(di.levels[s] for s in instruments)))
 
     @classmethod
     def of(cls, items: Sequence[Item_co], instruments: Sequence[Instrument_co],
-           comparisons: Iterable[Comparison],
-           decomposition: Decomposition) -> ComparisonData[Item_co, Instrument_co]:
+           comparisons: Iterable[Comparison], decomposition: Decomposition, *,
+           instrument_decomposition: InstrumentDecomposition) -> ComparisonData[Item_co, Instrument_co]:
         """The comparisons sorted, so a fit is a function of the set, not the order."""
         return cls(items=tuple(items), instruments=tuple(instruments), comparisons=tuple(sorted(comparisons)),
-                   decomposition=decomposition)
+                   decomposition=decomposition, instrument_decomposition=instrument_decomposition)
+
+
+def declared_new(data: ComparisonData[Hashable, Instrument], new: Mapping[Instrument, Mapping[str, str]]
+                 ) -> dict[Instrument, Mapping[str, str]]:
+    """Each declared new instrument's resolved levels (`InstrumentDecomposition.resolve_new`). One in the data is
+    refused, and so are levels the attributes reject."""
+    held = set(data.instruments)
+    clash = [k for k in new if k in held]
+    if clash:
+        raise ValueError(f"instrument(s) {clash[:5]} are declared new, but are in the data")
+    resolved = data.instrument_decomposition.resolve_new(list(new.values()))
+    return dict(zip(new, resolved, strict=True))
+
+
+def check_candidates(data: ComparisonData[Item, Instrument], candidates: Sequence[Candidate[Item, Instrument]],
+                     new: Mapping[Instrument, Mapping[str, str]]) -> None:
+    """Refuse a candidate whose instrument is neither in the data nor declared new: a misspelt instrument would
+    otherwise come back as a confident-looking 0.5."""
+    held = set(data.instruments)
+    unknown = sorted({repr(c.instrument) for c in candidates if c.instrument not in held and c.instrument not in new})
+    if unknown:
+        raise ValueError(f"instrument(s) {', '.join(unknown[:5])} are neither in the data nor declared new")
 
 
 # -- the stated priors ------------------------------------------------------------------------------------------------
 
+@dataclass(frozen=True, eq=False, kw_only=True)
+class Coordinates:
+    """The spread treatments' coordinates under every draw (`models.spread_priors.Treatment.coordinates`), by name: what
+    `PooledSpreads.new_member` reads a group's population off."""
+
+    names: tuple[str, ...]
+    draws: Float[np.ndarray, "D c"]
+
+    @cached_property
+    def _index(self) -> Mapping[str, int]:
+        return MappingProxyType({n: k for k, n in enumerate(self.names)})
+
+    def holds(self, name: str) -> bool:
+        """Whether coordinate `name` is among them: a population the data do not hold has none."""
+        return name in self._index
+
+    def column(self, name: str) -> Float[np.ndarray, "D"]:
+        if name not in self._index:
+            raise ValueError(f"no coordinate {name!r}")
+        return self.draws[:, self._index[name]]
+
+
+#: A batch's draws of N(0, 1), one array per key, the same array however often a key is asked for.
+Normals = Callable[[tuple[object, ...]], np.ndarray]
+
+
 @runtime_checkable
 class InstrumentSpreads(Protocol):
     """The prior over every instrument's four random-effect spreads, as a Strategy chosen once where the caller is
-    configured: it builds the treatment that claims them."""
+    configured: it builds the treatment that claims them, and draws a new instrument's."""
 
-    def treatment(self, groups: tuple[tuple[str, ...], ...]) -> Treatment:
-        """The treatment over the spreads, given one group per term (`TERMS`' order) of its instruments' spreads."""
+    def treatment(self, instruments: tuple[Mapping[str, str], ...]) -> Treatment:
+        """The treatment over every instrument's spreads (`instrument_spread`), given each instrument's resolved levels
+        (`InstrumentDecomposition.resolved`)."""
         ...
 
     @property
     def start_spread(self) -> float:
         """Where an instrument's spreads start: what a fit holds for an instrument it has not seen."""
+        ...
+
+    def new_member(self, levels: Mapping[str, str], *, name: Hashable, coordinates: Coordinates,
+                   normal: Normals) -> Float[np.ndarray, "D 4"]:
+        """A new instrument's four spreads (`TERMS`' order) under each of the posterior's draws, given its resolved
+        `levels`, the treatments' `coordinates` and the batch's `normal` draws (an instrument's own keyed by `name`)."""
         ...
 
     def record(self) -> dict[str, object]: ...
@@ -337,27 +767,70 @@ class PenalizedComplexitySpreads(Recordable, namespace="epistemetry"):
     cap: float
     start_spread: float
 
-    def treatment(self, groups: tuple[tuple[str, ...], ...]) -> Treatment:
-        return PenalizedComplexity(spreads=tuple(s for g in groups for s in g), rate=self.rate, floor=self.floor,
-                                   cap=self.cap, start_spread=self.start_spread)
+    def treatment(self, instruments: tuple[Mapping[str, str], ...]) -> Treatment:
+        return PenalizedComplexity(spreads=tuple(instrument_spread(g, s) for g in range(len(_TERM_FACTORS))
+                                                 for s in range(len(instruments))),
+                                   rate=self.rate, floor=self.floor, cap=self.cap, start_spread=self.start_spread)
+
+    def new_member(self, levels: Mapping[str, str], *, name: Hashable, coordinates: Coordinates,
+                   normal: Normals) -> Float[np.ndarray, "D 4"]:
+        """Each from its exponential prior, by inversion: -log Phi(Z) / rate."""
+        return np.column_stack([-log_ndtr(normal(("spread", name, t))) / self.rate for t in _TERM_FACTORS])
 
 
 @dataclass(frozen=True, kw_only=True)
 class PooledSpreads(Recordable, namespace="epistemetry"):
     """Each term's log spreads drawn from a population whose mean and scale are learned
-    (`models.spread_priors.Pooled`), so an instrument with little data has a spread like its peers'. The four terms
-    are pooled separately. consumer's weakly informative choice is mean log 0.25, mean_sd 1.5 and scale 1, and how
-    much the answer depends on them is measured by its `research/measure_spread_prior.py`."""
+    (`models.spread_priors.Pooled`), so an instrument with little data has a spread like its peers'. Each term is
+    pooled separately, and within a term each group of instruments sharing their levels of the attributes `by` (`()`:
+    one population per term over every instrument; `("judge",)`: one per term and judge). A group is named by its term
+    and levels (`group`). consumer's weakly informative choice is mean log 0.25, mean_sd 1.5 and scale 1, and how much
+    the answer depends on them is measured by its `research/measure_spread_prior.py`."""
 
+    by: tuple[str, ...]
     mean: float
     mean_sd: float
     scale: float
     start_spread: float
     start_scale: float
 
-    def treatment(self, groups: tuple[tuple[str, ...], ...]) -> Treatment:
-        return Pooled(groups=groups, mean=self.mean, mean_sd=self.mean_sd, scale=self.scale,
-                      start_spread=self.start_spread, start_scale=self.start_scale)
+    def __post_init__(self) -> None:
+        twice = _twice(self.by)
+        if twice:
+            raise ValueError(f"the pooled spreads group by {twice} twice")
+
+    def group(self, term: str, levels: Mapping[str, str]) -> str:
+        """The name of the population term `term`'s spread is drawn from for an instrument with resolved `levels`:
+        `u` with no grouping, `u[judge=j0]` by a judge."""
+        missing = [a for a in self.by if a not in levels]
+        if missing:
+            raise ValueError(f"the pooled spreads group by {missing}, which the instruments do not declare")
+        return term if not self.by else f"{term}[{', '.join(f'{a}={levels[a]}' for a in self.by)}]"
+
+    def treatment(self, instruments: tuple[Mapping[str, str], ...]) -> Treatment:
+        groups: dict[str, list[str]] = {}
+        for g, t in enumerate(_TERM_FACTORS):
+            for s, levels in enumerate(instruments):
+                groups.setdefault(self.group(t, levels), []).append(instrument_spread(g, s))
+        return Pooled(groups=tuple(SpreadGroup(name=k, spreads=tuple(v)) for k, v in groups.items()), mean=self.mean,
+                      mean_sd=self.mean_sd, scale=self.scale, start_spread=self.start_spread,
+                      start_scale=self.start_scale)
+
+    def new_member(self, levels: Mapping[str, str], *, name: Hashable, coordinates: Coordinates,
+                   normal: Normals) -> Float[np.ndarray, "D 4"]:
+        """exp(m_g + s_g eps) at each draw's coordinates of the instrument's group g; for a group the data do not
+        hold (a new judge's), m_g and s_g drawn from their hyperprior first, once per group in a batch."""
+        out = []
+        for t in _TERM_FACTORS:
+            group = self.group(t, levels)
+            mean, scale = Pooled.mean_coordinate(group), Pooled.scale_coordinate(group)
+            if coordinates.holds(mean):
+                m, s = coordinates.column(mean), np.exp(coordinates.column(scale))
+            else:
+                m = self.mean + self.mean_sd * normal(("pooled mean", group))
+                s = self.scale * np.abs(normal(("pooled scale", group)))
+            out.append(np.exp(m + s * normal(("spread", name, t))))
+        return np.column_stack(out)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -376,18 +849,36 @@ class QualityPrior(Recordable, namespace="epistemetry"):
 
 
 @dataclass(frozen=True, kw_only=True)
-class Priors(Recordable, namespace="epistemetry"):
-    """Every prior the model holds: the order advantage's and the affinity bonus's sd (on the logit scale), the
-    quality's spreads' and the instruments'. Each changes a fit where the data are thin, so the caller states each
-    where it is configured."""
+class InstrumentPriors(Recordable, namespace="epistemetry"):
+    """The instrument terms' priors (`InstrumentDecomposition`): every `Fixed` term's sd (on the logit scale), and
+    every `Learned` term's spread exponential at `rate`, in a mode fit within [floor, cap] and starting at
+    `start_spread` (`models.spread_priors.PenalizedComplexity`). Every number is stated, under a decomposition with no
+    learned term too, as `QualityPrior` is with no factors."""
 
     bias_sd: float
-    quality: QualityPrior
-    spreads: InstrumentSpreads
+    rate: float
+    floor: float
+    cap: float
+    start_spread: float
 
     def __post_init__(self) -> None:
         if not (math.isfinite(self.bias_sd) and self.bias_sd > 0.0):
             raise ValueError(f"bias_sd must be positive and finite, got {self.bias_sd}")
+        self.treatment(())                       # the rest checked as the treatment checks them
+
+    def treatment(self, spreads: tuple[str, ...]) -> PenalizedComplexity:
+        return PenalizedComplexity(spreads=spreads, rate=self.rate, floor=self.floor, cap=self.cap,
+                                   start_spread=self.start_spread)
+
+
+@dataclass(frozen=True, kw_only=True)
+class Priors(Recordable, namespace="epistemetry"):
+    """Every prior the model holds: the instrument terms', the quality's spreads' and the instruments' four spreads'.
+    Each changes a fit where the data are thin, so the caller states each where it is configured."""
+
+    instruments: InstrumentPriors
+    quality: QualityPrior
+    spreads: InstrumentSpreads
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -408,18 +899,26 @@ def _per_instrument_spread(term: int, *, n_inst: int) -> GroupedSpread:
     return GroupedSpread(by=_INSTRUMENT, names=tuple((str(s), instrument_spread(term, s)) for s in range(n_inst)))
 
 
-def declarations(decomposition: Decomposition, n_inst: int, *, bias_sd: float) -> Declarations:
-    """The model's terms as declarations, over `decomposition` and `n_inst` instruments (levelled by index)."""
+def _sides(instruments: InstrumentDecomposition) -> tuple[tuple[InstrumentTerm, _Side], ...]:
+    """Each instrument term with the side it adds to: the order advantage's, then the affinity bonus's."""
+    return (*((t, _ORDER) for t in instruments.order), *((t, _AFFINE) for t in instruments.affinity))
+
+
+def declarations(decomposition: Decomposition, instruments: InstrumentDecomposition, *,
+                 bias_sd: float) -> Declarations:
+    """The model's terms as declarations, over `decomposition` and `instruments` (levelled by index)."""
     item = Part(attribute=_ITEM, kernel=Identity())
     instrument = Part(attribute=_INSTRUMENT, kernel=Identity())
     pair = Part(attribute=_PAIR, kernel=Identity())
-    per_instrument = functools.partial(_per_instrument_spread, n_inst=n_inst)
+    per_instrument = functools.partial(_per_instrument_spread, n_inst=len(instruments.levels))
     quality = tuple(f.declared() for f in decomposition.factors)
+    sides = _sides(instruments)
     return Declarations(
         attributes=(Categorical(name=_ITEM, absent=NotApplicable()), *decomposition.attributes,
-                    Categorical(name=_INSTRUMENT, absent=NotApplicable()),
+                    Categorical(name=_INSTRUMENT, absent=NotApplicable()), *instruments.attributes,
                     Categorical(name=_PAIR, absent=NotApplicable())),
-        implications=decomposition.implications, nestings=decomposition.nestings,
+        implications=(*decomposition.implications, *instruments.implications),
+        nestings=(*decomposition.nestings, *instruments.nestings),
         factors=(
             Composed(factor=Factor(name=_EPSILON, parts=(item,), spread=SpreadName(name=RESIDUAL), centring=Raw()),
                      reads=_CONTRAST),
@@ -431,10 +930,9 @@ def declarations(decomposition: Decomposition, n_inst: int, *, bias_sd: float) -
             Composed(factor=Factor(name="w", parts=(pair, instrument), spread=per_instrument(2), centring=Raw()),
                      reads=(Read(of=Itself(), weight=ByCovariate(name=_ORIENTATION)),)),
             Factor(name="z", parts=(pair, instrument), spread=per_instrument(3), centring=Raw()),
+            *(f for t, side in sides for f in t.effect.factors(t, side)),
         ),
-        fixed=(FixedEffect(name="alpha", columns=PerLevel(attribute=_INSTRUMENT), prior=Normal(sd=bias_sd)),
-               FixedEffect(name="gamma", columns=PerLevelTimes(attribute=_INSTRUMENT, covariate=_AFFINITY),
-                           prior=Normal(sd=bias_sd))),
+        fixed=tuple(e for t, side in sides for e in t.effect.fixed(t, side, bias_sd=bias_sd)),
         covariates=(_ORIENTATION, _AFFINITY))
 
 
@@ -457,15 +955,27 @@ def _pair_label(a: int, b: int) -> str:
 
 
 def observations(data: ComparisonData[Hashable, Hashable]) -> list[Composite]:
-    """Each comparison as a composite observation: its instrument and pair, the orientation and affinity, and its two
-    members' items and recorded levels."""
+    """Each comparison as a composite observation: its instrument, the instrument's recorded levels and the pair, the
+    orientation and affinity, and its two members' items and recorded levels."""
     levels = data.decomposition.levels
-    return [Composite(levels={_INSTRUMENT: str(c.instrument), _PAIR: _pair_label(c.first, c.second)},
+    instruments = data.instrument_decomposition.levels
+    return [Composite(levels={_INSTRUMENT: str(c.instrument), **instruments[c.instrument],
+                              _PAIR: _pair_label(c.first, c.second)},
                       covariates={_ORIENTATION: 1.0 if c.first < c.second else -1.0,
                                   _AFFINITY: c.first_affine - c.second_affine},
                       members={FIRST.name: {_ITEM: str(c.first), **levels[c.first]},
                                SECOND.name: {_ITEM: str(c.second), **levels[c.second]}})
             for c in data.comparisons]
+
+
+def _instrument_columns(terms: tuple[KeptTerm, ...], instruments: InstrumentDecomposition,
+                        held: tuple[Mapping[str, str], ...]) -> tuple[tuple[int, ...], ...]:
+    """Each held instrument's columns of `terms`: its level's of each term that applies to it."""
+    out = []
+    for r in held:
+        levels = [instruments.level_of(k.term, r) for k in terms]
+        out.append(tuple(k.columns[lv] for k, lv in zip(terms, levels, strict=True) if lv is not None))
+    return tuple(out)
 
 
 @dataclass(frozen=True, eq=False, kw_only=True)
@@ -485,8 +995,18 @@ class BradleyTerry:
     #: Each factor of `kept_as`' levels, by its own label: a merged factor's labels read its kept factor's columns.
     levels: Mapping[str, Mapping[str, int]]
     item_levels: tuple[tuple[int, ...], ...]               #: each item's level of each kept factor
-    alpha: Int[np.ndarray, "instruments"]
-    gamma: Int[np.ndarray, "instruments"]
+    #: Each instrument's order advantage, the sum of these columns: its level's of each order term it reads.
+    alpha: tuple[tuple[int, ...], ...]
+    gamma: tuple[tuple[int, ...], ...]                     #: each instrument's affinity bonus, likewise
+    #: The order advantage's terms an instrument's sum reads: each fixed one, and each learned one the design kept as
+    #: itself (a merged one's columns are its kept term's; a left-out one adds nothing).
+    order_terms: tuple[KeptTerm, ...]
+    affinity_terms: tuple[KeptTerm, ...]                   #: the affinity bonus's, likewise
+    #: Every instrument term that reads columns, by declared name: its levels' columns by label (`InstrumentDecomposition
+    #: .level_of`), a merged one's reading its kept term's.
+    term_levels: Mapping[str, Mapping[str, int]]
+    #: Every learned instrument term that reads columns, by declared name: the spread it reads, its kept term's.
+    term_spreads: Mapping[str, str]
     rated: frozenset[tuple[int, int]]                      #: (item, instrument): every item each instrument rated
     #: The terms (indices into `TERMS`) the design left out by its drop rule (`models.lgm`), as separating nothing:
     #: with one instrument u reads the residual's rows, and a term at one level (every comparison showing one item
@@ -502,14 +1022,14 @@ class BradleyTerry:
 
     @classmethod
     def of(cls, data: ComparisonData[Hashable, Hashable], priors: Priors) -> BradleyTerry:
-        n_inst = len(data.instruments)
-        design = Design.of(declarations(data.decomposition, n_inst, bias_sd=priors.bias_sd), observations(data))
+        idec = data.instrument_decomposition
+        held = idec.resolved()
+        design = Design.of(declarations(data.decomposition, idec, bias_sd=priors.instruments.bias_sd),
+                           observations(data))
         quality = {f.name for f in data.decomposition.factors}
         kept = tuple(f.name for f in design.factors if f.name in quality)
-        treatments = Treatments(treatments=(
-            priors.quality.treatment(kept),
-            priors.spreads.treatment(tuple(tuple(instrument_spread(g, s) for s in range(n_inst))
-                                           for g in range(len(_TERM_FACTORS))))))
+        treatments = Treatments(treatments=(priors.quality.treatment(kept), priors.spreads.treatment(held),
+                                            priors.instruments.treatment(idec.spreads)))
         latent = LatentModel.of(design=design, likelihood=BernoulliContrast(
             y=np.array([c.first_won for c in data.comparisons], dtype=np.float64)), treatments=treatments)
         fixed = {label: j for j, label in enumerate(design.fixed.labels)}
@@ -534,14 +1054,23 @@ class BradleyTerry:
             at = dict(zip(item_of.tolist(), head.level_of.tolist(), strict=True))
             for t in range(len(data.items)):
                 item_levels[t].append(levels[name][head.label(at[t])])
+        compiled = _Compiled(design=design, latent=latent, fixed=MappingProxyType(fixed), instruments=idec, held=held,
+                             bias_sd=priors.instruments.bias_sd,
+                             learned=frozenset(t.name for t in idec.terms if t.effect.spreads(t)))
+        reads = {t.name: t.effect.read(t, side, compiled) for t, side in _sides(idec)}
+        term_levels = {name: r.levels for name, r in reads.items() if r.levels is not None}
+        term_spreads = {name: r.spread for name, r in reads.items() if r.spread is not None}
+        order = tuple(kt for t in idec.order if (kt := reads[t.name].kept) is not None)
+        affine = tuple(kt for t in idec.affinity if (kt := reads[t.name].kept) is not None)
         left_out = frozenset(g for g, name in enumerate(_TERM_FACTORS) if name not in columns)
         return cls(
             latent=latent, priors=priors, factors=kept, kept_as=MappingProxyType(kept_as), structure=design.structure,
             epsilon=np.array([columns[_EPSILON][(str(t),)] for t in range(len(data.items))], dtype=np.int64),
             levels=MappingProxyType({f: MappingProxyType(m) for f, m in levels.items()}),
             item_levels=tuple(tuple(r) for r in item_levels),
-            alpha=np.array([fixed[f"alpha[{_INSTRUMENT}={s}]"] for s in range(n_inst)], dtype=np.int64),
-            gamma=np.array([fixed[f"gamma[{_INSTRUMENT}={s}*{_AFFINITY}]"] for s in range(n_inst)], dtype=np.int64),
+            alpha=_instrument_columns(order, idec, held), gamma=_instrument_columns(affine, idec, held),
+            order_terms=order, affinity_terms=affine, term_levels=MappingProxyType(term_levels),
+            term_spreads=MappingProxyType(term_spreads),
             rated=frozenset((t, c.instrument) for c in data.comparisons for t in (c.first, c.second)),
             left_out=left_out,
             u=MappingProxyType(_by_item_instrument(columns.get("u", {}))),
@@ -560,6 +1089,20 @@ class BradleyTerry:
                              f"{self.structure.left_out}")
         kept = self.kept_as[factor]
         return RESIDUAL if kept == _EPSILON else factor_spread(kept)
+
+    def term_columns(self, term: str) -> Mapping[str, int]:
+        """Instrument term `term`'s levels' columns by label, by any of its names."""
+        if term not in self.term_levels:
+            raise ValueError(f"no instrument term {term!r} reads columns here; reading: {sorted(self.term_levels)}, "
+                             f"left out: {self.structure.left_out}")
+        return self.term_levels[term]
+
+    def term_spread(self, term: str) -> str:
+        """The spread learned instrument term `term` reads, by any of its names: its kept term's."""
+        if term not in self.term_spreads:
+            raise ValueError(f"no learned instrument term {term!r} reads columns here; learned and reading: "
+                             f"{sorted(self.term_spreads)}")
+        return self.term_spreads[term]
 
     def offset(self, t: int, i: int) -> int | None:
         """u_ti's column; None where the design left u out. Raises if instrument i did not rate item t."""
@@ -614,6 +1157,12 @@ class InstrumentTerms(NamedTuple):
     spreads: Spreads
 
 
+def expected_win(mean: float, variance: float) -> float:
+    """E[expit(mean + sd Z)], Z ~ N(0, 1) and sd^2 = `variance`, by Gauss-Hermite quadrature (`GAUSS_HERMITE_NODES`)."""
+    x = mean + math.sqrt(2.0 * variance) * _NODES
+    return float(_WEIGHTS @ expit(x)) / math.sqrt(math.pi)
+
+
 @dataclass(frozen=True, eq=False, kw_only=True)
 class CentredCurvature:
     """The curvature of the centred effects M D x at the mode, with D each column's scale (its spread; 1 for a fixed
@@ -648,6 +1197,13 @@ class CentredCurvature:
         return out
 
 
+class _Linear(NamedTuple):
+    """A linear predictor at the mode: the effects with columns at their values, the rest a Gaussian's variance."""
+
+    mean: float
+    variance: float
+
+
 @dataclass(frozen=True, eq=False, kw_only=True)
 class PairwiseFit(Generic[Item, Instrument]):
     """The fit at the most plausible spreads: the centred effects at the mode (`theta`), their curvature, and the
@@ -672,8 +1228,15 @@ class PairwiseFit(Generic[Item, Instrument]):
     def curvature(self) -> CentredCurvature:
         return CentredCurvature(curvature=self.mode.curvature, scale=self.scale, centring=self.model.latent.centring)
 
+    @cached_property
+    def _item_index(self) -> Mapping[Item, int]:
+        return MappingProxyType({t: k for k, t in enumerate(self.data.items)})
+
     def spread(self, name: str) -> float:
         return float(self.sigma[self.model.spread_index(name)])
+
+    def _spread_array(self, name: str) -> np.ndarray:
+        return np.asarray(self.spread(name))
 
     @property
     def residual(self) -> float:
@@ -688,12 +1251,33 @@ class PairwiseFit(Generic[Item, Instrument]):
         """A quality factor's spread, by any of its names (`BradleyTerry.factor_spread`)."""
         return self.spread(self.model.factor_spread(name))
 
+    def term_effects(self, term: str) -> dict[str, float]:
+        """An instrument term's level effects at the mode, by label, by any of its names."""
+        return {label: float(self.theta[col]) for label, col in self.model.term_columns(term).items()}
+
+    def term_spread(self, term: str) -> float:
+        """A learned instrument term's spread at the mode, by any of its names (`BradleyTerry.term_spread`)."""
+        return self.spread(self.model.term_spread(term))
+
+    def new_level_sd(self, term: KeptTerm) -> float:
+        """The sd a level of `term` the data do not hold is drawn at: a fixed term's stated sd, a learned one's spread
+        at the mode."""
+        return float(term.new_level.sd_of(self._spread_array))
+
     @cached_property
     def spreads(self) -> Float[np.ndarray, "4 S"]:
         """(len(TERMS), instruments); 0 for a term the design left out (`BradleyTerry.left_out`)."""
         n_inst = len(self.data.instruments)
         return np.array([[0.0 if g in self.model.left_out else self.spread(instrument_spread(g, s))
                           for s in range(n_inst)] for g in range(len(TERMS))])
+
+    def order_advantage(self, i: int) -> float:
+        """Instrument i's order advantage at the mode: its order terms' sum."""
+        return float(sum(self.theta[c] for c in self.model.alpha[i]))
+
+    def affinity_bonus(self, i: int) -> float:
+        """Instrument i's affinity bonus at the mode: its affinity terms' sum."""
+        return float(sum(self.theta[c] for c in self.model.gamma[i]))
 
     def index(self, instrument: Instrument) -> int:
         return self.data.instruments.index(instrument)
@@ -710,26 +1294,89 @@ class PairwiseFit(Generic[Item, Instrument]):
         """Item t's quality at the mode: its residual plus its levels' effects."""
         return float(sum(self.theta[c] for c in self.model.quality_columns(t)))
 
-    @one_blas_thread
-    def win_probability(self, i: int, a: Item, b: Item) -> float:
-        """P(a beats b) under instrument i: both presentation orders averaged, the affinity bonus removed. A pair the
-        instrument never compared contributes no pair effects, and an item it never showed first no sensitivity."""
+    def _new_side(self, terms: tuple[KeptTerm, ...], levels: Mapping[str, str]) -> _Linear:
+        """A new instrument's order advantage or affinity bonus, term by term: a level the data hold at its value, a
+        new one N(0, sd^2) at its term's sd (`new_level_sd`)."""
+        mean, variance = 0.0, 0.0
+        for k in terms:
+            label = self.data.instrument_decomposition.level_of(k.term, levels)
+            if label is None:
+                continue
+            col = k.columns.get(label)          # an open set: a level the data do not hold has no column
+            if col is None:
+                variance += self.new_level_sd(k) ** 2
+            else:
+                mean += float(self.theta[col])
+        return _Linear(mean=mean, variance=variance)
+
+    def _linear(self, c: Candidate[Item, Instrument], new: Mapping[Instrument, Mapping[str, str]]) -> _Linear:
+        """The candidate's linear predictor at the mode: every effect with a column at its value, every other one
+        N(0, its prior variance at the mode's spreads), together one Gaussian."""
         m, th = self.model, self.theta
-        t, r = self.data.items.index(a), self.data.items.index(b)
-        lo, hi = min(t, r), max(t, r)
-        o = 1.0 if t == lo else -1.0
-        # open sets: a pair i never compared has no w or z, an item it never showed first no v
-        w, z = m.w.get((lo, hi, i)), m.z.get((lo, hi, i))
-        pair_w = 0.0 if w is None else th[w]
-        pair_z = 0.0 if z is None else th[z]
-        vt, vr = m.v.get((t, i)), m.v.get((r, i))
-        ut, ur = m.offset(t, i), m.offset(r, i)
-        delta = (self.quality(t) + (0.0 if ut is None else th[ut])
-                 - self.quality(r) - (0.0 if ur is None else th[ur]))
-        alpha = th[m.alpha[i]]
-        first = delta + alpha + (0.0 if vt is None else th[vt]) + o * pair_w + pair_z
-        second = -delta + alpha + (0.0 if vr is None else th[vr]) - o * pair_w + pair_z
-        return 0.5 * (float(expit(first)) + 1.0 - float(expit(second)))
+        s = None if c.instrument in new else self.data.instruments.index(c.instrument)
+        aff = c.first_affine - c.second_affine
+        if s is None:
+            alpha = self._new_side(m.order_terms, new[c.instrument])
+            gamma = self._new_side(m.affinity_terms, new[c.instrument])
+            sig = np.array([0.0 if g in m.left_out else m.priors.spreads.start_spread for g in range(len(TERMS))])
+        else:
+            alpha = _Linear(mean=self.order_advantage(s), variance=0.0)
+            gamma = _Linear(mean=self.affinity_bonus(s), variance=0.0)
+            sig = self.spreads[:, s]
+        mean = alpha.mean + gamma.mean * aff
+        variance = alpha.variance + gamma.variance * aff ** 2
+        ti, tj = self._item_index.get(c.first), self._item_index.get(c.second)    # open: an unseen item
+        for t, sign in ((ti, 1.0), (tj, -1.0)):
+            if t is None:
+                variance += self.total ** 2
+            else:
+                mean += sign * self.quality(t)
+            col = None if t is None or s is None else m.u.get((t, s))     # open: an item it never rated has none
+            if col is None:
+                variance += float(sig[0]) ** 2
+            else:
+                mean += sign * float(th[col])
+        col = None if ti is None or s is None else m.v.get((ti, s))       # open: an item it never showed first
+        if col is None:
+            variance += float(sig[1]) ** 2
+        else:
+            mean += float(th[col])
+        pair: float | None = None
+        if ti is not None and tj is not None and s is not None:
+            lo, hi = min(ti, tj), max(ti, tj)
+            kw, kz = m.w.get((lo, hi, s)), m.z.get((lo, hi, s))          # open: a pair it never compared
+            if kw is not None and kz is not None:
+                pair = (1.0 if ti == lo else -1.0) * float(th[kw]) + float(th[kz])
+        if pair is None:
+            variance += float(sig[2]) ** 2 + float(sig[3]) ** 2
+        else:
+            mean += pair
+        return _Linear(mean=mean, variance=variance)
+
+    @one_blas_thread
+    def predict(self, candidates: Sequence[Candidate[Item, Instrument]], *,
+                new: Mapping[Instrument, Mapping[str, str]]) -> Float[np.ndarray, "c"]:
+        """P(the first item wins) for each candidate at the mode. Every effect with a column is at its value; every
+        other one -- a new instrument's terms (`new`, each declared instrument's levels, resolved through the
+        decomposition) and its spreads at the instruments' prior's `start_spread`, an unseen item's quality at the
+        total W, an item under an instrument that never rated it, an uncompared pair -- is integrated over its prior
+        at the mode's spreads: together they are one Gaussian, and E[expit(eta)] is taken by Gauss-Hermite quadrature
+        (`expected_win`). A candidate's instrument must be in the data or in `new`."""
+        declared = declared_new(self.data, new)
+        check_candidates(self.data, candidates, declared)
+        out = np.empty(len(candidates))
+        for n, c in enumerate(candidates):
+            eta = self._linear(c, declared)
+            out[n] = expected_win(eta.mean, eta.variance)
+        return out
+
+    def win_probability(self, i: int, a: Item, b: Item) -> float:
+        """P(a beats b) under instrument i: `predict`'s two presentation orders averaged, with no affinity, so a pair
+        the instrument never compared, or an item it never showed first, is integrated over its prior."""
+        s = self.data.instruments[i]
+        p = self.predict([Candidate(instrument=s, first=a, second=b, first_affine=0.0, second_affine=0.0),
+                          Candidate(instrument=s, first=b, second=a, first_affine=0.0, second_affine=0.0)], new={})
+        return 0.5 * (float(p[0]) + 1.0 - float(p[1]))
 
 
 @one_blas_thread
@@ -753,16 +1400,26 @@ def refit_parameters(data: ComparisonData[Item, Instrument], held: PairwiseFit[I
                      fitting: Fitting) -> PairwiseFit[Item, Instrument]:
     """The mode and its curvature on `data` at `held`'s spreads, for choosing comparisons between cold fits: exact
     given those spreads, which it does not re-estimate, under `held`'s priors. The quality's spreads are held whole,
-    so `data` must have `held`'s factors. Each instrument's spreads are its own in `held`, looked up by label; an
-    instrument `held` never saw begins at the instrument spreads' stated start, as a cold fit does. No outer evaluations."""
+    so `data` must have `held`'s factors, and the instrument terms must be declared as `held`'s were. Each
+    instrument's spreads are its own in `held`, looked up by label; an instrument `held` never saw begins at the
+    instrument spreads' stated start, as a cold fit does. A learned instrument term's spread is `held`'s where `held`
+    read it, and begins at the instrument terms' stated start where it did not (one instrument has no deviation to
+    learn, two do). No outer evaluations."""
     if data.decomposition.declared != held.data.decomposition.declared:
         raise ValueError("refit_parameters holds the factors' spreads, so the decomposition must be declared as the "
                          "held fit's was")
+    if data.instrument_decomposition.declared != held.data.instrument_decomposition.declared:
+        raise ValueError("refit_parameters holds the instrument terms' spreads, so the instrument decomposition must "
+                         "be declared as the held fit's was")
     model = BradleyTerry.of(data, held.model.priors)
     if model.kept_as != held.model.kept_as:
         raise ValueError(f"the design keeps quality factors {dict(model.kept_as)}, the held fit kept "
                          f"{dict(held.model.kept_as)}")
     spreads = {RESIDUAL: held.residual, **{factor_spread(f): held.factor(f) for f in model.factors}}
+    for name, spread in model.term_spreads.items():
+        if spread == term_spread(name):          # a kept term: one merged into another names its spread
+            spreads[spread] = (held.term_spread(name) if name in held.model.term_spreads
+                               else held.model.priors.instruments.start_spread)
     old = {label: j for j, label in enumerate(held.data.instruments)}
     for s, label in enumerate(data.instruments):
         j = old.get(label)          # an open set: a new instrument has no spreads in `held`

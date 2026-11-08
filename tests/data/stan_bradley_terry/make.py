@@ -25,6 +25,9 @@ from epistemetry.stats.diagnostics import bulk_effective_sample_size
 from epistemetry.stats.priors import PC_RATE
 
 HERE = Path(__file__).parent
+#: The priors' constants `tests/bradley_terry_toy.py` states `PRIORS` at, which the test samples under: read from the
+#: same record, so the two cannot drift apart.
+CONSTANTS = json.loads((HERE.parent / "pairwise_reference" / "reference.json").read_text())["provenance"]["constants"]
 SEED = 20261104
 N_ITEM, N_INST, N_COMPARISONS = 8, 2, 160
 TOPICS = ("algebra", "geometry", "logic")
@@ -63,8 +66,8 @@ def stan_data(store: dict[str, object]) -> dict[str, object]:
             "pair": [pairs[(min(c.first, c.second), max(c.first, c.second), c.instrument)] for c in cs],
             "orientation": [1.0 if c.first < c.second else -1.0 for c in cs],
             "affinity": [c.first_affine - c.second_affine for c in cs], "y": [int(c.first_won) for c in cs],
-            "pc_rate": float(PC_RATE), "bias_sd": float(pairwise.BIAS_SD),
-            "mode": float(pairwise.QUALITY_SPREAD_MODE)}
+            "pc_rate": float(PC_RATE), "bias_sd": float(CONSTANTS["BIAS_SD"]),
+            "mode": float(CONSTANTS["QUALITY_SPREAD_MODE"])}
 
 
 def summary(draws: np.ndarray) -> dict[str, float]:

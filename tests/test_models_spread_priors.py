@@ -12,7 +12,7 @@ from scipy import stats
 from scipy.special import gammaln
 
 from epistemetry.models.spread_priors import (
-    JointDivision, PenalizedComplexity, Pooled, Treatment, Treatments, mode_log_prior,
+    JointDivision, PenalizedComplexity, Pooled, SpreadGroup, Treatment, Treatments, mode_log_prior,
 )
 from epistemetry.stats import shares
 from epistemetry.stats.records import revive
@@ -33,7 +33,8 @@ def _pc(n: int) -> PenalizedComplexity:
 
 
 def _pooled(n_inst: int) -> Pooled:
-    return Pooled(groups=tuple(tuple(f"{term}[{s}]" for s in range(n_inst)) for term in "uvwz"),
+    return Pooled(groups=tuple(SpreadGroup(name=term, spreads=tuple(f"{term}[{s}]" for s in range(n_inst)))
+                               for term in "uvwz"),
                   mean=math.log(0.25), mean_sd=1.5, scale=1.0, start_spread=0.23, start_scale=0.5)
 
 

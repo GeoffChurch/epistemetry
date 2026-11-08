@@ -10,7 +10,7 @@ from epistemetry.models.lgm import LEVEL_JOIN
 from epistemetry.models.posterior import Sampling
 from epistemetry.ratings.main_effects import EachCell, RatedItems
 from epistemetry.ratings.pairwise import (
-    PER_ITEM, BradleyTerry, Comparison, ComparisonData, Decomposition, QualityFactor,
+    PER_ITEM, BradleyTerry, Comparison, ComparisonData, Decomposition, InstrumentDecomposition, QualityFactor,
 )
 from epistemetry.ratings.posterior import Posterior
 from tests.pairwise_sim import PRIORS
@@ -38,7 +38,7 @@ def _data(centring: Raw | Orthogonal, cells: list[tuple[int, int]] = CELLS,
                  QualityFactor(name="b", parts=(_part("b"),), centring=Raw()),
                  QualityFactor(name="a:b", parts=(_part("a"), _part("b")), centring=centring)),
         levels=tuple({"a": f"a{i}", "b": f"b{j}"} for i, j in cells))
-    return ComparisonData.of([f"i{t}" for t in range(n)], ["s0", "s1"], cs, decomposition)
+    return ComparisonData.of([f"i{t}" for t in range(n)], ["s0", "s1"], cs, decomposition, instrument_decomposition=InstrumentDecomposition.independent(2))
 
 
 def _posterior(data: ComparisonData[str, str], *, seed: int, spread: float = 1.0) -> Posterior[str, str]:
@@ -49,8 +49,9 @@ def _posterior(data: ComparisonData[str, str], *, seed: int, spread: float = 1.0
     effects = model.latent.centring.apply(rng.normal(0.0, 1.0, (DRAWS, model.latent.n)))
     spreads = rng.uniform(0.5, 1.5, (DRAWS, len(model.latent.spreads)))
     spreads[:, model.spread_index(model.factor_spread("a:b"))] *= spread
+    coordinates = rng.normal(0.0, 1.0, (DRAWS, len(model.latent.treatments.coordinates)))   # read by no main effect
     return Posterior(data=data, model=model, sampling=SAMPLING, digest="d", chains=1, spreads=spreads,
-                     effects=effects, divergences=0)
+                     effects=effects, coordinates=coordinates, divergences=0)
 
 
 def _by_item(post: Posterior[str, str], name: str) -> np.ndarray:

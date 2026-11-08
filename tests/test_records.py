@@ -27,7 +27,7 @@ from epistemetry.design.schedule import (STATEMENT_VERSION, Action, Admission, A
                                          Underway, Use, Valued)
 from epistemetry.models import panel_fit
 from epistemetry.models import spread_priors
-from epistemetry.models.spread_priors import JointDivision, PenalizedComplexity, Pooled, Treatments
+from epistemetry.models.spread_priors import JointDivision, PenalizedComplexity, Pooled, SpreadGroup, Treatments
 from epistemetry.ratings import pairwise
 from epistemetry._shape import Float
 from epistemetry._values import ByValue
@@ -80,14 +80,20 @@ EXAMPLES: tuple[Recordable, ...] = (
     SameTarget(target=Priced(target=ThreeWay(margin=0.5), price=3e-5)), SameTarget(target=STAKE),
     Bootstrap(), MeanSoFar(), ProportionalTo(covariate="base_seconds"), GittinsIndex(price=3e-5),
     PenalizedComplexity(spreads=("u[0]", "u[1]"), rate=2.0, floor=1e-3, cap=10.0, start_spread=0.1),
-    Pooled(groups=(("u[0]", "u[1]"),), mean=math.log(0.25), mean_sd=1.5, scale=1.0, start_spread=0.1,
-           start_scale=0.5),
+    Pooled(groups=(SpreadGroup(name="u", spreads=("u[0]", "u[1]")),), mean=math.log(0.25), mean_sd=1.5, scale=1.0,
+           start_spread=0.1, start_scale=0.5),
+    SpreadGroup(name="u[judge=j0]", spreads=("u[0]",)),
     Treatments(treatments=(JointDivision(total="W", residual="residual", factors=("beta[a]",), total_mode=1.0,
                                          floor=1e-3, cap=10.0, start_total=1.0),
                            PenalizedComplexity(spreads=("u[0]",), rate=2.0, floor=1e-3, cap=10.0, start_spread=0.1))),
-    pairwise.Priors(bias_sd=2.0, quality=pairwise.QualityPrior(total_mode=1.0, floor=1e-3, cap=10.0, start_total=1.0),
+    pairwise.Priors(instruments=pairwise.InstrumentPriors(bias_sd=2.0, rate=2.0, floor=1e-3, cap=10.0,
+                                                          start_spread=0.1),
+                    quality=pairwise.QualityPrior(total_mode=1.0, floor=1e-3, cap=10.0, start_total=1.0),
                     spreads=pairwise.PenalizedComplexitySpreads(rate=2.0, floor=1e-3, cap=10.0, start_spread=0.1)),
-    pairwise.PooledSpreads(mean=math.log(0.25), mean_sd=1.5, scale=1.0, start_spread=0.1, start_scale=0.5),
+    pairwise.InstrumentPriors(bias_sd=2.0, rate=2.0, floor=1e-3, cap=10.0, start_spread=0.1),
+    pairwise.PooledSpreads(by=(), mean=math.log(0.25), mean_sd=1.5, scale=1.0, start_spread=0.1, start_scale=0.5),
+    pairwise.PooledSpreads(by=("judge",), mean=math.log(0.25), mean_sd=1.5, scale=1.0, start_spread=0.1,
+                           start_scale=0.5),
     pairwise.PenalizedComplexitySpreads(rate=2.0, floor=1e-3, cap=10.0, start_spread=0.1),
     pairwise.QualityPrior(total_mode=1.0, floor=1e-3, cap=10.0, start_total=1.0),
     JointDivision(total="W", residual="residual", factors=(), total_mode=1.0, floor=1e-3, cap=10.0, start_total=1.0),
@@ -295,8 +301,11 @@ LIVE = {schedule.Composition, schedule.Decomposed}
 DATA |= {schedule.Quoted, schedule._Offer}
 # The ratings' data, and what holds a fit's arrays; `Fitting` holds the Newton, optimiser and elimination settings,
 # which move a fit only within its tolerances and are stated by the caller, not stored with a rating.
-DATA |= {pairwise.Decomposition, pairwise.QualityFactor, pairwise.ComparisonData}
-LIVE |= {pairwise.BradleyTerry, pairwise.CentredCurvature, pairwise.PairwiseFit, pairwise.Fitting}
+DATA |= {pairwise.Decomposition, pairwise.QualityFactor, pairwise.ComparisonData, pairwise.InstrumentDecomposition,
+         pairwise.InstrumentTerm, pairwise.Fixed, pairwise.Learned, pairwise._Order, pairwise._Affine}
+# A compiled model's instrument terms, and a posterior's coordinates, are read off a fit.
+LIVE |= {pairwise.BradleyTerry, pairwise.CentredCurvature, pairwise.PairwiseFit, pairwise.Fitting, pairwise.KeptTerm,
+         pairwise.AtSd, pairwise.AtSpread, pairwise.Coordinates}
 
 
 def _dataclasses(module: ModuleType) -> set[type]:

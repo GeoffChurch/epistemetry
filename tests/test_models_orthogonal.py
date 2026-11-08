@@ -22,7 +22,7 @@ from epistemetry.models.likelihoods import KnownVariance
 from epistemetry.models.posterior import Sampling
 from epistemetry.models.posterior import sample as sample_latent
 from epistemetry.ratings.pairwise import (
-    PER_ITEM, BradleyTerry, Comparison, ComparisonData, Decomposition, QualityFactor, fit,
+    PER_ITEM, BradleyTerry, Comparison, ComparisonData, Decomposition, InstrumentDecomposition, QualityFactor, fit,
 )
 from tests.pairwise_sim import FITTING, PRIORS
 
@@ -235,7 +235,7 @@ def comparisons_data(seed: int) -> ComparisonData[str, str]:
                  QualityFactor(name="b", parts=(part("b"),), centring=Raw()),
                  QualityFactor(name="a:b", parts=(part("a"), part("b")), centring=Orthogonal(weights=PER_ITEM))),
         levels=tuple(levels))
-    return ComparisonData.of([f"i{t}" for t in range(15)], ["s0", "s1"], cs, decomposition)
+    return ComparisonData.of([f"i{t}" for t in range(15)], ["s0", "s1"], cs, decomposition, instrument_decomposition=InstrumentDecomposition.independent(2))
 
 
 def item_constraints(model: BradleyTerry, data: ComparisonData[str, str]) -> tuple[np.ndarray, np.ndarray]:

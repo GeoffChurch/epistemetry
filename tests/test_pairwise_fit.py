@@ -28,7 +28,7 @@ def test_plain_bradley_terry_data_shrink_every_spread_to_the_floor() -> None:
     cs, _ = simulate(rng, 40, ((0.3, 0.0, 0), (0.0, 0.0, 1)), 3000)
     f = _fit(data_of(cs, 40, 2))
     assert np.all(f.spreads <= 0.01)
-    assert abs(f.theta[f.model.alpha[0]] - 0.3) < 0.2
+    assert abs(f.order_advantage(0) - 0.3) < 0.2
 
 
 def test_known_terms_are_recovered() -> None:
@@ -38,8 +38,8 @@ def test_known_terms_are_recovered() -> None:
     cs, truth = simulate(rng, 60, ((0.8, 1.0, 0), (-0.4, 0.0, 1)), 4000, su=0.4, sv=0.3)
     f = _fit(data_of(cs, 60, 2))
     m, th = f.model, f.theta
-    assert abs(th[m.alpha[0]] - 0.8) < 0.15 and abs(th[m.alpha[1]] + 0.4) < 0.15
-    assert abs(th[m.gamma[0]] - 1.0) < 0.35
+    assert abs(f.order_advantage(0) - 0.8) < 0.15 and abs(f.order_advantage(1) + 0.4) < 0.15
+    assert abs(f.affinity_bonus(0) - 1.0) < 0.35
     assert np.corrcoef(th[m.epsilon], truth.q)[0, 1] > 0.8
 
 
@@ -123,7 +123,8 @@ def test_refit_parameters_refuses_other_factors() -> None:
     cs, _ = simulate(rng, 6, ((0.3, 0.5, 0),), 200)
     f = _fit(data_of(cs, 6, 1))
     other = ComparisonData.of(f.data.items, f.data.instruments, f.data.comparisons,
-                              Decomposition.categorical(("g",), [{"g": "a" if t % 2 else "b"} for t in range(6)]))
+                              Decomposition.categorical(("g",), [{"g": "a" if t % 2 else "b"} for t in range(6)]),
+                              instrument_decomposition=f.data.instrument_decomposition)
     with pytest.raises(ValueError, match="holds the factors' spreads"):
         refit_parameters(other, f, fitting=FITTING)
 

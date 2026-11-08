@@ -10,7 +10,9 @@ from scipy.special import expit
 
 from epistemetry.ratings.candidate import Candidate
 from epistemetry.models.posterior import Sampling
-from epistemetry.ratings.pairwise import TERMS, Comparison, ComparisonData, Estimate, Decomposition, fit, instrument_spread
+from epistemetry.ratings.pairwise import (
+    TERMS, Comparison, ComparisonData, Estimate, Decomposition, InstrumentDecomposition, fit, instrument_spread,
+)
 from epistemetry.ratings.posterior import NotMixed, Posterior, rebuilt, sample, sample_gated
 from epistemetry.ratings.selection import PercentileVariance, Space
 from epistemetry.stats.diagnostics import Diagnostics, Gate
@@ -46,7 +48,7 @@ def _eta(post: Posterior[str, str], d: int, i: int, x: int, y: int) -> float:
     lo, hi = min(x, y), max(x, y)
     kw, kz = m.w.get((lo, hi, i)), m.z.get((lo, hi, i))
     pair = (0.0 if kw is None else (1.0 if x == lo else -1.0) * e[kw]) + (0.0 if kz is None else e[kz])
-    return float(post._q[d, x] + post._offset(x, i)[d] - post._q[d, y] - post._offset(y, i)[d] + e[m.alpha[i]]
+    return float(post._q[d, x] + post._offset(x, i)[d] - post._q[d, y] - post._offset(y, i)[d] + e[list(m.alpha[i])].sum()
                  + post._sensitivity(x, i)[d] + pair)
 
 
@@ -73,9 +75,9 @@ def test_a_seen_pair_s_win_draws_are_its_linear_predictor_with_the_bonus(every_t
     assert len(seen) == 6
     cands = [Candidate(instrument=post.data.instruments[s], first=post.data.items[b], second=post.data.items[a],
                        first_affine=float(b < 4), second_affine=float(a < 4)) for a, b, s in seen]
-    drawn = post.win_draws(cands, np.random.default_rng(0))
+    drawn = post.win_draws(cands, np.random.default_rng(0), new={})
     for n, (a, b, s) in enumerate(seen):
-        bonus = post._eff[:, m.gamma[s]] * (cands[n].first_affine - cands[n].second_affine)
+        bonus = post._eff[:, list(m.gamma[s])].sum(axis=1) * (cands[n].first_affine - cands[n].second_affine)
         want = expit(np.array([_eta(post, d, s, b, a) for d in range(post.n_draws)]) + bonus)
         assert float(np.max(np.abs(drawn[:, n] - want))) < 1e-12
 
@@ -208,14 +210,14 @@ def test_predict_draws_unseen_effects_from_their_prior(rich) -> None:  # type: i
         Candidate(instrument="instrument0", first=best, second=worst, first_affine=0.0,
                   second_affine=0.0),
         Candidate(instrument="instrument0", first="item998", second="item999", first_affine=0.0,
-                  second_affine=0.0)])
+                  second_affine=0.0)], new={})
     assert p_seen > 0.7 and abs(p_unseen - 0.5) < 0.15
 
 
 def test_predict_names_an_instrument_not_in_the_data(every_term) -> None:  # type: ignore[no-untyped-def]
     with pytest.raises(ValueError, match="instrument"):
         every_term.predict([Candidate(instrument="nobody", first="item000", second="item001", first_affine=0.0,
-                                      second_affine=0.0)])
+                                      second_affine=0.0)], new={})
 
 
 def test_the_gate_refuses_an_under_run_chain(every_term) -> None:  # type: ignore[no-untyped-def]
@@ -250,7 +252,7 @@ def test_unseen_effects_are_drawn_once_per_effect(every_term) -> None:  # type: 
     post = every_term
     c = Candidate(instrument="instrument0", first="item998", second="item000", first_affine=0.0,
                   second_affine=0.0)
-    w = post.win_draws([c, c], np.random.default_rng(0))
+    w = post.win_draws([c, c], np.random.default_rng(0), new={})
     assert w.shape == (post.n_draws, 2)
     assert np.array_equal(w[:, 0], w[:, 1])
 
@@ -262,7 +264,7 @@ def test_predict_is_the_mean_of_the_win_draws(every_term) -> None:  # type: igno
           Candidate(instrument="instrument1", first="item002", second="item998",
                     first_affine=1.0, second_affine=0.0)]
     rng = np.random.default_rng(int(post.digest[8:16], 16))
-    assert np.allclose(post.predict(cs), post.win_draws(cs, rng).mean(axis=0))
+    assert np.allclose(post.predict(cs, new={}), post.win_draws(cs, rng, new={}).mean(axis=0))
 
 
 def test_under_plain_bradley_terry_it_is_the_plain_percentile() -> None:
@@ -326,7 +328,7 @@ def test_a_pair_compared_many_times_converges_to_its_observed_rate() -> None:
         Candidate(instrument="instrument0", first=first, second=second, first_affine=0.0,
                   second_affine=0.0),
         Candidate(instrument="instrument0", first=second, second=first, first_affine=0.0,
-                  second_affine=0.0)])
+                  second_affine=0.0)], new={})
     fitted = 0.5 * (shown_first + 1.0 - shown_second)
     assert abs(fitted - observed) < 0.05
     assert abs(fitted - expit(truth.q[0] - truth.q[1])) > 0.2
@@ -349,7 +351,9 @@ def test_labels_are_opaque_and_looked_up_by_label() -> None:
     cs, _ = simulate(rng, 6, ((0.0, 0.0, 9), (0.0, 0.0, 9)), 300)
     items = tuple(("q", k) for k in range(6))
     instruments = (("grader", "a"), ("grader", "b"))
-    post = sampled(ComparisonData.of(items, instruments, cs, Decomposition.none(len(items))), TINY)
+    post = sampled(ComparisonData.of(items, instruments, cs, Decomposition.none(len(items)),
+                                     instrument_decomposition=InstrumentDecomposition.independent(len(instruments))),
+                   TINY)
     assert_type(post, Posterior[tuple[str, int], tuple[str, str]])
     i = post.index(("grader", "b"))
     assert i == 1 and post.count(i) == sum(1 for c in cs if c.instrument == 1)
