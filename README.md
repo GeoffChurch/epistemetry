@@ -657,8 +657,9 @@ never handed one; a forecast with both variances 0 has no z and is refused.
 | | `CalibrationDrift(window=20, too_sure=0.5, too_unsure=0.5)` | under each panel, the running rms of the last `window` z's from the window's first full point, computed as the rule's `reading` computes it (equal to the bit), its lines at $1 +$ too_sure and $1 -$ too_unsure, the points it is met on marked |
 
 The rules are `epistemetry.design.escalate`'s, drawn from the rules themselves and never restated, so a figure and the
-rules a campaign runs cannot disagree; any other rule is refused by name (`DecisionChange`, `SettledFlip` and
-`RiskRise` read decisions and risks, not z). Rules draw on `Standardized()` only, and the running rms along
+rules a campaign runs cannot disagree. A rule says it reads z by inheriting `BoundOnZ` or `DriftOfZ`
+(`epistemetry.stats.checks`), as `Surprise` and `CalibrationDrift` do; any other rule is refused by name, whatever its
+fields (`DecisionChange`, `SettledFlip` and `RiskRise` read decisions and risks, not z). Rules draw on `Standardized()` only, and the running rms along
 `Arrival()` only, since a window over a covariate is not the rule's reading. With facets (or a filter that drops a
 forecast) the running rms is per panel, which is not the rule's reading, and the table says which. Observations chosen
 together share the belief that chose them, so their z's are correlated, and the running rms reads them as
@@ -707,7 +708,7 @@ spec's §6.
 |---|---|---|
 | `priors` | penalized-complexity priors on spreads, and Dirichlet/beta pooling toward a parent | `pc_rate`, `PC_RATE`, `shrink`, `shrink_chain`, `beta_shrink` |
 | `shares` | the joint prior on how a variance divides among factors (Fuglstad et al., arXiv:1902.00242) | `divide`, `spreads`, `log_prior`, `sample` |
-| `checks` | is the model telling the truth? | `calibration`, `log_score`, `stable_across_starts`, `pit`, `pit_shares`, `held_out_folds` |
+| `checks` | is the model telling the truth? | `calibration`, `log_score`, `stable_across_starts`, `pit`, `pit_shares`, `held_out_folds`; `BoundOnZ`, `DriftOfZ` (a rule that reads standardized errors) |
 | `nuts` | a no-U-turn sampler in numpy, with Stan's windowed adaptation | `run_chain` |
 | `diagnostics` | did the chains mix? rank-normalized split R-hat, bulk and tail ESS, and a gate | `r_hat`, `effective_sample_size`, `diagnose`, `Gate` |
 | `belief` | the protocol every belief the decision layer reads meets, and its Gaussian core, dense and factored | `Belief`, `Revision`, `LinearGaussian`, `FactoredGaussian`, `Representation`, `GaussianRevision` |

@@ -28,6 +28,7 @@ from epistemetry._shape import Float
 from epistemetry._values import ByValue
 from epistemetry.design.decide import DrawTarget
 from epistemetry.stats.belief import LinearGaussian, psd_root
+from epistemetry.stats.checks import BoundOnZ, DriftOfZ
 from epistemetry.stats.records import Recordable
 
 #: A reading as recorded: a non-finite number is `None`, and a rule reads `None` as "not met".
@@ -71,7 +72,7 @@ class EscalateRule(Protocol):
 
 
 @dataclass(frozen=True, kw_only=True)
-class Surprise(Recordable, namespace="epistemetry"):
+class Surprise(Recordable, BoundOnZ, namespace="epistemetry"):
     """Met when some new measurement lies more than `bound` predictive standard deviations from what the belief
     expected."""
 
@@ -154,7 +155,7 @@ class RiskRise(Recordable, namespace="epistemetry"):
 
 
 @dataclass(frozen=True, kw_only=True)
-class CalibrationDrift(Recordable, namespace="epistemetry"):
+class CalibrationDrift(Recordable, DriftOfZ, namespace="epistemetry"):
     """Met when the root mean square of the last `window` standardized errors lies more than `too_sure` above 1 (a
     calibrated belief's: the belief is too sure, and calls settle early) or more than `too_unsure` below it (too unsure:
     runs spent where they teach little). The sides are separate because they cost differently: a campaign that keeps

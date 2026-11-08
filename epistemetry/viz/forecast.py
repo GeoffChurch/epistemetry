@@ -29,10 +29,10 @@ over a covariate is not the rule's reading, and a rule only on `Standardized()`,
 chosen together are correlated (their z's share the belief that chose them), and the running rms reads them as
 independent, as `CalibrationDrift` does; the table records each one's batch and the figure says so beside the curve.
 
-`viz` imports `stats` alone (tests/test_layout.py), so the rules come through two Protocols here, `SurpriseRule` and
-`DriftRule`, which escalate's `Surprise` and `CalibrationDrift` satisfy by their fields; `rules_of` sorts a spec's
-rules by them once, and refuses any other rule by name (`DecisionChange`, `SettledFlip` and `RiskRise` read decisions
-and risks, not z).
+`viz` imports `stats` alone (tests/test_layout.py), so a rule is known by the nominal base it inherits from
+`epistemetry.stats.checks`, under both parts: `BoundOnZ` (`Surprise`) or `DriftOfZ` (`CalibrationDrift`). `rules_of`
+sorts a spec's rules by them once, and refuses any other rule by name, however its fields are named
+(`DecisionChange`, `SettledFlip` and `RiskRise` read decisions and risks, not z).
 """
 from __future__ import annotations
 
@@ -49,6 +49,8 @@ import numpy as np
 
 from epistemetry._shape import Float
 from epistemetry._values import ByValue
+from epistemetry.stats.checks import BoundOnZ, DriftOfZ
+from epistemetry.stats.records import Recordable
 from epistemetry.viz.slice import (Coordinate, Display, carry, check_cut, check_level, check_palette, keeps,
                                    number_text, series_order, sort_panels)
 
@@ -139,59 +141,26 @@ class Forecasts:
 # ---------------------------------------------------------------------------------------------------------------------
 
 
-@runtime_checkable
-class SurpriseRule(Protocol):
-    """What the figure reads of `epistemetry.design.escalate.Surprise`: its bound, drawn as lines at +-bound on z, and
-    its own verdict on a reading `{"max_abs_z": |z|}`, one observation's."""
-
-    @property
-    def bound(self) -> float: ...
-
-    def met_reading(self, r: Mapping[str, float | None]) -> bool: ...
-
-    def record(self) -> dict[str, object]: ...
-
-
-@runtime_checkable
-class DriftRule(Protocol):
-    """What the figure reads of `epistemetry.design.escalate.CalibrationDrift`: its window and its two tolerances,
-    drawn as lines at 1 + too_sure and 1 - too_unsure, and its own verdict on a reading
-    `{"rms_recent_z": rms, "n_recent": n}`, a running window's."""
-
-    @property
-    def window(self) -> int: ...
-
-    @property
-    def too_sure(self) -> float: ...
-
-    @property
-    def too_unsure(self) -> float: ...
-
-    def met_reading(self, r: Mapping[str, float | None]) -> bool: ...
-
-    def record(self) -> dict[str, object]: ...
-
-
 @dataclass(frozen=True, kw_only=True)
 class Rules:
     """A spec's rules sorted once by what they read: the `surprises` (each a bound on one z) and the `drift` (a
     running window of z's), at most one, or None."""
 
-    surprises: tuple[SurpriseRule, ...]
-    drift: DriftRule | None
+    surprises: tuple[BoundOnZ, ...]
+    drift: DriftOfZ | None
 
 
 def rules_of(rules: Sequence[object]) -> Rules:
     """`rules` sorted by what each reads, any other rule refused by name, a rule given twice refused, and a second
     drift refused (a figure draws one running rms: draw another window as its own figure)."""
-    surprises: list[SurpriseRule] = []
-    drifts: list[DriftRule] = []
+    surprises: list[BoundOnZ] = []
+    drifts: list[DriftOfZ] = []
     for rule in map(as_rule, rules):
-        if isinstance(rule, SurpriseRule):
+        if isinstance(rule, BoundOnZ):
             surprises.append(rule)
         else:
             drifts.append(rule)
-    every: list[SurpriseRule | DriftRule] = [*surprises, *drifts]
+    every: list[BoundOnZ | DriftOfZ] = [*surprises, *drifts]
     records = [_record(r) for r in every]
     if len(set(records)) != len(records):
         raise ValueError(f"a rule is given twice: {records}")
@@ -201,26 +170,31 @@ def rules_of(rules: Sequence[object]) -> Rules:
     return Rules(surprises=tuple(surprises), drift=drifts[0] if drifts else None)
 
 
-def as_rule(rule: object) -> SurpriseRule | DriftRule:
-    """`rule` as a rule the figure draws, or refused by name."""
-    if isinstance(rule, (SurpriseRule, DriftRule)):
+def as_rule(rule: object) -> BoundOnZ | DriftOfZ:
+    """`rule` as a rule the figure draws, one that declares it reads z by inheriting `BoundOnZ` or `DriftOfZ`
+    (`epistemetry.stats.checks`), or refused by name: a rule merely holding a `bound` or a `window` is not one."""
+    if isinstance(rule, (BoundOnZ, DriftOfZ)):
         return rule
-    raise TypeError(f"a calibration view draws the rules that read z, Surprise and CalibrationDrift; "
-                    f"{type(rule).__name__} does not (DecisionChange, SettledFlip and RiskRise read decisions and "
-                    f"risks)")
+    raise TypeError(f"a calibration view draws the rules that read z, a BoundOnZ (Surprise) or a DriftOfZ "
+                    f"(CalibrationDrift); {type(rule).__name__} is neither (DecisionChange, SettledFlip and RiskRise "
+                    f"read decisions and risks)")
 
 
-def _record(rule: SurpriseRule | DriftRule) -> str:
-    """A rule's record as JSON, its keys sorted: how the table names it."""
+def _record(rule: BoundOnZ | DriftOfZ) -> str:
+    """A rule's record as JSON, its keys sorted: how the table names it, so a rule drawn is `Recordable`."""
+    if not isinstance(rule, Recordable):
+        raise TypeError(f"{type(rule).__name__} is not recordable, and the table names each rule it draws by its "
+                        f"record")
     return json.dumps(rule.record(), sort_keys=True)
 
 
-def _surprise_name(rule: SurpriseRule) -> str:
+def _surprise_name(rule: BoundOnZ) -> str:
     return f"{type(rule).__name__}(bound={rule.bound:g})"
 
 
-def _drift_name(rule: DriftRule) -> str:
+def _drift_name(rule: DriftOfZ) -> str:
     return f"{type(rule).__name__}(window={rule.window}, too_sure={rule.too_sure:g}, too_unsure={rule.too_unsure:g})"
+
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -477,7 +451,7 @@ class Calibration:
     order: tuple[str, ...] | None
     references: tuple[str, ...]
     view: View
-    rules: tuple[SurpriseRule | DriftRule, ...]
+    rules: tuple[BoundOnZ | DriftOfZ, ...]
 
     def __post_init__(self) -> None:
         check_cut(named=(*self.x.attributes, self.series, *self.facets), columns=_COLUMNS, order=self.order,
@@ -674,7 +648,7 @@ def take(source: ForecastSource, spec: Calibration) -> CalibrationTable:
             bar_lo=float(shown.bar_lo[i]), bar_hi=float(shown.bar_hi[i]),
             label=", ".join(f"{a}={v}" for a, v in f.attributes.items()), marks=tuple(marks[i])))
     bounds = tuple(Bound(at=sign * s.bound, rule=_surprise_name(s)) for s in rules.surprises for sign in (-1.0, 1.0))
-    every: list[SurpriseRule | DriftRule] = [*rules.surprises, *([rules.drift] if rules.drift is not None else [])]
+    every: list[BoundOnZ | DriftOfZ] = [*rules.surprises, *([rules.drift] if rules.drift is not None else [])]
     return CalibrationTable(
         x=spec.x.label, coordinate=spec.x.spelled, series=spec.series, facets=spec.facets, panels=panels, order=order,
         references=spec.references, view=spec.view.spelled, display=spec.view.display_name, y_label=spec.view.y_label,

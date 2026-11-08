@@ -8,6 +8,8 @@ import csv
 import json
 import math
 import xml.etree.ElementTree as ET
+from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from statistics import NormalDist
 
@@ -19,9 +21,10 @@ from epistemetry.design.decide import LevelSet, recorded
 from epistemetry.design.escalate import (CalibrationDrift, DecisionChange, Outcome, RiskRise, SettledFlip, Surprise,
                                          outcome)
 from epistemetry.stats.belief import LinearGaussian
+from epistemetry.stats.checks import BoundOnZ, DriftOfZ
 from epistemetry.viz.cli import main
-from epistemetry.viz.forecast import (Along, Arrival, Calibration, CalibrationTable, DriftRule, Forecast, Forecasts,
-                                      GaussianPredictive, OnScale, Standardized, SurpriseRule, rows, running_rms, take,
+from epistemetry.viz.forecast import (Along, Arrival, Calibration, CalibrationTable, Forecast, Forecasts,
+                                      GaussianPredictive, OnScale, Standardized, rows, rules_of, running_rms, take,
                                       write_csv)
 from epistemetry.viz.html import Html, calibration_page
 from epistemetry.viz.slice import IDENTITY, Display, Linear
@@ -205,8 +208,9 @@ def test_a_rule_is_drawn_on_z_only_and_the_running_rms_along_arrival_only() -> N
 
 @pytest.mark.parametrize("rule", [DecisionChange(), SettledFlip(confidence=0.9), RiskRise(tail=0.05)])
 def test_a_rule_that_does_not_read_z_is_refused_by_name(rule: object) -> None:
-    with pytest.raises(TypeError, match=type(rule).__name__):
-        _spec(rules=(rule,))
+    """Through `rules_of`, which every spec's rules go through (the verb's revived records too)."""
+    with pytest.raises(TypeError, match=f"{type(rule).__name__} is neither"):
+        rules_of([SURPRISE, rule])
 
 
 def test_one_running_rms_a_figure_and_no_rule_twice() -> None:
@@ -217,9 +221,31 @@ def test_one_running_rms_a_figure_and_no_rule_twice() -> None:
     assert len(_spec(rules=(SURPRISE, Surprise(bound=3.0))).rules) == 2
 
 
-def test_escalates_rules_are_the_protocols_the_figure_reads() -> None:
-    assert isinstance(SURPRISE, SurpriseRule) and not isinstance(SURPRISE, DriftRule)
-    assert isinstance(DRIFT, DriftRule) and not isinstance(DRIFT, SurpriseRule)
+def test_escalates_rules_declare_what_they_read() -> None:
+    assert isinstance(SURPRISE, BoundOnZ) and not isinstance(SURPRISE, DriftOfZ)
+    assert isinstance(DRIFT, DriftOfZ) and not isinstance(DRIFT, BoundOnZ)
+
+
+@dataclass(frozen=True, kw_only=True)
+class _LooksLikeASurprise:
+    """A consumer's rule with a `bound` and a `met_reading` of its own, which reads something other than z: it does
+    not inherit `BoundOnZ`, so nothing says its bound is on z."""
+
+    bound: float
+
+    def met_reading(self, r: Mapping[str, float | None]) -> bool:
+        v = r["max_abs_z"]
+        return v is not None and v > self.bound
+
+    def record(self) -> dict[str, object]:
+        return {"type": "consumer.LooksLikeASurprise", "bound": self.bound}
+
+
+def test_a_rule_that_only_looks_like_one_that_reads_z_is_refused_by_name() -> None:
+    with pytest.raises(TypeError, match="_LooksLikeASurprise is neither"):
+        rules_of([_LooksLikeASurprise(bound=3.0)])
+    with pytest.raises(TypeError):
+        _spec(rules=(_LooksLikeASurprise(bound=3.0),))
 
 
 def test_two_forecasts_in_one_place_of_arrival_are_refused() -> None:

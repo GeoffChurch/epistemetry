@@ -33,10 +33,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
+from epistemetry.stats.checks import BoundOnZ, DriftOfZ
 from epistemetry.stats.records import revive
 from epistemetry.viz import forecast
-from epistemetry.viz.forecast import (Along, Arrival, Calibration, CalibrationTable, DriftRule, ForecastSource,
-                                      OnScale, Standardized, SurpriseRule, View, XAxis)
+from epistemetry.viz.forecast import (Along, Arrival, Calibration, CalibrationTable, ForecastSource, OnScale,
+                                      Standardized, View, XAxis)
 from epistemetry.viz.html import Html
 from epistemetry.viz.slice import (IDENTITY, Coordinate, Credible, Display, Interval, Linear, Log2, Observed,
                                    Predictive, Slice, SliceSource, SliceTable, take, write_csv)
@@ -116,7 +117,7 @@ def make_plot(*, x: Coordinate, series: str, facets: Sequence[str], where: Mappi
 
 
 def make_calibration(*, x: XAxis, series: str, facets: Sequence[str], where: Mapping[str, Sequence[str]],
-                     view: View, rules: Sequence[SurpriseRule | DriftRule], order: Sequence[str] | None,
+                     view: View, rules: Sequence[BoundOnZ | DriftOfZ], order: Sequence[str] | None,
                      references: Sequence[str], out: str | Path, title: str | None,
                      y_label: str | None) -> CalibrationPlot:
     """The one constructor every spelling's `CalibrationPlot` goes through."""
@@ -210,7 +211,7 @@ def _view(spelled: str, display: str | None) -> View:
     return OnScale(level=level, display=_display(display))
 
 
-def _rule(record: object) -> SurpriseRule | DriftRule:
+def _rule(record: object) -> BoundOnZ | DriftOfZ:
     """A rule from its record, as a ledger holds it; refused unless it is one the figure draws."""
     if not isinstance(record, Mapping):
         raise TypeError(f"a rule is its record, a mapping naming its type (type: epistemetry.Surprise), got "
@@ -353,7 +354,7 @@ def plot(source: SliceSource, *, x: Coordinate, series: str, facets: Sequence[st
 
 def calibration(source: ForecastSource, *, x: XAxis, series: str, facets: Sequence[str] = (),
                 where: Mapping[str, Sequence[str]] | None = None, view: View,
-                rules: Sequence[SurpriseRule | DriftRule] = (), order: Sequence[str] | None = None,
+                rules: Sequence[BoundOnZ | DriftOfZ] = (), order: Sequence[str] | None = None,
                 references: Sequence[str] = (), out: str | Path, title: str | None = None,
                 y_label: str | None = None) -> CalibrationTable:
     """Draw each forecast of `source` against its observation to `out`, its table's CSV beside it, from Python. The

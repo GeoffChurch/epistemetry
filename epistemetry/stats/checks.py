@@ -6,10 +6,15 @@ held-out outcomes; `stable_across_starts` is the check consumer's decisiveness t
 from 0.02 to 90 depending on where the optimiser began) and a consumer's ambiguity term must pass.
 
 Each takes arrays or callables a caller supplies and knows nothing about what was fitted.
+
+`BoundOnZ` and `DriftOfZ` mark a rule as reading standardized errors (`epistemetry.design.escalate`'s `Surprise` and
+`CalibrationDrift`), so a figure (`epistemetry.viz.forecast`) can draw it from the rule itself: nominal bases here,
+under both parts, since `viz` does not import `design`.
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Hashable, Iterable, Sequence
+from abc import ABC, abstractmethod
+from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from typing import Any, NamedTuple, TypeVar
 
 import numpy as np
@@ -19,6 +24,35 @@ from epistemetry._shape import Float, Real
 #: `log_score` clips predictions to [LOG_SCORE_CLIP, 1 - LOG_SCORE_CLIP], so one confident miss
 #: costs ln(1e-6) = -13.8 rather than an infinite penalty that swamps every other outcome.
 LOG_SCORE_CLIP = 1e-6
+
+
+class BoundOnZ(ABC):
+    """A rule reading one standardized error z against a `bound` on |z|: met, by its own `met_reading`, on a reading
+    `{"max_abs_z": |z|}`. Inheriting it marks a rule as reading z this way, so a figure can draw it (lines at
+    +-bound, each observation it is met on marked); a rule merely holding a `bound` is not one. The subclass's
+    dataclass field is the `bound`."""
+
+    bound: float
+
+    @abstractmethod
+    def met_reading(self, r: Mapping[str, float | None]) -> bool:
+        """Whether the rule is met on a recorded reading (a non-finite number recorded as None, never met)."""
+
+
+class DriftOfZ(ABC):
+    """A rule reading the root mean square of the last `window` standardized errors against 1 (a calibrated
+    belief's), with a tolerance above it (`too_sure`) and below it (`too_unsure`): met, by its own `met_reading`, on
+    a reading `{"rms_recent_z": rms, "n_recent": n}`. Inheriting it marks a rule as reading z this way, so a figure
+    can draw it (the running rms, its lines at 1 + too_sure and 1 - too_unsure, each point it is met on marked). The
+    subclass's dataclass fields are the window and the tolerances."""
+
+    window: int
+    too_sure: float
+    too_unsure: float
+
+    @abstractmethod
+    def met_reading(self, r: Mapping[str, float | None]) -> bool:
+        """Whether the rule is met on a recorded reading (a non-finite number recorded as None, never met)."""
 
 
 class CalibrationBin(NamedTuple):
