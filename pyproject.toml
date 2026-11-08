@@ -3,6 +3,8 @@ name = "epistemetry"
 version = "0.1.0"
 description = "Bayesian measurement from instruments that disagree: multilevel models over declared factors, measurement models for biased and failing instruments, and adaptive experimental design."
 requires-python = ">=3.12"
+license = "MIT"
+license-files = ["LICENSE"]
 dependencies = ["numpy", "scipy", "threadpoolctl"]
 
 # No DATA optional-dependency groups: this package is data-AGNOSTIC. Corpus / run-artifact loaders
@@ -31,7 +33,7 @@ viz = ["matplotlib>=3.9", "pyyaml"]
 jax = ["jax"]
 
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]  # 77: the license as an SPDX expression (PEP 639)
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]

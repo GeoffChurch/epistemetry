@@ -815,3 +815,7 @@ Docstrings and this README name the projects each part was built for or measured
 GeoffChurch/REU_Slum_Optimization is public; a consumer, consumer, a consumer, a benchmark,
 tooling and notes are not, so a document cited in one of them cannot be followed from here. Every claim
 in this repository states its own numbers, and no code or test here reads anything from those projects.
+
+## Licence
+
+MIT; see `LICENSE`.
