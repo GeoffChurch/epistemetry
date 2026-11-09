@@ -1,14 +1,14 @@
 """The posterior by NUTS (the latent-model spec, §5, §10 step 3; step 3's plan, D5): the latent field and the spreads
 together, sampled by `epistemetry.stats.nuts`.
 
-**Partially centred.** The position is [the treatments' coordinates | phi]. Each latent column j holds its effect at a
-power of its scale s_j (a factor level's spread, a fixed effect's prior sd), between the non-centred and the centred
+**Partially centered.** The position is [the treatments' coordinates | phi]. Each latent column j holds its effect at a
+power of its scale s_j (a factor level's spread, a fixed effect's prior sd), between the non-centered and the centered
 parametrizations (Papaspiliopoulos, Roberts and Sköld, 2007; Gorinova, Moore and Hoffman, 2020):
 
     u_j = s_j^(1 - w_j) phi_j,    phi_j ~ N(0, s_j^(2 w_j)),
 
-and eta = J(1) M u, M the centring map (`models.laplace.Centring`, the identity but on an orthogonal factor's
-columns). At w_j = 0 phi_j is the unit-scale z_j of the non-centred form; at w_j = 1 it is the effect itself. The log
+and eta = J(1) M u, M the centering map (`models.laplace.Centering`, the identity but on an orthogonal factor's
+columns). At w_j = 0 phi_j is the unit-scale z_j of the non-centered form; at w_j = 1 it is the effect itself. The log
 density is the likelihood's, the prior on phi with its Jacobian, -sum_j (z_j^2 / 2 + w_j log s_j) with z_j =
 phi_j / s_j^w_j, and the treatments' log prior with its Jacobians (`models.spread_priors`), up to a constant: for any
 weights the posterior over the effects and the spreads is the same, and only the coordinates NUTS moves in change. Its
@@ -19,10 +19,11 @@ only rescale its coordinate, which the mass matrix already does: fixed columns s
 **Which weights** is a Strategy, `Parametrization`, stated in `Sampling` (docs/superpowers/specs/2026-11-09-partial-
 centring.md, #19): `NonCentered` puts every w at 0, the sampler as it was; `PartiallyCentered` gives each factor column
 the share of its effect's precision the data supply, one less the Laplace posterior variance over the prior's at the
-fit at the mode (`models.laplace.fit`). That share is marginal, the other columns integrated out: given its neighbours
+fit at the mode (`models.laplace.fit`). That share is marginal, the other columns integrated out: given its neighbors
 the data pin even a level of a factor with few levels whose spread they barely determine, and a weight read from that
-conditional information centres it, a centred funnel (the spec's "Decided in the build"). The weights are settled before
-the chains, the same for every chain; `Target` and `Draws` read a weight vector and never ask which Strategy made it.
+conditional information centers it, a centered funnel (the spec's "Decided in the build"). The weights are settled
+before the chains, the same for every chain; `Target` and `Draws` read a weight vector and never ask which Strategy
+made it.
 
 `Sampling` is how the chains run, every field stated where the caller is configured.
 """
@@ -74,17 +75,17 @@ class NonCentered(Recordable, namespace="epistemetry"):
 
 @dataclass(frozen=True, kw_only=True)
 class PartiallyCentered(Recordable, namespace="epistemetry"):
-    """Each factor column at its own weight between non-centred and centred: one less the Laplace posterior variance
+    """Each factor column at its own weight between non-centered and centered: one less the Laplace posterior variance
     of its effect over its prior variance, at the fit at the mode found with `fitting` from the treatments' start and
     the latent field at zero, as `ratings.pairwise.fit` runs it. Deterministic, at the cost of one fit before the
-    chains; 0 on the fixed columns. An effect the data pin only given its neighbours, such as a level of a factor with
-    few levels, stays near non-centred (module docstring)."""
+    chains; 0 on the fixed columns. An effect the data pin only given its neighbors, such as a level of a factor with
+    few levels, stays near non-centered (module docstring)."""
 
     fitting: Fitting
 
     def settle(self, model: LatentModel) -> Settled:
         t0 = time.perf_counter()
-        lf = laplace_fit(model, newton=self.fitting.newton, optimiser=self.fitting.optimiser,
+        lf = laplace_fit(model, newton=self.fitting.newton, optimizer=self.fitting.optimizer,
                          elimination=self.fitting.elimination, start=model.zeros())
         share = model.precision * lf.mode.curvature.inverse_diagonal       # posterior over prior variance, in x
         w = np.where(model.spread_of >= 0, np.clip(1.0 - share, 0.0, 1.0), 0.0)
@@ -95,7 +96,7 @@ class PartiallyCentered(Recordable, namespace="epistemetry"):
 class Sampling(Recordable, namespace="epistemetry"):
     """How the posterior is sampled: chains, warmup and draws per chain, NUTS's target acceptance and maximum tree
     depth, and the coordinates it moves in. Every field changes a fit, so every one is stated where the caller is
-    configured (consumer's stored ratings: 4 chains of 1000 warmup and 1000 draws, at 0.9 and depth 10, non-centred).
+    configured (consumer's stored ratings: 4 chains of 1000 warmup and 1000 draws, at 0.9 and depth 10, non-centered).
     Its record is in a fit's digest (`ratings.posterior.input_digest`)."""
 
     chains: int
@@ -158,18 +159,18 @@ class Target:
                                START_JITTER * rng.standard_normal(self.model.n)])
 
     def unscaled(self, positions: Float[np.ndarray, "D d"]) -> Float[np.ndarray, "D n"]:
-        """Each position's effects before the centring map, u = s^(1 - w) phi."""
+        """Each position's effects before the centering map, u = s^(1 - w) phi."""
         sc = self.scale(self.model.treatments.log_spreads(positions[:, :self.n_coords]))
         return np.asarray(sc ** (1.0 - self.weights) * positions[:, self.n_coords:])
 
     def position(self, coordinates: Float[np.ndarray, "c"], unscaled: Float[np.ndarray, "n"]) -> Float[np.ndarray, "d"]:
-        """The position holding effects `unscaled` (before the centring map) at the treatments' `coordinates`."""
+        """The position holding effects `unscaled` (before the centering map) at the treatments' `coordinates`."""
         sc = self.scale(self.model.treatments.log_spreads(coordinates))
         return np.concatenate([coordinates, unscaled / sc ** (1.0 - self.weights)])
 
     def logp_grad(self, position: Float[np.ndarray, "d"]) -> tuple[float, Float[np.ndarray, "d"]]:
         """The log posterior up to a constant, and its gradient. Written so that at w = 0 every operation is the
-        non-centred form's, bit for bit: s^1 is s and s^0 is 1 exactly."""
+        non-centered form's, bit for bit: s^1 is s and s^0 is 1 exactly."""
         t = self.model.treatments
         x, phi = position[:self.n_coords], position[self.n_coords:]
         log_spreads = t.log_spreads(x)
@@ -199,7 +200,7 @@ class Seconds(NamedTuple):
 
 class Draws:
     """The chains' positions and the weights they were drawn at, and what is read straight off them: each draw's
-    spreads and centred effects."""
+    spreads and centered effects."""
 
     def __init__(self, model: LatentModel, *, weights: Float[np.ndarray, "n"], positions: Float[np.ndarray, "c d p"],
                  results: Sequence[ChainResult], seconds: Seconds) -> None:
@@ -226,9 +227,9 @@ class Draws:
         return np.exp(self.model.treatments.log_spreads(self.coordinates()))
 
     def effects(self) -> Float[np.ndarray, "D n"]:
-        """Each draw's centred effects: a column's scale to the power one less its weight times phi, each orthogonal
-        factor's then centred (`models.laplace.Centring`)."""
-        return self.model.centring.apply(Target(self.model, self.weights).unscaled(self.flat))
+        """Each draw's centered effects: a column's scale to the power one less its weight times phi, each orthogonal
+        factor's then centered (`models.laplace.Centering`)."""
+        return self.model.centering.apply(Target(self.model, self.weights).unscaled(self.flat))
 
     @property
     def divergences(self) -> int:

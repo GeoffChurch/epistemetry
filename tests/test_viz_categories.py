@@ -26,7 +26,7 @@ SE = np.array([0.02, 0.05, 0.01, 0.03])
 
 def _candidates(*, origin: tuple[str, ...] = ("model",) * 4) -> Source:
     units = tuple({"action": a, "origin": k} for a, k in zip(CANDIDATES, origin, strict=True))
-    return Source(units=units, belief=Estimates(centre=VALUE, se=SE), observations=())
+    return Source(units=units, belief=Estimates(center=VALUE, se=SE), observations=())
 
 
 def _forest(**over: object) -> Slice:
@@ -59,7 +59,7 @@ def test_a_level_outside_the_order_is_refused_by_name() -> None:
         Nominal(attribute="size", order=("1", "1"))
 
 
-def test_sorted_reproduces_the_centres_order() -> None:
+def test_sorted_reproduces_the_centers_order() -> None:
     for descending in (True, False):
         table = take(_candidates(), _forest(x=Sorted(attribute="action", descending=descending)))
         expected = tuple(CANDIDATES[k] for k in np.argsort(-VALUE if descending else VALUE))
@@ -78,13 +78,13 @@ def test_sorted_is_refused_with_two_panels_or_two_lines_at_a_level() -> None:
                               references=()))
 
 
-def test_estimated_ends_are_the_centre_plus_minus_q_se() -> None:
+def test_estimated_ends_are_the_center_plus_minus_q_se() -> None:
     table = take(_candidates(), _forest())
     q = NormalDist().inv_cdf(0.95)
     for ln in table.lines:
         k = CANDIDATES.index(ln.level)
-        assert ln.centre == VALUE[k] and ln.lo == VALUE[k] - q * SE[k] and ln.hi == VALUE[k] + q * SE[k]
-    assert table.centre == "estimate" and table.interval == "estimated:0.9"
+        assert ln.center == VALUE[k] and ln.lo == VALUE[k] - q * SE[k] and ln.hi == VALUE[k] + q * SE[k]
+    assert table.center == "estimate" and table.interval == "estimated:0.9"
 
 
 def test_each_interval_refuses_the_other_kind_s_reading_naming_both() -> None:
@@ -93,21 +93,21 @@ def test_each_interval_refuses_the_other_kind_s_reading_naming_both() -> None:
     for interval in (Credible(level=0.9), Predictive(level=0.9)):
         with pytest.raises(ValueError, match=f"{interval.spelled}.*Estimates"):
             take(_candidates(), _forest(interval=interval))
-    observed = take(Source(units=_candidates().units, belief=Estimates(centre=VALUE, se=SE),
+    observed = take(Source(units=_candidates().units, belief=Estimates(center=VALUE, se=SE),
                            observations=(Observation(unit=0, value=0.3, attributes={}),
                                          Observation(unit=0, value=0.32, attributes={}))),
                     _forest(interval=Observed(level=0.9)))
-    assert next(ln.centre for ln in observed.lines if ln.level == "probe-c") == pytest.approx(0.31)
+    assert next(ln.center for ln in observed.lines if ln.level == "probe-c") == pytest.approx(0.31)
 
 
 def test_estimates_are_validated() -> None:
     with pytest.raises(ValueError, match="standard error"):
-        Estimates(centre=np.array([1.0, 2.0]), se=np.array([0.1, -0.1]))
+        Estimates(center=np.array([1.0, 2.0]), se=np.array([0.1, -0.1]))
     with pytest.raises(ValueError):
-        Estimates(centre=np.array([1.0, 2.0]), se=np.array([0.1]))
+        Estimates(center=np.array([1.0, 2.0]), se=np.array([0.1]))
 
 
-def test_a_reference_stays_grey_and_outside_the_cap_on_a_nominal_axis() -> None:
+def test_a_reference_stays_gray_and_outside_the_cap_on_a_nominal_axis() -> None:
     table = take(_candidates(origin=("model", "model", "human", "model")), _forest(references=("human",)))
     assert table.order == ("model",) and table.references == ("human",)
     c = _parsed(page(compose.slice(table, title=None, y_label=None)))
@@ -140,7 +140,7 @@ def test_the_forest_s_csv_names_its_order(tmp_path: Path) -> None:
     text = (tmp_path / "f.csv").read_text()
     assert "# x: action:sorted-descending (order: probe-a, stop, probe-c, replicate)" in text
     rows = list(csv.DictReader(line for line in text.splitlines() if not line.startswith("#")))
-    assert [float(r["centre"]) for r in rows] == [ln.centre for ln in table.lines]
+    assert [float(r["center"]) for r in rows] == [ln.center for ln in table.lines]
 
 
 def test_the_forest_renders_as_pdf(tmp_path: Path) -> None:

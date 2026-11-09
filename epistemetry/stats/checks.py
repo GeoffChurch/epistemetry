@@ -3,7 +3,7 @@
 docs/superpowers/specs/2026-09-25-pairwise-priors-checks-design.md §3. a consumer runs
 `calibration` on its audit picks and a consumer on held-out claims; `log_score` scores
 held-out outcomes; `stable_across_starts` is the check consumer's decisiveness term failed (optima
-from 0.02 to 90 depending on where the optimiser began) and a consumer's ambiguity term must pass.
+from 0.02 to 90 depending on where the optimizer began) and a consumer's ambiguity term must pass.
 
 Each takes arrays or callables a caller supplies and knows nothing about what was fitted.
 
@@ -82,7 +82,7 @@ def calibration(predicted: Float[np.ndarray, "N"], observed: Real[np.ndarray, "N
     """Predicted probabilities against observed outcomes, in `bins` equal-count bins sorted by
     prediction (fewer when there are fewer predictions than bins). Outcomes are in [0, 1]: a
     0/1 result, or a share such as a tie's 0.5. Ties in the prediction are split by input order,
-    so neighbouring bins may share an endpoint."""
+    so neighboring bins may share an endpoint."""
     if bins < 1:
         raise ValueError(f"bins must be positive, got {bins}")
     p, y = _probabilities(predicted, observed)

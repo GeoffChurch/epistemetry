@@ -1,25 +1,25 @@
 """panel_fit's posterior density in JAX, for `models.jax_nuts`: the log density on NUTS's flat vector, its gradient by
 JAX's autodiff, and the cells' quantities that the posterior's readouts take from each draw.
 
-The model is `panel_fit`'s (its `sample`'s docstring and `_Layout`): the contamination marginalised cell by cell,
-every spread on the log scale with its Jacobian, the difficulties and propensities non-centred, the offsets sheared
+The model is `panel_fit`'s (its `sample`'s docstring and `_Layout`): the contamination marginalized cell by cell,
+every spread on the log scale with its Jacobian, the difficulties and propensities non-centered, the offsets sheared
 and the loadings rescaled.
 
 **The shear.** The likelihood is unchanged when every item's latents move by m and every offset by -L m: only the
 priors (delta ~ N(0, I), alpha ~ N(0, offset_sd^2)) pin that direction, so it is a long ridge in (alpha, delta) that
 NUTS with a diagonal mass matrix crosses slowly (measured: the clean one-factor model's latents and offsets at
 effective sample sizes of 38 to 72 from 800 draws, every spread above 90). The sampled offsets are
-alpha~ = alpha + L mean(delta), a shear with unit Jacobian: the likelihood reads alpha~ and the centred latents, and the
-ridge's direction enters only the priors.
+alpha~ = alpha + L mean(delta), a shear with unit Jacobian: the likelihood reads alpha~ and the centered latents, and
+the ridge's direction enters only the priors.
 
 **The rescaling.** Likewise L_fk delta_ik is unchanged when latent k's scores grow by s and its loadings shrink by s: a
 curved ridge (a hyperbola in each loading and the scores' scale). The sampled loadings are L~ = L s(delta), s_k the
-root mean square of latent k's centred scores, with log Jacobian -F sum_k log s_k: the likelihood reads L~ and the
+root mean square of latent k's centered scores, with log Jacobian -F sum_k log s_k: the likelihood reads L~ and the
 scores' direction, and their scale enters only the priors.
 
-**The priors on the vector's own coordinates** (the latents, covariate effects, log noise sds, the non-centred
+**The priors on the vector's own coordinates** (the latents, covariate effects, log noise sds, the non-centered
 difficulties and propensities, the intercept, the off-pattern loadings, and each spread's log) are arrays over it: a
-diagonal normal, and the spreads' penalised-complexity priors. The offsets' and on-pattern loadings' priors are on
+diagonal normal, and the spreads' penalized-complexity priors. The offsets' and on-pattern loadings' priors are on
 what the shear and rescaling derive, so they are written out.
 
 A leapfrog step far into a tail can overflow a variance; the density there is -inf or NaN, which the sampler counts
@@ -42,7 +42,7 @@ _LOG_2PI = math.log(2 * math.pi)
 class PanelData(NamedTuple):
     """What the density reads, as arrays (traced, so panels of one shape share a compiled chain)."""
 
-    y: np.ndarray                                #: (F, N) the scores, standardised
+    y: np.ndarray                                #: (F, N) the scores, standardized
     observed: np.ndarray                         #: (F, N) bool
     censored: np.ndarray                         #: (F, N) bool, observed as an interval
     lower: np.ndarray                            #: (F, N) a censored cell's interval, 0 at an infinite end
@@ -55,7 +55,7 @@ class PanelData(NamedTuple):
     mean: np.ndarray                             #: each coordinate's normal prior's mean
     precision: np.ndarray                        #: and its precision, 0 where it has none
     spreads: np.ndarray                          #: the log spreads' coordinates
-    rates: np.ndarray                            #: their penalised-complexity priors' rates
+    rates: np.ndarray                            #: their penalized-complexity priors' rates
     offset_sd: float
     loading_sd: float
 
@@ -70,7 +70,7 @@ class Cells(NamedTuple):
 
 @dataclass(frozen=True, kw_only=True)
 class PanelTarget:
-    """The density's static shape (what its compiled chain is specialised to): hashable, and the log density itself
+    """The density's static shape (what its compiled chain is specialized to): hashable, and the log density itself
     (`jax_nuts.LogDensity`)."""
 
     parts: tuple[tuple[str, int, int], ...]     #: each part of the flat vector, its start and stop (`panel_fit._Layout`)

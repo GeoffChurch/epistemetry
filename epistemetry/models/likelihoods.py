@@ -37,7 +37,7 @@ from scipy.special import expit
 
 from epistemetry._shape import Float
 
-#: Each tied component's responsibility is held at least this far from zero (and the rows renormalised), so the
+#: Each tied component's responsibility is held at least this far from zero (and the rows renormalized), so the
 #: effective variance stays finite when an observation sits far beyond every tied component (its share underflows):
 #: the observation stays in the exact path, all but uninformative. A numerical guard: it moves no result by more than
 #: its own size.
@@ -364,11 +364,11 @@ class GaussianMixture:
         for a in self._assignments(c):
             cols = np.array(a)
             tied = np.array([self.tied[j] for j in a])
-            centre = np.where(tied, mean, c.location[rows, cols])
+            center = np.where(tied, mean, c.location[rows, cols])
             t = rows[tied]
             sd = math.sqrt(float(cov[np.ix_(t, t)].sum()) + float(c.variance[rows, cols].sum())) / k
             out += math.exp(float(c.log_weight[rows, cols].sum())) * float(norm.cdf(float(y.mean()),
-                                                                                  float(centre.mean()), sd))
+                                                                                  float(center.mean()), sd))
         return out
 
 
@@ -397,7 +397,7 @@ class Likelihood(Protocol):
         ...
 
     def log_density(self, eta: Float[np.ndarray, "m"], *, theta: Mapping[str, float]) -> Float[np.ndarray, "m"]:
-        """Each observation's log density at `eta`, normalised."""
+        """Each observation's log density at `eta`, normalized."""
         ...
 
     def derivatives(self, eta: Float[np.ndarray, "m"], *, theta: Mapping[str, float]) -> Derivatives:

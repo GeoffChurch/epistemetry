@@ -19,7 +19,7 @@ from epistemetry.design.decide import (AdoptKeepAsk, AdoptKeepAskByStake, AtLeve
                                        Observed, Priced, ProbabilisticRegret, StandardErrors, ThreeWay,
                                        ValueOfInformation)
 from epistemetry.design.replay import AsksApart, Design, Exact, Order
-from epistemetry.design.screen import (STOP, Bootstrap, Decision, Judgement, MeanSoFar, NoVeto, ProportionalTo, Running,
+from epistemetry.design.screen import (STOP, Bootstrap, Decision, Judgment, MeanSoFar, NoVeto, ProportionalTo, Running,
                                        SameTarget, Screen, Step, Stopped, ValueOfMoreUnits, VetoBelow)
 from epistemetry.design.escalate import (AnyOf, CalibrationDrift, DecisionChange, RiskRise, SettledFlip, Surprise)
 from epistemetry.design.schedule import (STATEMENT_VERSION, Action, Admission, Appraisal, Capacity, Chosen,
@@ -27,7 +27,7 @@ from epistemetry.design.schedule import (STATEMENT_VERSION, Action, Admission, A
                                          Underway, Use, Valued)
 from epistemetry.models import panel_fit
 from epistemetry.models import laplace, posterior
-from epistemetry.models.laplace import Dense, EliminateSmallBlocks, Fitting, Newton, Optimiser
+from epistemetry.models.laplace import Dense, EliminateSmallBlocks, Fitting, Newton, Optimizer
 from epistemetry.models import spread_priors
 from epistemetry.models.spread_priors import JointDivision, PenalizedComplexity, Pooled, SpreadGroup, Treatments
 from epistemetry.ratings import pairwise
@@ -39,7 +39,7 @@ from tests._package import package_classes
 
 STAKE = AdoptKeepAskByStake(rates=(2e-6, 6e-6, 1.9e-5), weights=(0.25, 0.5, 0.25), uses=820.0)
 VALUE_STOP = ValueOfInformation(margin=StandardErrors(k=1.0))
-JUDGED = Judgement(step=Step(units=4, arms=frozenset({1})), rules={0: VALUE_STOP, 1: VALUE_STOP},
+JUDGED = Judgment(step=Step(units=4, arms=frozenset({1})), rules={0: VALUE_STOP, 1: VALUE_STOP},
                    readings={0: {"price": 3e-5, "value_per_cost[+4]": 1e-6, "value_per_cost_se[+4]": None},
                              1: {"price": 3e-5, "value_per_cost[+4]": 4e-5, "value_per_cost_se[+4]": 1e-6}})
 
@@ -68,7 +68,7 @@ CHOSEN = Chosen(source="c", action="a", launches=(LAUNCH,), quotes=({"gpu": Quot
                 price=0.5, start=100.0, arrival=106.0, value=0.01, se=0.001, cost=48.5)
 
 FITTING = Fitting(newton=Newton(tolerance=1e-20, max_iterations=100),
-                  optimiser=Optimiser(max_iterations=500, ftol=1e-12, gtol=1e-6), elimination=Dense())
+                  optimizer=Optimizer(max_iterations=500, ftol=1e-12, gtol=1e-6), elimination=Dense())
 
 #: One instance of every recordable configuration class, nested ones included.
 EXAMPLES: tuple[Recordable, ...] = (
@@ -102,14 +102,14 @@ EXAMPLES: tuple[Recordable, ...] = (
     pairwise.PenalizedComplexitySpreads(rate=2.0, floor=1e-3, cap=10.0, start_spread=0.1),
     pairwise.QualityPrior(total_mode=1.0, floor=1e-3, cap=10.0, start_total=1.0),
     JointDivision(total="W", residual="residual", factors=(), total_mode=1.0, floor=1e-3, cap=10.0, start_total=1.0),
-    Step(units=4, arms=frozenset({0, 1})), STOP, JUDGED, Judgement.unjudged(STOP),
-    Decision(at=5, arm_units=(5, 5), live=frozenset({0, 1}), judgement=JUDGED), Order(units=(2, 0, 1), seed=(7, 0)),
+    Step(units=4, arms=frozenset({0, 1})), STOP, JUDGED, Judgment.unjudged(STOP),
+    Decision(at=5, arm_units=(5, 5), live=frozenset({0, 1}), judgment=JUDGED), Order(units=(2, 0, 1), seed=(7, 0)),
     POLICY,
     Screen(policy=POLICY, drop=VetoBelow(threshold=-0.1, column=0, call=-1), seed=(0, 3)),
     Running(decisions=(Decision(at=0, arm_units=(0,), live=frozenset({0}),
-                                judgement=Judgement.unjudged(Step(units=5, arms=frozenset({0})))),),
+                                judgment=Judgment.unjudged(Step(units=5, arms=frozenset({0})))),),
             want={0: (4, 1, 0, 3, 2)}),
-    Stopped(decisions=(Decision(at=5, arm_units=(5, 5), live=frozenset({0, 1}), judgement=JUDGED),),
+    Stopped(decisions=(Decision(at=5, arm_units=(5, 5), live=frozenset({0, 1}), judgment=JUDGED),),
             arm_units=(5, 9), vetoed={0: -1}, calls=((-1,), (1,))),
     USE, LAUNCH, Quote(fits=True, price=0.5, start=100.0), CAPACITY,
     FixedModel(owned=frozenset({"cards", "cpus"}), capacity=CAPACITY, prices={"cards": 0.5, "cpus": 0.0},
@@ -133,7 +133,7 @@ EXAMPLES: tuple[Recordable, ...] = (
     panel_fit.HeldOutItems(folds=5, seed=0), panel_fit.InformationCriterion(),
     panel_fit.CleanSupport(clean_share=0.1), panel_fit.DataStart(), panel_fit.UndeclaredStart(),
     panel_fit.ScoreScale(lower=-25.0, upper=0.0, resolution=1.0),
-    Newton(tolerance=1e-20, max_iterations=100), Optimiser(max_iterations=500, ftol=1e-12, gtol=1e-6), Dense(),
+    Newton(tolerance=1e-20, max_iterations=100), Optimizer(max_iterations=500, ftol=1e-12, gtol=1e-6), Dense(),
     EliminateSmallBlocks(max_block=4), FITTING,
     posterior.NonCentered(), posterior.PartiallyCentered(fitting=FITTING),
     posterior.Sampling(chains=4, warmup=1000, draws=1000, target_accept=0.9, max_depth=10,
@@ -301,7 +301,7 @@ def test_every_recordable_class_the_package_defines_is_in_its_namespace() -> Non
 
 #: The dataclasses of these modules that are data rather than configuration: results, and records of what was seen.
 #: Every other dataclass there is recordable: configuration (a policy included), or a ledger's entry (a step, a
-#: judgement, a decision).
+#: judgment, a decision).
 DATA = {decide.Value, decide.Action, decide.Valuation, decide.Pick, decide.Evidence, escalate.Outcome,
         replay.Design, screen.Arrived, screen.Prefix, screen.Seen, replay.Run, replay.Replay, replay.Truth,
         screen._Valued, screen._Take}
@@ -313,10 +313,10 @@ DATA |= {schedule.Quoted, schedule._Offer}
 DATA |= {pairwise.Decomposition, pairwise.QualityFactor, pairwise.ComparisonData, pairwise.InstrumentDecomposition,
          pairwise.InstrumentTerm, pairwise.Fixed, pairwise.Learned, pairwise._Order, pairwise._Affine}
 # A compiled model's instrument terms, and a posterior's coordinates, are read off a fit.
-LIVE |= {pairwise.BradleyTerry, pairwise.CentredCurvature, pairwise.PairwiseFit, pairwise.KeptTerm,
+LIVE |= {pairwise.BradleyTerry, pairwise.CenteredCurvature, pairwise.PairwiseFit, pairwise.KeptTerm,
          pairwise.AtSd, pairwise.AtSpread, pairwise.Coordinates}
 # A compiled latent model, its curvature and its fit at the mode; the weights a parametrization settled over one model.
-LIVE |= {laplace.Curvature, laplace.Centring, laplace.LatentModel, laplace.LaplaceFit, posterior.Settled}
+LIVE |= {laplace.Curvature, laplace.Centering, laplace.LatentModel, laplace.LaplaceFit, posterior.Settled}
 
 
 def _dataclasses(module: ModuleType) -> set[type]:
@@ -455,7 +455,7 @@ def test_a_non_finite_number_is_refused_at_record() -> None:
 
 
 def test_a_replay_s_decisions_round_trip_through_strict_json() -> None:
-    """Built as `replay` builds them: every decision of a two-arm run, floor and judgements alike."""
+    """Built as `replay` builds them: every decision of a two-arm run, floor and judgments alike."""
     from tests.test_replay import VALUE_STOP as STOP_RULE, _arms, _per_arm, _replay
     u = 30
     design = Design(outcomes=_arms([0.1, 2.0], [0.4, 0.1], u=u, seed=60), costs=np.ones((u, 2)),

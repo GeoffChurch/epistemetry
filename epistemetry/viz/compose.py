@@ -3,12 +3,12 @@
 table differently, and a new figure costs no renderer code.
 
 A slice (`slice`): small multiples, one panel per facet combination on shared axes; each series its interval as a band
-and its centre as a line, dotted across a unit no observation measured, a lone unit's interval as a bar; the
-observations as points; references grey and dashed. On a nominal x, a forest instead: the levels down the page, the
-values across, each unit its interval as a bar and its centre as a point (hollow where no observation measured it),
+and its center as a line, dotted across a unit no observation measured, a lone unit's interval as a bar; the
+observations as points; references gray and dashed. On a nominal x, a forest instead: the levels down the page, the
+values across, each unit its interval as a bar and its center as a point (hollow where no observation measured it),
 the series side by side, and no line between levels.
 
-A calibration view (`calibration`): the same grid; each observation a point coloured by its series, over the view's
+A calibration view (`calibration`): the same grid; each observation a point colored by its series, over the view's
 fixed band (+-1) and dashed lines (+-2) on z, or over its predictive interval with its own error bar on the value's
 scale; the rules' lines, and each observation a rule is met on ringed; under each panel, the running rms with its lines
 and the points past them marked, and beside it the note that observations chosen together are correlated. The PIT's
@@ -57,7 +57,7 @@ class Cut(Protocol):
     def references(self) -> tuple[str, ...]: ...
 
 
-def colour(table: Cut, level: str) -> int | None:
+def color(table: Cut, level: str) -> int | None:
     """A series level's place in the palette, or None for a reference."""
     return None if level in table.references else table.order.index(level)
 
@@ -77,7 +77,7 @@ def panel_title(table: Cut, facet: tuple[str, ...]) -> str:
 
 
 def entries(table: Cut) -> tuple[Entry, ...]:
-    return tuple(Entry(level=s, colour=colour(table, s)) for s in drawn(table))
+    return tuple(Entry(level=s, color=color(table, s)) for s in drawn(table))
 
 
 def fmt(v: float) -> str:
@@ -97,7 +97,7 @@ def x_axis(table: SliceTable) -> Axis:
 
 def y_axis(table: SliceTable) -> Axis:
     """Every finite number the table draws, padded, shared by every panel, with round ticks."""
-    return round_axis([*(v for ln in table.lines for v in (ln.centre, ln.lo, ln.hi)),
+    return round_axis([*(v for ln in table.lines for v in (ln.center, ln.lo, ln.hi)),
                        *(p.value for p in table.points)], grid=True)
 
 
@@ -111,11 +111,11 @@ def series_lines(table: SliceTable, facet: tuple[str, ...]) -> list[tuple[str, l
 
 
 def runs(lines: Sequence[UnitLine], *, band: bool) -> list[list[UnitLine]]:
-    """Consecutive lines with a centre (and both ends, for a `band`): a line or band is drawn through each run and
+    """Consecutive lines with a center (and both ends, for a `band`): a line or band is drawn through each run and
     broken where a unit has none."""
     out: list[list[UnitLine]] = [[]]
     for ln in lines:
-        ok = math.isfinite(ln.centre) and (not band or (math.isfinite(ln.lo) and math.isfinite(ln.hi)))
+        ok = math.isfinite(ln.center) and (not band or (math.isfinite(ln.lo) and math.isfinite(ln.hi)))
         if ok:
             out[-1].append(ln)
         elif out[-1]:
@@ -128,11 +128,11 @@ def _tip(table: SliceTable, ln: UnitLine) -> str:
                                   f"{table.x}={ln.level}") if x)
     ends = f" [{fmt(ln.lo)}, {fmt(ln.hi)}]" if math.isfinite(ln.lo) else ""
     notes = [n for n in (ln.note, "" if ln.measured else "no observation measured it") if n]
-    return f"{where}: {fmt(ln.centre)}{ends}" + (f" ({'; '.join(dict.fromkeys(notes))})" if notes else "")
+    return f"{where}: {fmt(ln.center)}{ends}" + (f" ({'; '.join(dict.fromkeys(notes))})" if notes else "")
 
 
 def _observations(table: SliceTable, facet: tuple[str, ...], series: str) -> Points:
-    """The panel's observations of a series, each labelled by its own attributes."""
+    """The panel's observations of a series, each labeled by its own attributes."""
     items = []
     for p in table.points:
         if p.facet == facet and p.series == series and math.isfinite(p.value):
@@ -147,11 +147,11 @@ def _slice_marks(table: SliceTable, facet: tuple[str, ...]) -> tuple[Drawn, ...]
     for series, lines in series_lines(table, facet):
         band = Band(runs=tuple(tuple(Across(x=ln.x, lo=ln.lo, hi=ln.hi) for ln in run)
                                for run in runs(lines, band=True)))
-        line = Line(style="series", runs=tuple(tuple(Vertex(x=ln.x, y=ln.centre, dotted=not ln.measured) for ln in run)
+        line = Line(style="series", runs=tuple(tuple(Vertex(x=ln.x, y=ln.center, dotted=not ln.measured) for ln in run)
                                                for run in runs(lines, band=False)))
-        hover = Points(style="hover", items=tuple(Dot(x=ln.x, y=ln.centre, marked=False, tags={"tip": _tip(table, ln)})
-                                                  for ln in lines if math.isfinite(ln.centre)))
-        out.append(Series(level=series, colour=colour(table, series),
+        hover = Points(style="hover", items=tuple(Dot(x=ln.x, y=ln.center, marked=False, tags={"tip": _tip(table, ln)})
+                                                  for ln in lines if math.isfinite(ln.center)))
+        out.append(Series(level=series, color=color(table, series),
                           marks=(band, line, hover, _observations(table, facet, series))))
     return tuple(out)
 
@@ -171,17 +171,17 @@ def _forest_marks(table: SliceTable, facet: tuple[str, ...]) -> tuple[Drawn, ...
     out: list[Drawn] = []
     for series, lines in series_lines(table, facet):
         off = _dodge(table, series)
-        bars = tuple(Range(at=-ln.x - off, lo=ln.lo, hi=ln.hi, centre=math.nan, dotted=not ln.measured)
+        bars = tuple(Range(at=-ln.x - off, lo=ln.lo, hi=ln.hi, center=math.nan, dotted=not ln.measured)
                      for ln in lines if math.isfinite(ln.lo) and math.isfinite(ln.hi))
-        centres = [ln for ln in lines if math.isfinite(ln.centre)]
-        estimates = tuple(Dot(x=ln.centre, y=-ln.x - off, marked=False, tags={"tip": _tip(table, ln)})
-                          for ln in centres if ln.measured)
-        extrapolated = tuple(Dot(x=ln.centre, y=-ln.x - off, marked=False, tags={"tip": _tip(table, ln)})
-                             for ln in centres if not ln.measured)
+        centers = [ln for ln in lines if math.isfinite(ln.center)]
+        estimates = tuple(Dot(x=ln.center, y=-ln.x - off, marked=False, tags={"tip": _tip(table, ln)})
+                          for ln in centers if ln.measured)
+        extrapolated = tuple(Dot(x=ln.center, y=-ln.x - off, marked=False, tags={"tip": _tip(table, ln)})
+                             for ln in centers if not ln.measured)
         observations = _observations(table, facet, series)
         observations = Points(style="observation", items=tuple(Dot(x=d.y, y=-d.x - off, marked=False, tags=d.tags)
                                                                for d in observations.items))
-        out.append(Series(level=series, colour=colour(table, series), marks=(
+        out.append(Series(level=series, color=color(table, series), marks=(
             ErrorBars(style="interval", orientation="across", items=bars), Points(style="estimate", items=estimates),
             Points(style="extrapolated", items=extrapolated), observations)))
     return tuple(out)
@@ -189,7 +189,7 @@ def _forest_marks(table: SliceTable, facet: tuple[str, ...]) -> tuple[Drawn, ...
 
 def _forest(table: SliceTable, *, title: str | None, y_text: str) -> Drawing:
     """A slice on a nominal x: a forest, the levels down the page."""
-    values = round_axis([*(v for ln in table.lines for v in (ln.centre, ln.lo, ln.hi)),
+    values = round_axis([*(v for ln in table.lines for v in (ln.center, ln.lo, ln.hi)),
                          *(p.value for p in table.points)], grid=True)
     placed = sorted({(ln.x, ln.level) for ln in table.lines})
     levels = Axis(lo=-placed[-1][0] - 0.6, hi=-placed[0][0] + 0.6,
@@ -206,7 +206,7 @@ def _forest(table: SliceTable, *, title: str | None, y_text: str) -> Drawing:
     legend = Legend(series=entries(table), notes=("; ".join(notes),) if notes else (),
                     keys=((Key(sample="hollow", text="no observation (the model's)"),) * unmeasured
                           + (Key(sample="observation", text="observation"),) * bool(table.points)),
-                    caption=f"{table.interval} interval, centre the {table.centre}", caption_small=False, ramp=None)
+                    caption=f"{table.interval} interval, center the {table.center}", caption_small=False, ramp=None)
     return Drawing(heading=title if title is not None else f"{table.series} by {table.x}", title=title,
                    meta=table.header(), legend=legend, panels=panels, columns=columns(table), width=1.0,
                    cells=table.text())
@@ -227,7 +227,7 @@ def slice(table: SliceTable, *, title: str | None, y_label: str | None) -> Drawi
     legend = Legend(series=entries(table), notes=(legend_note(),),
                     keys=(Key(sample="dotted", text="no observation (the model's)"),
                           Key(sample="observation", text="observation")),
-                    caption=f"{table.interval} interval, centre the {table.centre}", caption_small=False, ramp=None)
+                    caption=f"{table.interval} interval, center the {table.center}", caption_small=False, ramp=None)
     return Drawing(heading=title if title is not None else f"{table.series} by {table.x}", title=title,
                    meta=table.header(), legend=legend, panels=panels, columns=columns(table), width=1.0,
                    cells=table.text())
@@ -249,9 +249,9 @@ def calibration_x_axis(table: CalibrationTable) -> Axis:
 
 
 def calibration_y_axis(table: CalibrationTable) -> Axis:
-    """Every point, centre, end and bar the table draws, its band, dashed lines and rules' lines, its bins with their
+    """Every point, center, end and bar the table draws, its band, dashed lines and rules' lines, its bins with their
     bands from 0, and its groups with their intervals, shared by every panel, with round ticks."""
-    values = [v for r in table.rows for v in (r.y, r.centre, r.lo, r.hi, r.bar_lo, r.bar_hi)]
+    values = [v for r in table.rows for v in (r.y, r.center, r.lo, r.hi, r.bar_lo, r.bar_hi)]
     values += [*table.dashed, *(b.at for b in table.bounds), *(table.band or ())]
     values += [v for b in table.bins for v in (0.0, b.mass, b.band_lo, b.band_hi)]
     values += [v for g in table.groups for v in (g.frequency, g.band_lo, g.band_hi)]
@@ -292,11 +292,11 @@ def _forecast_tip(table: CalibrationTable, r: ForecastRow) -> str:
 
 
 def _forecast_marks(table: CalibrationTable, rows: Sequence[ForecastRow]) -> tuple[Mark, ...]:
-    """A series' observations: each one's predictive interval with its centre, its own error bar, its point, and a
+    """A series' observations: each one's predictive interval with its center, its own error bar, its point, and a
     ring where a rule is met on it."""
-    within = tuple(Range(at=r.x, lo=r.lo, hi=r.hi, centre=r.centre, dotted=False) for r in rows
+    within = tuple(Range(at=r.x, lo=r.lo, hi=r.hi, center=r.center, dotted=False) for r in rows
                    if math.isfinite(r.lo) and math.isfinite(r.hi))
-    own = tuple(Range(at=r.x, lo=r.bar_lo, hi=r.bar_hi, centre=math.nan, dotted=False) for r in rows
+    own = tuple(Range(at=r.x, lo=r.bar_lo, hi=r.bar_hi, center=math.nan, dotted=False) for r in rows
                 if math.isfinite(r.bar_lo) and math.isfinite(r.bar_hi))
     points = tuple(Dot(x=r.x, y=r.y, marked=False, tags={"order": str(r.order), "tip": _forecast_tip(table, r)})
                    for r in rows if math.isfinite(r.y))
@@ -336,7 +336,7 @@ def _group_marks(table: CalibrationTable, groups: Sequence[ReliabilityGroup]) ->
         f"frequency {fmt(g.frequency)} [{fmt(g.band_lo)}, {fmt(g.band_hi)}] against mean p {fmt(g.mean_p)}")})
                  for g in groups)
     return (ErrorBars(style="interval", orientation="upright",
-                      items=tuple(Range(at=g.mean_p, lo=g.band_lo, hi=g.band_hi, centre=math.nan, dotted=False)
+                      items=tuple(Range(at=g.mean_p, lo=g.band_lo, hi=g.band_hi, center=math.nan, dotted=False)
                                   for g in groups)),
             Line(style="series", runs=(tuple(Vertex(x=g.mean_p, y=g.frequency, dotted=False) for g in groups),)),
             Points(style="estimate", items=dots))
@@ -357,7 +357,7 @@ def _calibration_marks(table: CalibrationTable, facet: tuple[str, ...]) -> tuple
         bins = [b for b in table.bins if b.facet == facet and b.series == series]
         groups = [g for g in table.groups if g.facet == facet and g.series == series]
         if rows:
-            out.append(Series(level=series, colour=colour(table, series),
+            out.append(Series(level=series, color=color(table, series),
                               marks=(*_bin_marks(table, bins), *_group_marks(table, groups),
                                      *_forecast_marks(table, rows))))
     return tuple(out)

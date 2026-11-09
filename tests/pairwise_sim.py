@@ -11,7 +11,7 @@ from typing import NamedTuple
 import numpy as np
 from scipy.special import expit
 
-from epistemetry.models.laplace import EliminateSmallBlocks, Fitting, Newton, Optimiser
+from epistemetry.models.laplace import EliminateSmallBlocks, Fitting, Newton, Optimizer
 from epistemetry.models.posterior import NonCentered, Parametrization, PartiallyCentered, Sampling
 from epistemetry.ratings.pairwise import (
     TERMS, Comparison, ComparisonData, InstrumentDecomposition, InstrumentPriors, InstrumentSpreads,
@@ -36,7 +36,7 @@ PRIORS = Priors(instruments=INSTRUMENTS, quality=QUALITY, spreads=PENALIZED_COMP
 #: How the fit at the mode is found here: Newton to a decrement of 1e-20, L-BFGS-B at the old fit's tolerances, the
 #: pair blocks eliminated.
 FITTING = Fitting(newton=Newton(tolerance=1e-20, max_iterations=100),
-                  optimiser=Optimiser(max_iterations=500, ftol=1e-12, gtol=1e-6),
+                  optimizer=Optimizer(max_iterations=500, ftol=1e-12, gtol=1e-6),
                   elimination=EliminateSmallBlocks(max_block=4))
 
 
@@ -284,7 +284,7 @@ def item_store(seed: int, *, truth: ItemTruth, n: int, groups: int, slots: int, 
     return data_of(cs, n_item, len(instruments), factors=design), sim
 
 
-#: Partial centring (`models.posterior`) at the fit at the mode the tests use.
+#: Partial centering (`models.posterior`) at the fit at the mode the tests use.
 PARTIALLY_CENTERED = PartiallyCentered(fitting=FITTING)
 #: Every parametrization, by the name a test is parametrized with.
 PARAMETRIZATIONS: dict[str, Parametrization] = {"non_centered": NonCentered(), "partially_centered": PARTIALLY_CENTERED}

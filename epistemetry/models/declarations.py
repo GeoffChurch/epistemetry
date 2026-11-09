@@ -2,7 +2,7 @@
 factors with a kernel per (factor, attribute) and a spread, and fixed effects.
 
 Moved from a consumer's factor layer (`consumer/eval/factors.py`: `Implied`, `Nesting`, tuples, absent as
-a level) and generalised:
+a level) and generalized:
 
 - **Attributes** are categorical or ordered (levels at declared coordinates), and each declares what `absent` means
   (§2.1): a level of its own, related to no other under any kernel (consumer's rule for a categorical attribute, held
@@ -16,7 +16,7 @@ a level) and generalised:
   (tying). A loading is a grouped spread that may be negative: each group's signed weight on a shared factor (the
   panel-evaluation spec's instruments, each with its loading on the items' quality). An ordered part may be shifted: each group of units reads its coordinate moved by the group's own offset,
   a hyperparameter under a normal prior (consumer's venues along shared size curves).
-- **Centring** is declared per factor (E10): `Raw`, centred at zero and free to overlap its constituents, or
+- **Centering** is declared per factor (E10): `Raw`, centered at zero and free to overlap its constituents, or
   `Orthogonal`, its effects averaging to zero over each constituent's levels under stated weights (a level's rows,
   or its distinct units of an attribute), the functional ANOVA's decomposition.
 - **Fixed effects** are design columns with a required prior (§2.6).
@@ -580,7 +580,7 @@ class PerDistinct:
 
 class Projection(NamedTuple):
     """An orthogonal factor's correlation over its levels, `gain` times `projector` Pi, the projector onto the
-    directions its constituents leave. The gain is 1 / tr(W Pi), W the levels' weights normalised to sum to 1, so the
+    directions its constituents leave. The gain is 1 / tr(W Pi), W the levels' weights normalized to sum to 1, so the
     spread's square is the prior's expected weighted mean square of the effects (their weighted variance: the constant
     is a constituent), as a raw factor's is to within its levels' weights' sum of squares. Without it the spread
     overstates the effects' variance by about L / rank, which inflates the total the prior divides and with it every
@@ -604,7 +604,7 @@ class Projection(NamedTuple):
 
 
 @runtime_checkable
-class Centring(Protocol):
+class Centering(Protocol):
     def projection(self, *, level_of: np.ndarray, rows: Sequence[Mapping[str, str]],
                    constituents: Sequence[np.ndarray]) -> Projection | None:
         """The factor's correlation over its levels in place of the kernels' (None for none): `level_of` each
@@ -615,7 +615,7 @@ class Centring(Protocol):
 
 @dataclass(frozen=True, kw_only=True)
 class Raw:
-    """Centred at zero with no constraint: a joint factor overlaps its constituents' span, the levels exchangeable
+    """Centered at zero with no constraint: a joint factor overlaps its constituents' span, the levels exchangeable
     draws whose average is the constituents' to explain."""
 
     def projection(self, *, level_of: np.ndarray, rows: Sequence[Mapping[str, str]],
@@ -670,14 +670,14 @@ class Orthogonal:
 
 @dataclass(frozen=True, kw_only=True)
 class Factor:
-    """A declared tuple of attributes (spec §2.3): a main factor is a tuple of one, a joint factor of several, centred
+    """A declared tuple of attributes (spec §2.3): a main factor is a tuple of one, a joint factor of several, centered
     at zero with its own spread and no constituents added for it. Its covariance over its levels is the product of
-    its parts' kernels, scaled by its spread, and constrained by its centring (`Raw` or `Orthogonal`)."""
+    its parts' kernels, scaled by its spread, and constrained by its centering (`Raw` or `Orthogonal`)."""
 
     name: str
     parts: tuple[Part | ShiftedPart, ...]
     spread: Spread | GroupedSpread | ScaledSpread | Loading
-    centring: Raw | Orthogonal
+    centering: Raw | Orthogonal
 
     def __post_init__(self) -> None:
         if not self.parts:
@@ -686,7 +686,7 @@ class Factor:
         twice = sorted({n for n in names if names.count(n) > 1})
         if twice:
             raise ValueError(f"factor {self.name!r} names attribute(s) {twice} twice among its parts")
-        if isinstance(self.centring, Orthogonal):
+        if isinstance(self.centering, Orthogonal):
             # Pi is the correlation only where the kernels' product is the identity over the levels and one spread
             # scales every reading; anything else would need Pi K Pi and a spread per group.
             shifted = [p.attribute for p in self.parts if isinstance(p, ShiftedPart)]
@@ -827,8 +827,8 @@ class Composed:
         return self.factor.main
 
     @property
-    def centring(self) -> Raw | Orthogonal:
-        return self.factor.centring
+    def centering(self) -> Raw | Orthogonal:
+        return self.factor.centering
 
     @property
     def hyperparameters(self) -> tuple[str, ...]:
@@ -844,7 +844,7 @@ class Flat:
 
 @dataclass(frozen=True, kw_only=True)
 class Normal:
-    """A normal prior centred at zero with a stated sd (consumer's per-instrument order advantage, N(0, BIAS_SD^2))."""
+    """A normal prior centered at zero with a stated sd (consumer's per-instrument order advantage, N(0, BIAS_SD^2))."""
 
     sd: float
 
@@ -1095,8 +1095,8 @@ class Declarations:
                 known(a, f"factor {f.name!r}'s spread")
             # An orthogonal factor's parts are categorical already: it places only Identity, which refuses an ordered
             # attribute above.
-            if isinstance(f.centring, Orthogonal) and isinstance(f.centring.weights, PerDistinct):
-                known(f.centring.weights.attribute, f"factor {f.name!r}'s weights")
+            if isinstance(f.centering, Orthogonal) and isinstance(f.centering.weights, PerDistinct):
+                known(f.centering.weights.attribute, f"factor {f.name!r}'s weights")
             if isinstance(f.spread, ScaledSpread):
                 try:
                     f.spread.scale.check(attribute[f.spread.scale.attribute].coordinate)

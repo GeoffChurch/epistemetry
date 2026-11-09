@@ -34,12 +34,12 @@ def cat(name: str) -> Categorical:
 
 
 def main(name: str) -> Factor:
-    return Factor(name=name, parts=(Part(attribute=name, kernel=Identity()),), spread=Spread(name=f"{name}_sd"), centring=Raw())
+    return Factor(name=name, parts=(Part(attribute=name, kernel=Identity()),), spread=Spread(name=f"{name}_sd"), centering=Raw())
 
 
 def joint(*names: str) -> Factor:
     return Factor(name=":".join(names), parts=tuple(Part(attribute=n, kernel=Identity()) for n in names),
-                  spread=Spread(name=":".join(names) + "_sd"), centring=Raw())
+                  spread=Spread(name=":".join(names) + "_sd"), centering=Raw())
 
 
 def _consumer(keys: Sequence[str], *, tuples: Sequence[tuple[str, ...]] = (),
@@ -66,7 +66,7 @@ def _records() -> list[dict[str, str]]:
             {"model": "m2", "commit": "c2", "topic": "b2"}]
 
 
-# -- the drop rule (consumer's, then the generalisations) --------------------------------------------------------------
+# -- the drop rule (consumer's, then the generalizations) --------------------------------------------------------------
 
 def test_a_design_leaves_out_what_does_not_vary_among_its_units() -> None:
     d = Design.of(_consumer(("model", "commit", "prompt")), units(_records()[:2]))  # one topic, commit and prompt
@@ -150,7 +150,7 @@ def test_a_duplicate_with_its_own_grouping_is_not_dropped() -> None:
     covariance, so it separates something."""
     grouped = Factor(name="ab_grouped", parts=(Part(attribute="a", kernel=Identity()),
                                                Part(attribute="b", kernel=Identity())),
-                     spread=GroupedSpread(by="c", names=(("1", "s1"), ("2", "s2"), ("3", "s2"))), centring=Raw())
+                     spread=GroupedSpread(by="c", names=(("1", "s1"), ("2", "s2"), ("3", "s2"))), centering=Raw())
     d = Declarations(attributes=(cat("a"), cat("b"), cat("c")), implications=(), nestings=(),
                      factors=(joint("a", "b"), grouped), fixed=(), covariates=())
     rows = [{"a": x, "b": x, "c": x} for x in ("1", "2", "3")]
@@ -162,11 +162,12 @@ def test_factors_whose_sum_is_no_factor_of_their_form_stay_apart() -> None:
     residual factor): merged, the model would lose a dimension. Grouped by an attribute inside the tuple, the groups
     never covary, and the two merge."""
     loaded = tuple(Factor(name=f"latent{k}", parts=(Part(attribute="item", kernel=Identity()),),
-                          spread=Loading(by="instrument", names=(("0", f"l{k}[0]"), ("1", f"l{k}[1]"))), centring=Raw())
+                          spread=Loading(by="instrument", names=(("0", f"l{k}[0]"), ("1", f"l{k}[1]"))),
+                          centering=Raw())
                    for k in range(2))
     grouped = tuple(Factor(name=f"g{k}", parts=(Part(attribute="item", kernel=Identity()),
                                                 Part(attribute="instrument", kernel=Identity())),
-                           spread=GroupedSpread(by="instrument", names=(("0", f"s{k}[0]"), ("1", f"s{k}[1]"))), centring=Raw())
+                           spread=GroupedSpread(by="instrument", names=(("0", f"s{k}[0]"), ("1", f"s{k}[1]"))), centering=Raw())
                     for k in range(2))
     d = Declarations(attributes=(cat("item"), cat("instrument")), implications=(), nestings=(),
                      factors=(*loaded, *grouped), fixed=(), covariates=())
@@ -179,7 +180,7 @@ def size_v(spread: str, *names: str) -> Factor:
     return Factor(name=spread, parts=(*(Part(attribute=n, kernel=Identity()) for n in names),
                                       Part(attribute="size", kernel=SquaredExponential(length="size_length")),
                                       Part(attribute="V", kernel=SquaredExponential(length="v_length"))),
-                  spread=Spread(name=spread), centring=Raw())
+                  spread=Spread(name=spread), centering=Raw())
 
 
 def test_an_ordered_part_with_one_level_drops_out_of_its_tuple_not_the_factor() -> None:
@@ -235,7 +236,7 @@ PARENT = {"cap90": "old_kernel", "cap99": "cap90", "gated": "cap90"}
 def _tree_declarations() -> tuple[Declarations, Tree]:
     tree = Tree(name="arm", source="arm", parent=tuple(PARENT.items()))
     factors = tuple(Factor(name=a, parts=(Part(attribute=a, kernel=Identity()),),
-                           spread=Spread(name="arm_sd" if k == 0 else "shift_sd"), centring=Raw())
+                           spread=Spread(name="arm_sd" if k == 0 else "shift_sd"), centering=Raw())
                     for k, a in enumerate(tree.depths))
     return Declarations(attributes=(Categorical(name="arm", absent=NotApplicable()),), implications=(tree,),
                         nestings=(), factors=factors, fixed=(), covariates=()), tree
@@ -278,7 +279,7 @@ def test_consumers_cell_covariance_is_a_set_of_declarations() -> None:
 
     def factor(name: str, spread: Spread | GroupedSpread, *names: str) -> Factor:
         return Factor(name=name, parts=(*(Part(attribute=n, kernel=Identity()) for n in names), *curve),
-                      spread=spread, centring=Raw())
+                      spread=spread, centering=Raw())
 
     d = Declarations(
         attributes=(Categorical(name="arm", absent=NotApplicable()), cat("venue"), cat("kind"), cat("own"),
@@ -319,7 +320,7 @@ def test_a_spread_grouped_by_the_observation_scales_each_reading() -> None:
                      factors=(Factor(name="draw", parts=(Part(attribute="seed", kernel=Identity()),),
                                      spread=GroupedSpread(by="softening", names=(("softmax", "soft_sd"),
                                                                                  ("shipped", "own_sd"),
-                                                                                 (ABSENT, "external_sd"))), centring=Raw()),),
+                                                                                 (ABSENT, "external_sd"))), centering=Raw()),),
                      fixed=(), covariates=())
     rows = [{"seed": "103", "softening": "softmax"}, {"seed": "103", "softening": "shipped"}, {"seed": "103"},
             {"seed": "104", "softening": "softmax"}]
@@ -341,7 +342,7 @@ def _seed_draw(scale: FinitePoolScale | PowerScale, kernel: FinitePoolNesting | 
                                             Part(attribute="size", kernel=kernel)),
                         spread=ScaledSpread(spread=GroupedSpread(by="own", names=(("own", "own_sd"),
                                                                                   ("baseline", "base_sd"))),
-                                            scale=scale), centring=Raw()),),
+                                            scale=scale), centering=Raw()),),
         fixed=(), covariates=())
 
 
@@ -394,13 +395,13 @@ def test_a_scale_must_suit_its_attribute() -> None:
                      implications=(), nestings=(),
                      factors=(Factor(name="f", parts=(Part(attribute="seed", kernel=Identity()),),
                                      spread=ScaledSpread(spread=Spread(name="s"),
-                                                         scale=FinitePoolScale(attribute="q", pool=1.0)), centring=Raw()),),
+                                                         scale=FinitePoolScale(attribute="q", pool=1.0)), centering=Raw()),),
                      fixed=(), covariates=())
     with pytest.raises(ValueError, match="categorical"):
         Declarations(attributes=(cat("seed"),), implications=(), nestings=(),
                      factors=(Factor(name="f", parts=(Part(attribute="seed", kernel=Identity()),),
                                      spread=ScaledSpread(spread=Spread(name="s"),
-                                                         scale=PowerScale(attribute="seed", exponent="g", at=0.0)), centring=Raw()),),
+                                                         scale=PowerScale(attribute="seed", exponent="g", at=0.0)), centering=Raw()),),
                      fixed=(), covariates=())
 
 
@@ -429,7 +430,8 @@ def test_the_level_restricted_algebra_is_the_dense_one() -> None:
 def test_a_group_the_spread_does_not_name_is_refused() -> None:
     d = Declarations(attributes=(cat("seed"), cat("softening")), implications=(), nestings=(),
                      factors=(Factor(name="draw", parts=(Part(attribute="seed", kernel=Identity()),),
-                                     spread=GroupedSpread(by="softening", names=(("softmax", "s"),)), centring=Raw()),),
+                                     spread=GroupedSpread(by="softening", names=(("softmax", "s"),)),
+                                     centering=Raw()),),
                      fixed=(), covariates=())
     with pytest.raises(ValueError, match="shipped"):
         Design.of(d, units([{"seed": "1", "softening": "softmax"}, {"seed": "2", "softening": "shipped"}]))

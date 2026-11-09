@@ -1,6 +1,6 @@
 """Adaptive inference beside the decisions (docs/superpowers/specs/2026-10-11-decision-layer-design.md §4, step 6):
 the decision record a ledger keeps, audit probabilities, and the active-inference (AIPW) estimator that stays
-unbiased when units are stopped early on a forecast and a randomised share is audited to completion."""
+unbiased when units are stopped early on a forecast and a randomized share is audited to completion."""
 from __future__ import annotations
 
 import math
@@ -57,7 +57,7 @@ def test_active_inference_is_unbiased_where_trusting_the_forecasts_is_not() -> N
     assert 0.93 <= float(np.mean(cover_pop)) <= 0.97, np.mean(cover_pop)
 
 
-def test_active_inference_centres_on_the_campaign_mean() -> None:
+def test_active_inference_centers_on_the_campaign_mean() -> None:
     rng = np.random.default_rng(1)
     n, reps = 300, 3000
     diffs = []

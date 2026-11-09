@@ -1,6 +1,6 @@
 """Deciding what to measure next, and when to stop (docs/superpowers/specs/2026-10-11-decision-layer-design.md §1-2).
 
-TARGETS ARE RISKS ON JOINT DRAWS of the functionals a decision reads (an arm's realised mean, a contrast, a grid
+TARGETS ARE RISKS ON JOINT DRAWS of the functionals a decision reads (an arm's realized mean, a contrast, a grid
 value), vectorized over leading axes: `risk(draws)` takes (..., d, p) and returns (...). An action's VALUE is the
 risk now minus the expected risk after it, from its revision's draws (`epistemetry.stats.belief.Revision`). For a
 Bayesian revision the predictive now is exactly the mixture of the predictives after, so `value` computes the risk
@@ -37,7 +37,7 @@ every valuation, which is what a stopping rule reads and a ledger records. Where
 no valuation: each is computed from its own copy of the generator, made before any is valued.
 
 STOPPING turns evidence into a flat READING and decides from the reading alone (a consumer's
-`consumer/stopping.py`, generalised from value per call to value per unit cost), so a live run and a replay of its
+`consumer/stopping.py`, generalized from value per call to value per unit cost), so a live run and a replay of its
 recorded readings cannot disagree about a rule. Every result-affecting number (price, level, margin, blocks) is
 required.
 """
@@ -308,13 +308,13 @@ class AdoptKeepAskByStake(Recordable, namespace="epistemetry"):
 
 # ---- values --------------------------------------------------------------------------------------------------------
 
-def location_scale(centres: Float[np.ndarray, "o p"], scales: Float[np.ndarray, "o p"],
+def location_scale(centers: Float[np.ndarray, "o p"], scales: Float[np.ndarray, "o p"],
                    inner: Float[np.ndarray, "d p"]) -> Float[np.ndarray, "o d p"]:
     """The draws after of a location-scale revision (`epistemetry.design.calibrate.recalibrated_draws`): outer draw o's
-    are centres[o] + scales[o] * inner, `inner` one set shared by every outer draw."""
-    if scales.shape != centres.shape:
-        raise ValueError(f"scales {scales.shape} must match centres {centres.shape}")
-    return np.asarray(centres[:, None, :] + scales[:, None, :] * inner[None, :, :])
+    are centers[o] + scales[o] * inner, `inner` one set shared by every outer draw."""
+    if scales.shape != centers.shape:
+        raise ValueError(f"scales {scales.shape} must match centers {centers.shape}")
+    return np.asarray(centers[:, None, :] + scales[:, None, :] * inner[None, :, :])
 
 
 @dataclass(frozen=True, kw_only=True)

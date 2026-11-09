@@ -396,7 +396,7 @@ class Along:
 
     def place(self, forecasts: Sequence[Forecast]) -> tuple[Position, ...]:
         levels = [f.attributes[self.coordinate.attribute] for f in forecasts]
-        placement = self.coordinate.place([Placed(level=level, facet=(), series="", centre=math.nan)
+        placement = self.coordinate.place([Placed(level=level, facet=(), series="", center=math.nan)
                                            for level in levels])
         return tuple(Position(x=placement.at[level], level=level) for level in levels)
 
@@ -415,12 +415,12 @@ class Span(NamedTuple):
 
 @dataclass(frozen=True, eq=False, kw_only=True)
 class Shown(ByValue):
-    """A view's reading of some forecasts, on its scale: the point drawn (`y`), the forecast's centre and its
+    """A view's reading of some forecasts, on its scale: the point drawn (`y`), the forecast's center and its
     interval's ends, and the value's own error bar (NaN where there is none, every one for a view that draws no
     point per forecast)."""
 
     y: Float[np.ndarray, "k"]
-    centre: Float[np.ndarray, "k"]
+    center: Float[np.ndarray, "k"]
     lo: Float[np.ndarray, "k"]
     hi: Float[np.ndarray, "k"]
     bar_lo: Float[np.ndarray, "k"]
@@ -547,7 +547,7 @@ class View(Protocol):
 
 def _no_points(k: int) -> Shown:
     none = np.full(k, np.nan)
-    return Shown(y=none, centre=none, lo=none, hi=none, bar_lo=none, bar_hi=none)
+    return Shown(y=none, center=none, lo=none, hi=none, bar_lo=none, bar_hi=none)
 
 
 def _on_z_only(rules: Rules, spelled: str) -> None:
@@ -625,7 +625,7 @@ class Standardized:
         z = scored.z
         none = np.full(z.shape, np.nan)
         return Viewed(positions=self.x.place(kept),
-                      shown=Shown(y=z, centre=np.zeros(z.shape), lo=none, hi=none, bar_lo=none, bar_hi=none),
+                      shown=Shown(y=z, center=np.zeros(z.shape), lo=none, hi=none, bar_lo=none, bar_hi=none),
                       bins=(), groups=())
 
 
@@ -634,7 +634,7 @@ class OnScale:
     """Each value along `x` as a point over its predictive interval at `level`, mean +- q sqrt(var), with its own error
     bar at the same level, value +- q sqrt(measurement_var) (none at 0), q the standard normal's quantile at (1 +
     level) / 2, under a monotone `display` (the slice's, refused unless monotone over the values it carries; a
-    decreasing one swaps the ends). The centre on the display scale is the predictive's median, the transform of a
+    decreasing one swaps the ends). The center on the display scale is the predictive's median, the transform of a
     Gaussian's mean. No rule is drawn on it: its lines are on z."""
 
     x: XAxis
@@ -695,12 +695,12 @@ class OnScale:
         value, mean = scored.value, scored.mean
         half = q * np.sqrt(scored.var)
         own = np.where(scored.measurement_var > 0.0, q * np.sqrt(scored.measurement_var), np.nan)
-        (y, centre, lo, hi, bar_lo, bar_hi), decreasing = carry(
+        (y, center, lo, hi, bar_lo, bar_hi), decreasing = carry(
             self.display, [value, mean, mean - half, mean + half, value - own, value + own])
         if decreasing:
             lo, hi, bar_lo, bar_hi = hi, lo, bar_hi, bar_lo
         return Viewed(positions=self.x.place(kept),
-                      shown=Shown(y=y, centre=centre, lo=lo, hi=hi, bar_lo=bar_lo, bar_hi=bar_hi), bins=(), groups=())
+                      shown=Shown(y=y, center=center, lo=lo, hi=hi, bar_lo=bar_lo, bar_hi=bar_hi), bins=(), groups=())
 
 
 def _check_bins(bins: int, level: float) -> None:
@@ -865,15 +865,15 @@ class Reliability:
 
 #: The table's own columns, after one column per facet and the series.
 _COLUMNS = ("kind", "order", "batch", "x", "level", "value", "mean", "var", "measurement_var", "z", "pit_lo", "pit_hi",
-            "y", "centre", "lo", "hi", "bar_lo", "bar_hi", "window", "rms", "bin", "bin_lo", "bin_hi", "forecasts",
+            "y", "center", "lo", "hi", "bar_lo", "bar_hi", "window", "rms", "bin", "bin_lo", "bin_hi", "forecasts",
             "mass", "ones", "mean_p", "frequency", "flat", "band_lo", "band_hi", "marks", "observation")
 
 
 @dataclass(frozen=True, kw_only=True)
 class Calibration:
-    """What a calibration figure draws: each forecast coloured by its level of `series`, one panel per combination of
+    """What a calibration figure draws: each forecast colored by its level of `series`, one panel per combination of
     the `facets`' levels, those `where` keeps (attribute to the levels kept), under the `view` (with its own x); the
-    series drawn, `order` (the palette's order; None as the slice's) and `references` (grey, outside the palette); and
+    series drawn, `order` (the palette's order; None as the slice's) and `references` (gray, outside the palette); and
     the escalation `rules` drawn, `Surprise` and `CalibrationDrift` (`rules_of`)."""
 
     series: str
@@ -899,7 +899,7 @@ class Calibration:
 class ForecastRow(ByValue):
     """One observation: its panel, series level, place on x (and the level it is read from; NaN and empty for a view
     that draws none along x), arrival order and batch; its value, predictive mean and variance, measurement variance,
-    z and PIT interval; on the view's scale the point drawn, the forecast's centre and interval ends, and the value's
+    z and PIT interval; on the view's scale the point drawn, the forecast's center and interval ends, and the value's
     own error bar (NaN where there is none); its attributes as a label; and the surprise rules met on it (the drift
     rule's verdicts are the running rms's, `RunningRms.marked`). Compared by value, an absent number equal to an
     absent one (`ByValue`)."""
@@ -918,7 +918,7 @@ class ForecastRow(ByValue):
     pit_lo: float
     pit_hi: float
     y: float
-    centre: float
+    center: float
     lo: float
     hi: float
     bar_lo: float
@@ -974,7 +974,7 @@ def drift_note(drift: Drift) -> str:
 
 @dataclass(frozen=True, eq=False, kw_only=True)
 class CalibrationTable(ByValue):
-    """A calibration view's numbers and what they are: the x axis as labelled and spelled, the attributes it was cut
+    """A calibration view's numbers and what they are: the x axis as labeled and spelled, the attributes it was cut
     by, the panels in order, the series in palette order and the references; the view as spelled, its display and y
     label, its fixed band, dashed lines and diagonal, and its notes; how each predictive was read; each rule's record,
     the surprises' lines and the drift drawn (or None); and the rows (each observation by panel and arrival order; the
@@ -1020,7 +1020,7 @@ class CalibrationTable(ByValue):
         refs = f"; references: {', '.join(self.references)}" if self.references else ""
         out = [f"view: {self.view}",
                f"display: {self.display}" + ("" if self.display == "none" else
-                                             " (the centre is the predictive mean carried through it)"),
+                                             " (the center is the predictive mean carried through it)"),
                "z = (value - mean) / sqrt(var + measurement_var): the predictive's moments for an exact measurement, "
                "and the value's own realized error variance; [pit_lo, pit_hi]: the predictive's CDF just below the "
                "value and at it, convolved with that error",
@@ -1043,7 +1043,7 @@ class CalibrationTable(ByValue):
             out.append(({**blank, "kind": "forecast", "order": str(r.order), "batch": r.batch, "x": number_text(r.x),
                         "level": r.level, "value": repr(r.value), "mean": repr(r.mean), "var": repr(r.var),
                         "measurement_var": repr(r.measurement_var), "z": repr(r.z), "pit_lo": repr(r.pit_lo),
-                        "pit_hi": repr(r.pit_hi), "y": number_text(r.y), "centre": number_text(r.centre),
+                        "pit_hi": repr(r.pit_hi), "y": number_text(r.y), "center": number_text(r.center),
                         "lo": number_text(r.lo), "hi": number_text(r.hi), "bar_lo": number_text(r.bar_lo),
                         "bar_hi": number_text(r.bar_hi), "marks": "; ".join(r.marks), "observation": r.label},
                         r.facet, r.series))
@@ -1144,7 +1144,7 @@ def take(source: ForecastSource, spec: Calibration) -> CalibrationTable:
             facet=facet[i], series=series[i], x=at.x, level=at.level, order=f.order, batch=f.batch,
             value=float(scored.value[i]), mean=float(scored.mean[i]), var=float(scored.var[i]),
             measurement_var=float(scored.measurement_var[i]), z=float(z[i]), pit_lo=float(scored.pit_lo[i]),
-            pit_hi=float(scored.pit_hi[i]), y=float(shown.y[i]), centre=float(shown.centre[i]),
+            pit_hi=float(scored.pit_hi[i]), y=float(shown.y[i]), center=float(shown.center[i]),
             lo=float(shown.lo[i]), hi=float(shown.hi[i]), bar_lo=float(shown.bar_lo[i]),
             bar_hi=float(shown.bar_hi[i]), label=", ".join(f"{a}={v}" for a, v in f.attributes.items()),
             marks=tuple(marks[i])))

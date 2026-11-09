@@ -1,15 +1,15 @@
 """The recalibration layer (docs/superpowers/specs/2026-10-11-decision-layer-design.md §1, §3). Its calibration
 utilities, `pit`, `pit_shares` and `held_out_folds`, are model checks and live in `epistemetry.stats.checks`.
 
-A structural core gives each decision functional a centre and a scale; its ERROR SHAPE comes from data. An
-`ErrorPool` holds standardized errors (truth - centre) / scale from held-out groups, keyed by an opaque state (for
+A structural core gives each decision functional a center and a scale; its ERROR SHAPE comes from data. An
+`ErrorPool` holds standardized errors (truth - center) / scale from held-out groups, keyed by an opaque state (for
 a consumer: the step a run sits at); a `RevisionPool` holds what an action of a kind did from a state: the
-centre's standardized move (centre_after - centre_now) / scale_now and the scale ratio scale_after / scale_now. That
+center's standardized move (center_after - center_now) / scale_now and the scale ratio scale_after / scale_now. That
 is calibrated regression (Kuleshov, Fenner, Ermon 2018) at the quantity a decision reads. It exists because a
 Gaussian with the right variance is still miscalibrated when errors are spike-and-slab and shared by a group's
 units (measured on consumer's learning curves; reproduced synthetically in tests/test_calibrate.py).
 
-`recalibrated_draws` produces a location-scale revision's (centres, scales, inner), which
+`recalibrated_draws` produces a location-scale revision's (centers, scales, inner), which
 `epistemetry.design.decide.location_scale` turns into the draws `epistemetry.design.decide.value` reads. Its inner
 errors come from an `ErrorSource`, a Strategy chosen by the caller: an `ErrorPool` draws each functional's errors
 independently, and a `JointErrorPool` draws them coupled, from joint error records (one held-out group's
@@ -65,12 +65,12 @@ class ErrorPool:
     @staticmethod
     def build(rows: Iterable[tuple[Hashable, float, float, float]], *, fallback: Mapping[Hashable, Hashable],
               min_count: int) -> ErrorPool:
-        """From (state, truth, centre, scale) rows of held-out groups."""
+        """From (state, truth, center, scale) rows of held-out groups."""
         acc: dict[Hashable, list[float]] = defaultdict(list)
-        for key, truth, centre, scale in rows:
+        for key, truth, center, scale in rows:
             if not (math.isfinite(scale) and scale > 0):
                 raise ValueError(f"scale must be positive and finite, got {scale} for {key!r}")
-            acc[key].append((truth - centre) / scale)
+            acc[key].append((truth - center) / scale)
         return ErrorPool(errors={k: np.array(v) for k, v in acc.items()}, fallback=dict(fallback), min_count=min_count)
 
     def pool(self, key: Hashable) -> np.ndarray:
@@ -106,12 +106,12 @@ class JointErrorPool:
     @staticmethod
     def build(rows: Iterable[tuple[Hashable, Hashable, float, float, float]], *,
               fallback: Mapping[Hashable, Hashable], min_count: int) -> JointErrorPool:
-        """From (group, state, truth, centre, scale) rows of held-out groups: one record per (group, state)."""
+        """From (group, state, truth, center, scale) rows of held-out groups: one record per (group, state)."""
         acc: dict[Hashable, dict[Hashable, list[float]]] = defaultdict(lambda: defaultdict(list))
-        for group, key, truth, centre, scale in rows:
+        for group, key, truth, center, scale in rows:
             if not (math.isfinite(scale) and scale > 0):
                 raise ValueError(f"scale must be positive and finite, got {scale} for {key!r}")
-            acc[key][group].append((truth - centre) / scale)
+            acc[key][group].append((truth - center) / scale)
         return JointErrorPool(records={k: tuple(np.array(v) for v in groups.values()) for k, groups in acc.items()},
                               fallback=dict(fallback), min_count=min_count)
 
@@ -147,7 +147,7 @@ class JointErrorPool:
 
 @dataclass(frozen=True, kw_only=True)
 class RevisionPool:
-    """Standardized revisions (centre's move, scale ratio) by (state, action kind) key."""
+    """Standardized revisions (center's move, scale ratio) by (state, action kind) key."""
 
     revisions: Mapping[Hashable, np.ndarray]
     fallback: Mapping[Hashable, Hashable]
@@ -156,7 +156,7 @@ class RevisionPool:
     @staticmethod
     def build(rows: Iterable[tuple[Hashable, float, float, float, float]], *,
               fallback: Mapping[Hashable, Hashable], min_count: int) -> RevisionPool:
-        """From (key, centre_now, scale_now, centre_after, scale_after) rows; scale_after 0 is an action that ends
+        """From (key, center_now, scale_now, center_after, scale_after) rows; scale_after 0 is an action that ends
         the uncertainty (a run finished)."""
         acc: dict[Hashable, list[tuple[float, float]]] = defaultdict(list)
         for key, c0, s0, c1, s1 in rows:
@@ -172,19 +172,19 @@ class RevisionPool:
         return pick[:, 0], pick[:, 1]
 
 
-def recalibrated_draws(centre: Float[np.ndarray, "p"], scale: Float[np.ndarray, "p"], *,
+def recalibrated_draws(center: Float[np.ndarray, "p"], scale: Float[np.ndarray, "p"], *,
                        revision_keys: Sequence[Hashable], error_keys: Sequence[Hashable], revisions: RevisionPool,
                        errors: ErrorSource, rng: np.random.Generator, outer: int,
                        inner: int) -> tuple[Float[np.ndarray, "o p"], Float[np.ndarray, "o p"], Float[np.ndarray, "d p"]]:
-    """For each functional j: outer draws of its centre after the action (centre + scale * move) and its scale after
+    """For each functional j: outer draws of its center after the action (center + scale * move) and its scale after
     (scale * ratio) from `revision_keys[j]`'s pool; then one shared set of inner standardized errors from `errors` at
     `error_keys` (the states after the action), independent per functional or coupled, as the source draws them."""
-    p = len(centre)
+    p = len(center)
     if len(scale) != p or len(revision_keys) != p or len(error_keys) != p:
-        raise ValueError("centre, scale, revision_keys and error_keys must have one entry per functional")
-    centres, scales = np.empty((outer, p)), np.empty((outer, p))
+        raise ValueError("center, scale, revision_keys and error_keys must have one entry per functional")
+    centers, scales = np.empty((outer, p)), np.empty((outer, p))
     for j in range(p):
         move, ratio = revisions.draws(revision_keys[j], rng, outer)
-        centres[:, j] = centre[j] + scale[j] * move
+        centers[:, j] = center[j] + scale[j] * move
         scales[:, j] = scale[j] * ratio
-    return centres, scales, errors.inner(error_keys, rng, inner)
+    return centers, scales, errors.inner(error_keys, rng, inner)

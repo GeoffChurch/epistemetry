@@ -219,7 +219,7 @@ class JointDraws(ByValue):
 @dataclass(frozen=True, kw_only=True)
 class Ranks:
     """P(each item holds each rank), from joint draws: rank 1 the largest value when `descending` (which end is best
-    is the reader's, so it is required), `item` the attribute labelling a row."""
+    is the reader's, so it is required), `item` the attribute labeling a row."""
 
     item: str
     descending: bool

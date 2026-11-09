@@ -56,7 +56,7 @@ def _exact(f: int) -> tuple[pf.ScoreScale, ...]:
 def _simulate(rng: np.random.Generator, *, instruments: int, items: int, residual: np.ndarray | None = None
               ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """A clean one-factor panel on instruments' own scales: loadings, noise sds, offsets and scales drawn; returns the
-    scores, the quality, the loadings and noise sds (standardised by each instrument's scale) and the scales."""
+    scores, the quality, the loadings and noise sds (standardized by each instrument's scale) and the scales."""
     lam = rng.uniform(0.5, 1.5, instruments)
     sig = rng.uniform(0.3, 0.9, instruments)
     alpha = rng.normal(0, 2, instruments)
@@ -166,7 +166,7 @@ def _declared(panel: pf.Panel, residual: int) -> tuple[Declarations, list[Observ
     items read with each instrument's signed loading, the offsets flat per instrument."""
     names = [str(f) for f in range(panel.instruments)]
     factors = tuple(Factor(name=f"latent{k}", parts=(Part(attribute="item", kernel=Identity()),),
-                           spread=Loading(by="instrument", names=tuple((g, f"l{k}[{g}]") for g in names)), centring=Raw())
+                           spread=Loading(by="instrument", names=tuple((g, f"l{k}[{g}]") for g in names)), centering=Raw())
                     for k in range(1 + residual))
     d = Declarations(attributes=(Categorical(name="instrument", absent=NotApplicable()),
                                  Categorical(name="item", absent=NotApplicable())),
@@ -253,7 +253,7 @@ def test_the_leave_one_out_conditional_is_the_posterior_without_the_instrument()
     _, mean, cov = _dense(panel, st.loadings, w)
     assert np.allclose(loo.quality, mean[:, 0], rtol=1e-9, atol=1e-11)
     assert np.allclose(loo.quality_variance, cov[:, 0, 0], rtol=1e-9, atol=1e-11)
-    # And a refit's E-step on the panel without g, at the same parameters, standardised as the panel was.
+    # And a refit's E-step on the panel without g, at the same parameters, standardized as the panel was.
     keep = [f for f in range(6) if f != g]
     w_keep = pf._precision(st, panel)[keep]
     post = pf._posterior(pf.without(panel, [g]), y=panel.y[keep], loadings=st.loadings[keep], w=w_keep)
@@ -261,7 +261,7 @@ def test_the_leave_one_out_conditional_is_the_posterior_without_the_instrument()
     assert np.allclose(loo.quality_variance, post.cov[:, 0, 0], rtol=1e-12, atol=1e-13)
     # Its prediction of g's scores: g's own offset and loadings at the fit's, on g's own scale.
     s = panel.scale[g]
-    expected = panel.centre[g] + s * (pf._alpha(fit._post, 6)[0][g] + mean @ st.loadings[g])
+    expected = panel.center[g] + s * (pf._alpha(fit._post, 6)[0][g] + mean @ st.loadings[g])
     assert np.allclose(loo.mean, expected, rtol=1e-10)
 
 
@@ -281,7 +281,7 @@ def test_where_the_em_is_exact_its_objective_never_falls(residual: int) -> None:
 
 def test_the_em_s_mode_is_fit_reml_s() -> None:
     """The one-factor Gaussian model through the general path: loadings as a signed `Loading`, each instrument's noise
-    sd a hyperparameter of a `VarianceFunction`, maximised by `lgm.fit_reml`'s finite-difference L-BFGS-B from a
+    sd a hyperparameter of a `VarianceFunction`, maximized by `lgm.fit_reml`'s finite-difference L-BFGS-B from a
     neutral start. The EM reaches the same restricted likelihood, on the instruments' own scales."""
     rng = np.random.default_rng(11)
     y, *_ = _simulate(rng, instruments=4, items=60)
@@ -788,7 +788,7 @@ def test_a_point_mass_at_a_declared_bound_is_an_interval_and_the_fit_cannot_coll
     top = y[:2] == 0.0
     assert np.all(panel.censored[:2]) and not panel.censored[2:].any()
     assert np.all(np.isinf(panel.upper[:2][top])) and np.all(np.isfinite(panel.upper[:2][~top]))
-    assert np.allclose((panel.lower[:2] * panel.scale[:2, None] + panel.centre[:2, None])[top], -0.5)
+    assert np.allclose((panel.lower[:2] * panel.scale[:2, None] + panel.center[:2, None])[top], -0.5)
     width = (panel.upper[:2] - panel.lower[:2])[~top] * np.repeat(panel.scale[:2], (~top).sum(axis=1))
     assert np.allclose(width, 1.0)
     st = pf._start(panel, FULL)
@@ -916,7 +916,7 @@ def test_scores_outside_their_declared_scale_are_refused() -> None:
     assert panel.censored[0].all() and not panel.censored[1:].any()
 
 
-def test_the_difficulties_are_centred_so_the_noise_and_difficulty_scale_ridge_is_closed() -> None:
+def test_the_difficulties_are_centered_so_the_noise_and_difficulty_scale_ridge_is_closed() -> None:
     """sigma_f^2 c and d_i / c are one model; each step leaves the log difficulties at mean 0 (their prior's), the shift
     in the noise variances, so the EM cannot drift along that ridge (WMT22 en-ru drifted 1,000 steps without it)."""
     rng = np.random.default_rng(31)
@@ -1029,7 +1029,7 @@ def test_a_difficulty_well_above_its_new_mode_lands_on_the_mode_not_far_below_it
     weight = np.array([10.0, 10.0, 31.0, 4.0])
     residual = np.array([0.5, 3.0, 1e-3, 40.0])
     start = np.log(residual / weight) + np.array([3.0, 5.0, 8.0, -2.0])     # far from the modes, both sides
-    new = pf.ItemDifficulty(start_spread=1.0).maximised(pf._Difficulty(log_d=start, sd=1.3, correction=0.0),
+    new = pf.ItemDifficulty(start_spread=1.0).maximized(pf._Difficulty(log_d=start, sd=1.3, correction=0.0),
                                                       weight=weight, residual=residual)
     assert np.allclose(new.log_d, _difficulty_mode(weight, residual, new.sd), atol=1e-6)
 
@@ -1045,7 +1045,7 @@ def test_an_instrument_whose_every_cell_is_contaminated_keeps_a_finite_propensit
     panel = pf.Panel.of(scores=rng.normal(size=(f, n)), covariates=np.zeros((n, 0)), scales=_exact(f))
     r = np.where(np.arange(f)[:, None] == 2, 1.0 - 1e-12, 0.02) * observed
     state = pf._Contamination(a=np.zeros(f), b=np.zeros(n), c=-3.0, sd_a=1.0, sd_b=0.5, r=r, correction=0.0)
-    new = pf.TwoWayContamination(start_rate=0.05, start_spread=1.0).maximised(state, panel=panel, r=r)
+    new = pf.TwoWayContamination(start_rate=0.05, start_spread=1.0).maximized(state, panel=panel, r=r)
     # One M-step is a coordinate sweep: the instruments' effects are their modes given the items' effects and the
     # intercept they were solved against (the state's), at the spread the step chose.
     eta = new.a[:, None] + state.b[None, :] + state.c
@@ -1261,8 +1261,8 @@ def _from_prior(rng: np.random.Generator, *, instruments: int, items: int) -> tu
     pi = 1 / (1 + np.exp(-(s_a * rng.normal(size=f)[:, None] + s_b * rng.normal(size=n)[None, :] + c)))
     marginal = alpha[:, None] + rng.normal(size=(f, n)) * np.sqrt(lam ** 2 + sigma ** 2 * d.mean())[:, None]
     y = np.where(rng.uniform(size=(f, n)) < pi, marginal, y)
-    # The orientation the fit reports: its loadings are on each instrument's standardised scale (each instrument one
-    # vote, whatever its units), so the truth is oriented by the standardised loadings' sum, not the raw loadings'.
+    # The orientation the fit reports: its loadings are on each instrument's standardized scale (each instrument one
+    # vote, whatever its units), so the truth is oriented by the standardized loadings' sum, not the raw loadings'.
     if float((lam / y.std(axis=1)).sum()) < 0:
         q = -q
     return y, q
@@ -1272,7 +1272,7 @@ def _from_prior(rng: np.random.Generator, *, instruments: int, items: int) -> tu
 def test_the_posterior_s_intervals_cover_on_panels_drawn_from_the_prior() -> None:
     """The quality's 90% intervals on 24 small panels drawn from the prior (6 instruments, 30 items), each from a
     posterior that passed the owner's gate (R-hat at most 1.05, bulk ESS at least 100, no divergence): near nominal.
-    Not exactly a simulation-based calibration, since each panel is standardised by its own moments before the prior
+    Not exactly a simulation-based calibration, since each panel is standardized by its own moments before the prior
     reads it, which moves the offsets', loadings' and noise's priors a little and the quality's not at all. The
     chains run in this process, which compiles the sampler once for every panel (all of one shape): 10.5 minutes on
     one core, against 9 on four processes, each of which compiles it again (2026-11-07)."""

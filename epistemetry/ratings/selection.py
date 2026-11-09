@@ -17,7 +17,7 @@ with each pick's rank-one update applied before the next is scored.
 layer (`epistemetry.design.decide`: `kg_star`, `greedy_batch`, the stopping rules) reads it as
 it reads any belief; `level`, `score_after` and `choose` are its variance-reduction policy.
 
-Everything is read at the fit's most plausible spreads (`theta`, `curvature`): the centred effects at the mode
+Everything is read at the fit's most plausible spreads (`theta`, `curvature`): the centered effects at the mode
 and their curvature, read by label through the model's columns (`pairwise.BradleyTerry`).
 
 **New parameters.** A candidate may compare a pair its instrument never compared, an item it
@@ -573,7 +573,7 @@ class Lookahead(Generic[Item, Instrument]):
     horizons: tuple[Horizon, ...]
 
 
-def _normalised(logw: np.ndarray) -> np.ndarray:
+def _normalized(logw: np.ndarray) -> np.ndarray:
     """Weights from log weights along the last axis, each row summing to 1."""
     w = np.exp(logw - logw.max(axis=-1, keepdims=True))
     return np.asarray(w / w.sum(axis=-1, keepdims=True))
@@ -581,7 +581,7 @@ def _normalised(logw: np.ndarray) -> np.ndarray:
 
 def _effective_share(logw: np.ndarray) -> np.ndarray:
     """Kish's effective sample size of each row of weights, as a share of the row's length."""
-    w = _normalised(logw)
+    w = _normalized(logw)
     return np.asarray(1.0 / (np.sum(w * w, axis=-1) * w.shape[-1]))
 
 
@@ -601,7 +601,7 @@ def _loss_after(target: Target[Item, Instrument], x: np.ndarray, logw: np.ndarra
     patterns are ALL of them, each weighted by its predictive probability (the mean over the
     draws of its likelihood). Otherwise they were sampled from the predictive and count
     equally."""
-    losses = target.losses(x, _normalised(logw))
+    losses = target.losses(x, _normalized(logw))
     prob = (np.exp(logw).mean(axis=1) if exact
             else np.full(logw.shape[0], 1.0 / logw.shape[0]))
     return float(prob @ losses), losses, prob
@@ -661,7 +661,7 @@ def value_of_calls(post: Posterior[Item, Instrument], target: Target[Item, Instr
     for _ in range(min(max(horizons), ps.shape[1])):
         rest = [j for j in range(ps.shape[1]) if j not in chosen]
         trial = logw[:, :, None] + loglik[:, :, rest]                         # (M, D, R)
-        w = _normalised(np.moveaxis(trial, 1, 2)).reshape(-1, D)              # (M*R, D)
+        w = _normalized(np.moveaxis(trial, 1, 2)).reshape(-1, D)              # (M*R, D)
         expected = target.losses(x, w).reshape(patterns, len(rest)).mean(axis=0)
         best = int(np.argmin(expected))
         chosen.append(rest[best])
@@ -824,8 +824,8 @@ class PairwiseBelief(Generic[Item, Instrument]):
 
     def draw(self, functionals: Float[np.ndarray, "p n"], rng: np.random.Generator, *,
              draws: int) -> Float[np.ndarray, "d p"]:
-        centre, cov = self.moments(functionals)
-        return gaussian_draw(centre, cov, rng, draws=draws)
+        center, cov = self.moments(functionals)
+        return gaussian_draw(center, cov, rng, draws=draws)
 
     def adds(self, action: np.ndarray) -> bool:
         self._check(action)
@@ -843,7 +843,7 @@ class PairwiseBelief(Generic[Item, Instrument]):
             c = np.asarray(F @ a)
             cov_after = cov_now - c @ np.linalg.solve(np.asarray(xn @ a) + np.eye(len(new)), c.T)
         cov_now, cov_after = (cov_now + cov_now.T) / 2, (cov_after + cov_after.T) / 2
-        return GaussianRevision(centre=np.asarray(F @ self.theta), cov_now=cov_now, cov_after=cov_after,
+        return GaussianRevision(center=np.asarray(F @ self.theta), cov_now=cov_now, cov_after=cov_after,
                                 shift_cov=cov_now - cov_after)
 
     def believe(self, action: np.ndarray) -> PairwiseBelief[Item, Instrument]:

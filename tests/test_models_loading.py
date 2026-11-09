@@ -28,7 +28,7 @@ def _declarations(spread: Loading | GroupedSpread) -> Declarations:
         attributes=(Categorical(name="instrument", absent=NotApplicable()),
                     Categorical(name="item", absent=NotApplicable())),
         implications=(), nestings=(),
-        factors=(Factor(name="quality", parts=(Part(attribute="item", kernel=Identity()),), spread=spread, centring=Raw()),),
+        factors=(Factor(name="quality", parts=(Part(attribute="item", kernel=Identity()),), spread=spread, centering=Raw()),),
         fixed=(FixedEffect(name="offset", columns=PerLevel(attribute="instrument"), prior=Flat()),), covariates=())
 
 
@@ -73,9 +73,9 @@ def test_a_name_is_a_loading_or_a_spread_never_both() -> None:
                         Categorical(name="item", absent=NotApplicable())),
             implications=(), nestings=(),
             factors=(Factor(name="quality", parts=(Part(attribute="item", kernel=Identity()),),
-                            spread=Loading(by="instrument", names=_names("lambda")), centring=Raw()),
+                            spread=Loading(by="instrument", names=_names("lambda")), centering=Raw()),
                      Factor(name="other", parts=(Part(attribute="instrument", kernel=Identity()),),
-                            spread=Spread(name="lambda[a]"), centring=Raw())),
+                            spread=Spread(name="lambda[a]"), centering=Raw())),
             fixed=(), covariates=())
 
 

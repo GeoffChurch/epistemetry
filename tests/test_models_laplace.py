@@ -1,4 +1,4 @@
-"""Mode plus Laplace (step 3's plan, D4; `epistemetry.models.laplace`), checked against the old centred Bradley-Terry
+"""Mode plus Laplace (step 3's plan, D4; `epistemetry.models.laplace`), checked against the old centered Bradley-Terry
 fit's record on the toy stores (`data/pairwise_reference/`): the elimination Strategies agree, the mode at given
 spreads is the old `fit_map`'s, the evidence's gradient is its derivative, and the fit's spreads, effects and
 penalized evidence are the old `fit`'s, the evidence to its stated constants."""
@@ -13,13 +13,13 @@ from scipy.special import gammaln
 
 from epistemetry.models.declarations import Normal
 from epistemetry.models.laplace import (
-    Curvature, Dense, EliminateSmallBlocks, LatentModel, Newton, Optimiser, fit,
+    Curvature, Dense, EliminateSmallBlocks, LatentModel, Newton, Optimizer, fit,
 )
 from epistemetry.models.spread_priors import mode_log_prior
 from tests.bradley_terry_toy import FLOOR, CONSTANTS, TOPIC, model_over, new_to_old, old_layout, recorded, store
 
 NEWTON = Newton(tolerance=1e-20, max_iterations=100)
-OPTIMISER = Optimiser(max_iterations=500, ftol=1e-12, gtol=1e-6)
+OPTIMIZER = Optimizer(max_iterations=500, ftol=1e-12, gtol=1e-6)
 SMALL = EliminateSmallBlocks(max_block=4)
 
 
@@ -39,7 +39,7 @@ def _sigma(model: LatentModel, residual: float, factors: list[float], spreads: l
 def test_small_blocks_are_uncoupled_and_agree_with_dense() -> None:
     """The blocks taken share no verdict and are small; most pair effects are among them (on a store this sparse an
     item's offset under an instrument may read one verdict too, and is taken first where it ties); and the
-    factorisation is `Dense`'s to rounding."""
+    factorization is `Dense`'s to rounding."""
     small = model_of(0)
     blocks, whole_blocks = small.blocks(SMALL), small.blocks(Dense())
     csc = sp.csc_matrix(small.unit)
@@ -66,7 +66,7 @@ def test_small_blocks_are_uncoupled_and_agree_with_dense() -> None:
 
 @pytest.mark.parametrize("seed", [0, 1])
 def test_the_mode_at_given_spreads_is_fit_map_s(seed: int) -> None:
-    """The centred effects at the mode equal the old `fit_map`'s parameters to 1e-8, at the old start's spreads and at
+    """The centered effects at the mode equal the old `fit_map`'s parameters to 1e-8, at the old start's spreads and at
     a second point; the old design's v columns that read no verdict sat at zero."""
     model = model_of(seed)
     cols = new_to_old(model.design, old_layout(seed))
@@ -81,7 +81,7 @@ def test_the_mode_at_given_spreads_is_fit_map_s(seed: int) -> None:
 
 def evidence_constant(model: LatentModel, k: int) -> float:
     """What the new evidence plus the mode prior holds that the old penalized evidence left out: the fixed effects'
-    normalisers, the penalized-complexity prior's log rate per spread, and the joint division's normalisers."""
+    normalizers, the penalized-complexity prior's log rate per spread, and the joint division's normalizers."""
     fixed = -float(np.sum(np.log([p.sd for p in model.design.fixed.priors if isinstance(p, Normal)])))
     n_pc = len(model.spreads) - 1 - k
     division = -2.0 * math.log(CONSTANTS["QUALITY_SPREAD_MODE"]) + (math.log(2.0) + float(gammaln(k)) if k else 0.0)
@@ -113,7 +113,7 @@ def test_the_fit_is_the_old_fit_s(seed: int) -> None:
     constants are added to the old one."""
     model = model_of(seed)
     old = recorded(seed)["fit"]
-    new_fit = fit(model, newton=NEWTON, optimiser=OPTIMISER, elimination=SMALL, start=model.zeros())
+    new_fit = fit(model, newton=NEWTON, optimizer=OPTIMIZER, elimination=SMALL, start=model.zeros())
     want = _sigma(model, old["residual"], old["factors"], old["spreads"])
     assert np.allclose(new_fit.sigma, want, rtol=1e-4, atol=FLOOR * 1e-4)
     new_value = new_fit.log_evidence + mode_log_prior(model.treatments, new_fit.coordinates,

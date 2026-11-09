@@ -111,7 +111,7 @@ def test_z_is_the_value_standardized_by_both_variances() -> None:
     table = take(source, _spec(rules=()))
     assert [r.z for r in table.rows] == [(3.0 - 1.0) / math.sqrt(1.0), (3.0 - 1.0) / math.sqrt(1.0 + 3.0),
                                          (-0.7 - 0.3) / math.sqrt(0.37 + 0.11)]
-    assert [r.y for r in table.rows] == [r.z for r in table.rows] and {r.centre for r in table.rows} == {0.0}
+    assert [r.y for r in table.rows] == [r.z for r in table.rows] and {r.center for r in table.rows} == {0.0}
     assert table.band == (-1.0, 1.0) and table.dashed == (-2.0, 2.0) and table.y_label == "z"
     assert table.predictive == ("GaussianPredictive (exact moments)",)
 
@@ -177,7 +177,7 @@ def test_on_scale_draws_the_predictive_interval_and_the_values_own_error_bar() -
     q = NormalDist().inv_cdf(0.95)
     table = take(source, _spec(view=OnScale(x=Arrival(), level=0.9, display=IDENTITY), rules=()))
     exact, noisy = table.rows
-    assert (exact.y, exact.centre, exact.lo, exact.hi) == (3.0, 1.0, 1.0 - q * 2.0, 1.0 + q * 2.0)
+    assert (exact.y, exact.center, exact.lo, exact.hi) == (3.0, 1.0, 1.0 - q * 2.0, 1.0 + q * 2.0)
     assert math.isnan(exact.bar_lo) and math.isnan(exact.bar_hi)           # a finished run has no error of its own
     assert (noisy.bar_lo, noisy.bar_hi) == (2.0 - q * math.sqrt(2.0), 2.0 + q * math.sqrt(2.0))
     assert noisy.z == (2.0 - 1.5) / math.sqrt(0.5 + 2.0)
@@ -186,7 +186,7 @@ def test_on_scale_draws_the_predictive_interval_and_the_values_own_error_bar() -
                                               display=Display(name="negated", transform=np.negative)),
                                  rules=()))
     for r, n in zip(table.rows, negated.rows, strict=True):
-        assert (n.y, n.centre, n.lo, n.hi) == (-r.y, -r.centre, -r.hi, -r.lo)
+        assert (n.y, n.center, n.lo, n.hi) == (-r.y, -r.center, -r.hi, -r.lo)
     assert (negated.rows[1].bar_lo, negated.rows[1].bar_hi) == (-noisy.bar_hi, -noisy.bar_lo)
     assert negated.y_label == "negated" and negated.display == "negated"
 

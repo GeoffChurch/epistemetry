@@ -3,7 +3,7 @@
 `relational_anomaly` reads each instrument's C x C similarity structure. Most panels a caller has are first-order
 instead: F instruments each scoring the C candidates of N groups (metrics scoring the systems' translations of each
 source segment, judges scoring each document's summaries), an (F, N, C) array of scores on a common scale (each
-instrument standardised over its cells, say). `first_order_anomaly` is that form's reading, step for step the
+instrument standardized over its cells, say). `first_order_anomaly` is that form's reading, step for step the
 relational one's:
 
 - each instrument's reference is the median of the OTHER instruments' scores of each cell (`loo_median`), and its
@@ -99,7 +99,7 @@ def first_order_anomaly(values: Float[np.ndarray, "F N C"], *, scope: Reliabilit
 
 @runtime_checkable
 class TailStatistic(Protocol):
-    """How an instrument's standardised deviations d (N,) become its suspicion, beyond the caller's threshold t."""
+    """How an instrument's standardized deviations d (N,) become its suspicion, beyond the caller's threshold t."""
 
     def suspicion(self, d: np.ndarray, *, threshold: float) -> np.ndarray: ...   # (F, N) -> (F,), NaN-aware
 
@@ -163,14 +163,14 @@ def _bootstrap_variance(values: np.ndarray, reference: np.ndarray, *, resamples:
 
 
 #: The variance components' EM (`_two_way_fit`) stops when no variance moves by more than this, relative, in a step,
-#: or after `_EM_STEPS` steps. Numerical settings of an exact fixed point, not modelling choices.
+#: or after `_EM_STEPS` steps. Numerical settings of an exact fixed point, not modeling choices.
 _EM_TOLERANCE = 1e-10
 _EM_STEPS = 10_000
 
 
 @dataclass(frozen=True, eq=False, kw_only=True)
 class _TwoWay:
-    level: np.ndarray     # (F,) mu_f, generalised least squares
+    level: np.ndarray     # (F,) mu_f, generalized least squares
     group: np.ndarray     # (N,) the BLUP of gamma_g
     group_var: float      # s^2
     heterogeneity: np.ndarray   # (F,) tau_f^2
@@ -179,7 +179,7 @@ class _TwoWay:
 def _two_way_fit(z: np.ndarray, v: np.ndarray, ok: np.ndarray) -> _TwoWay:
     """z_fg = mu_f + gamma_g + delta_fg + e_fg, e ~ N(0, v_fg) known, gamma_g ~ N(0, s^2) a group effect common to every
     instrument, delta_fg ~ N(0, tau_f^2) the instrument's own heterogeneity across groups, mu fixed: the variance
-    components by EM to their maximum-likelihood fixed point, mu by generalised least squares given them, gamma its
+    components by EM to their maximum-likelihood fixed point, mu by generalized least squares given them, gamma its
     BLUP. Given the variances the groups are independent, each group's covariance diag(tau^2 + v) + s^2 11' inverted
     by Sherman-Morrison. Cells not `ok` are missing."""
     F, N = z.shape
@@ -212,7 +212,7 @@ def _two_way_fit(z: np.ndarray, v: np.ndarray, ok: np.ndarray) -> _TwoWay:
 
 def lower_tail(values: Float[np.ndarray, "F N C"], *, resamples: int, seed: int, threshold: float,
                statistic: TailStatistic) -> LowerTail:
-    """The standardised lower tail of each instrument's per-group reliability (this module's docstring).
+    """The standardized lower tail of each instrument's per-group reliability (this module's docstring).
 
     d_fg = (z_fg - level_f - group_g) / sqrt(v_fg): z_fg the Fisher-z correlation of instrument f with the median of
     the others over group g's candidates, v_fg its variance over `resamples` bootstrap resamples of those candidates

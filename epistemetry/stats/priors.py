@@ -8,7 +8,7 @@ without shrinkage.
 
 WHY A PC PRIOR AND NOT EMPIRICAL BAYES for a spread or a pooling strength. consumer found the
 pair-level likelihood nearly flat at about one judgment per pair, so a marginal-likelihood
-estimate sat wherever the optimiser started. The penalized-complexity prior (Simpson et al.,
+estimate sat wherever the optimizer started. The penalized-complexity prior (Simpson et al.,
 2017) shrinks toward the simpler model -- the term absent, a spread of zero -- unless the data
 demand otherwise, and it is set by one statement a reader can check: P(spread > u) = alpha.
 
@@ -43,7 +43,7 @@ PC_RATE = pc_rate(1.0, 0.05)
 def shrink(counts: Real[np.ndarray, "*rows K"], parent: Float[np.ndarray, "*#rows K"],
            strength: float | Float[np.ndarray, "*#rows"]) -> Float[np.ndarray, "*rows K"]:
     """The Dirichlet posterior mean of each row of `counts` toward `parent`:
-    `(counts + strength * parent) / (counts.sum() + strength)`, vectorised over leading axes.
+    `(counts + strength * parent) / (counts.sum() + strength)`, vectorized over leading axes.
 
     `parent` is a distribution over the last axis, broadcast against the rows (one parent for
     every row, or one per row); `strength` is the parent's weight in pseudo-counts, a scalar or

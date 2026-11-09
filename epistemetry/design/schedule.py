@@ -40,7 +40,7 @@ uses says so; its start is the latest of their starts (never before now), and it
 That rule is only right for independent models, so two models naming one resource are refused when composed: coupled
 resources belong to one model. A model's quote and fit are its own admission rule run as a dry run, never
 re-implemented here (`FixedModel`'s are one function, `admits`); the launch check is that rule once more, at launch
-(`admit`), where concurrent deciders are serialised, so a launch refused after a fitting quote is an observation of
+(`admit`), where concurrent deciders are serialized, so a launch refused after a fitting quote is an observation of
 that model (`Refusal`), and its rate a canary, never a solver error. Each model's quoted start is recorded beside the
 start that happened (`StartForecast`), the forecast canary.
 
@@ -52,7 +52,7 @@ picks. A joint solver over every source's statement (the spec's `JointGreedy`) a
 
 THE VALUE OF TIME (the spec's §4) is computed, not assumed: an offer arriving at T is valued on the statement's belief
 with the jobs that land no later than T believed (`Belief.believe`), so a delay costs value only when a related result
-lands first; past the source's required horizon it is worth nothing. Lost steering is not modelled.
+lands first; past the source's required horizon it is worth nothing. Lost steering is not modeled.
 
 Time is one unit throughout, the caller's: moments (`at`, `start`, `arrival`, `horizon`) and run times alike.
 """
@@ -369,7 +369,7 @@ class Statement(ByValue, Recordable, namespace="epistemetry"):
             _finite("a horizon", self.horizon)
         labels = [a.label for a in self.actions]
         if len(set(labels)) != len(labels):
-            raise ValueError(f"each action is labelled once; got {labels}")
+            raise ValueError(f"each action is labeled once; got {labels}")
         if self.functionals.ndim != 2:
             raise ValueError(f"functionals are rows over the belief's parameters, got shape {self.functionals.shape}")
         for take in (*(a.take for a in self.actions), *(u.take for u in self.underway)):
@@ -477,7 +477,7 @@ class Decomposed:
     the statement's horizon an offer is worth nothing. Every valuation of one step reads one set of random numbers
     (each from its own copy of `rng`, which then moves on as `kg_star`'s does), and the stop is read at the target's
     price on the values and the draws of the belief with every pending job believed. `outer`, `inner` and `blocks`
-    are the Monte Carlo sizes of every valuation (`Revision.draws`, `value`). Lost steering is not modelled: the spec
+    are the Monte Carlo sizes of every valuation (`Revision.draws`, `value`). Lost steering is not modeled: the spec
     measures it by replay first."""
 
     models: Composition
@@ -595,7 +595,7 @@ class Admission(Recordable, namespace="epistemetry"):
 
 def admit(plans: Sequence[Plan], *, models: Composition, at: float) -> Admission:
     """Each plan's chosen jobs that start now, in the plans' order and then each plan's, admitted by the models' own
-    rule (`Composition.fits`) beside those admitted before it: the launch check, which serialises deciders that read
+    rule (`Composition.fits`) beside those admitted before it: the launch check, which serializes deciders that read
     one snapshot. A job chosen to wait is not launched. `models` are the models as they are at `at`."""
     launched: list[Chosen] = []
     held: list[Launch] = []

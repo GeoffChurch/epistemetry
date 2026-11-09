@@ -51,7 +51,7 @@ def _old_columns(f: PairwiseFit[str, str]) -> np.ndarray:
 
 
 def test_without_factors_the_fit_is_the_old_fit_s() -> None:
-    """The record the hand-built fit made of this store (`data/no_factor_fit.json`), to the optimiser's tolerance:
+    """The record the hand-built fit made of this store (`data/no_factor_fit.json`), to the optimizer's tolerance:
     the effects and the spreads; the old design's v columns that read no verdict were zero."""
     ref = json.loads(NO_FACTOR_FIT.read_text())
     cs, _ = simulate(np.random.default_rng(11), 10, ((0.3, 0.5, 0), (0.0, 0.0, 1)), 400,
@@ -79,7 +79,7 @@ def test_the_decomposition_checks_itself() -> None:
         Decomposition.categorical(("a",), [{"a": "x"}, {"a": "absent"}])
     with pytest.raises(ValueError, match="may not apply to an item"):
         Decomposition(attributes=(Categorical(name="a", absent=NotApplicable()),), implications=(), nestings=(),
-                      factors=(QualityFactor(name="a", parts=(Part(attribute="a", kernel=Identity()),), centring=Raw()),),
+                      factors=(QualityFactor(name="a", parts=(Part(attribute="a", kernel=Identity()),), centering=Raw()),),
                       levels=({"a": "x"}, {}))
     with pytest.raises(ValueError, match="items"):
         ComparisonData.of(("i0", "i1", "i2"), ("s",), [Comparison(0, 0, 1, 1.0, 0.0, 0.0)],
@@ -168,8 +168,8 @@ def _two_way(levels: list[dict[str, str]], *, implications: tuple[Implied, ...] 
     names = ("a", "b", *implied)
     return Decomposition(attributes=tuple(Categorical(name=n, absent=AbsentLevel()) for n in names),
                          implications=implications, nestings=(),
-                         factors=(*(QualityFactor(name=n, parts=(part(n),), centring=Raw()) for n in names),
-                                  QualityFactor(name="a:b", parts=(part("a"), part("b")), centring=Raw())),
+                         factors=(*(QualityFactor(name=n, parts=(part(n),), centering=Raw()) for n in names),
+                                  QualityFactor(name="a:b", parts=(part("a"), part("b")), centering=Raw())),
                          levels=tuple(levels))
 
 

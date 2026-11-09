@@ -164,7 +164,7 @@ def _measures(n: int, unit: int) -> np.ndarray:
     return np.arange(n) == unit
 
 
-# ---- Decomposed: no behaviour change where there is nothing new to weigh --------------------------------------------
+# ---- Decomposed: no behavior change where there is nothing new to weigh --------------------------------------------
 
 def _units(seed: int, n: int = 5) -> LinearGaussian:
     """n units with a correlated prior, each measured once and with a later forecast (nested in the first) to take."""
@@ -209,7 +209,7 @@ def _anchor_statement(seed: int, target: PricedTarget) -> Statement:
 ])
 def test_decomposed_picks_what_greedy_batch_picks(seed: int, capacity: int, target: PricedTarget) -> None:
     """One action per job, zero prices, no delay and no horizon: the same picks, in the same order, at the same
-    values, on the same random numbers (the no-behaviour-change anchor), valued from the statement's belief."""
+    values, on the same random numbers (the no-behavior-change anchor), valued from the statement's belief."""
     b = _units(seed)
     takes = [np.arange(10) == 5 + u for u in range(5)]
     old = greedy_batch(b, np.eye(5), target, [DecideAction(label=f"u{u}", take=takes[u], cost=COSTS[u])
@@ -250,7 +250,7 @@ def test_a_statement_is_checked_against_its_belief_where_it_is_made() -> None:
     b = _independent([1.0, 1.0])
     with pytest.raises(ValueError, match="mask"):
         _statement(b, [_on_a_card("a", np.ones(3, dtype=bool), 1.0)], functionals=np.eye(2))
-    with pytest.raises(ValueError, match="labelled once"):
+    with pytest.raises(ValueError, match="labeled once"):
         _statement(b, [_on_a_card("a", _measures(2, 0), 1.0), _on_a_card("a", _measures(2, 1), 1.0)],
                    functionals=np.eye(2))
 
@@ -529,7 +529,7 @@ def test_a_launch_is_refused_after_a_fitting_quote_only_when_capacity_changed_be
     assert revive(moved.record()) == moved
 
 
-def test_two_deciders_on_one_snapshot_can_choose_the_last_card_and_the_launch_check_serialises_them() -> None:
+def test_two_deciders_on_one_snapshot_can_choose_the_last_card_and_the_launch_check_serializes_them() -> None:
     """Under `Decomposed` each source solves against the same quotes, so both may choose the one free card; each was
     right about what it saw, and admission launches one and records the other's refusal: an observation, not an
     error."""

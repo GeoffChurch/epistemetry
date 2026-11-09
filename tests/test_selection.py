@@ -65,7 +65,7 @@ def _now(f: PairwiseFit[str, str], target: PercentileVariance[str, str]) -> tupl
 
 
 def _dense(f: PairwiseFit[str, str]) -> np.ndarray:
-    """The centred effects' covariance at the mode, D (J^T W J + Q)^-1 D, from the latent design directly."""
+    """The centered effects' covariance at the mode, D (J^T W J + Q)^-1 D, from the latent design directly."""
     m = f.model.latent
     j = (m.unit @ sp.diags(f.scale)).toarray()
     p = expit(f.mode.eta)
@@ -74,7 +74,7 @@ def _dense(f: PairwiseFit[str, str]) -> np.ndarray:
 
 
 def _row(f: PairwiseFit[str, str], c: Candidate[str, str]) -> np.ndarray:
-    """The candidate's row in the centred effects: its verdict's row of the design compiled with it appended (it
+    """The candidate's row in the centered effects: its verdict's row of the design compiled with it appended (it
     names no new level, so the layout is the fit's)."""
     new = Comparison(0, f.data.items.index(c.first), f.data.items.index(c.second), 1.0, 0.0, 0.0)
     data = ComparisonData.of(f.data.items, f.data.instruments, [*f.data.comparisons, new],
@@ -85,7 +85,7 @@ def _row(f: PairwiseFit[str, str], c: Candidate[str, str]) -> np.ndarray:
 
 
 def _at(f: PairwiseFit[str, str], theta: np.ndarray) -> PairwiseFit[str, str]:
-    """The fit with its centred effects at `theta`, the spreads and curvature held."""
+    """The fit with its centered effects at `theta`, the spreads and curvature held."""
     return dataclasses.replace(f, mode=f.mode._replace(latent=theta / f.scale))
 
 

@@ -1,7 +1,7 @@
 """Readings: what turns a fit into a table's numbers (docs/superpowers/specs/2026-11-08-categories-pit-and-grids.md
 §0), each computed and tested here once rather than per figure. numpy and the standard library only.
 
-- `Marginal`: a belief at units, a centre and an interval each (the slice's intervals read it: `Credible`,
+- `Marginal`: a belief at units, a center and an interval each (the slice's intervals read it: `Credible`,
   `Predictive`, `Observed`, `Estimated`).
 - `Joint`: joint draws of units' values, and the probability of events on them: each unit's rank
   (`rank_probabilities`).
@@ -34,10 +34,10 @@ from epistemetry._values import ByValue
 
 @dataclass(frozen=True, eq=False, kw_only=True)
 class Marginal(ByValue):
-    """An interval's reading of some units, on the model's scale: each one's centre and ends (NaN where there is
+    """An interval's reading of some units, on the model's scale: each one's center and ends (NaN where there is
     none), and a note where the table should say why."""
 
-    centre: Float[np.ndarray, "k"]
+    center: Float[np.ndarray, "k"]
     lo: Float[np.ndarray, "k"]
     hi: Float[np.ndarray, "k"]
     notes: tuple[str, ...]
@@ -128,7 +128,7 @@ def pit_histogram(lo: Float[np.ndarray, "k"], hi: Float[np.ndarray, "k"], *, bin
     """The nonrandomized PIT's histogram over `bins` equal bins of [0, 1] (Czado, Gneiting and Held 2009): each
     forecast's unit mass at its PIT when its interval [lo, hi] has no width, else spread uniformly over it, so the
     histogram is deterministic and its total the forecasts' number. Each bin's band is the central `level` interval of
-    a Binomial(n, 1 / bins) count, the flat height n / bins its centre under calibration."""
+    a Binomial(n, 1 / bins) count, the flat height n / bins its center under calibration."""
     edges = np.linspace(0.0, 1.0, bins + 1)
     mass = np.zeros(bins)
     point = hi <= lo

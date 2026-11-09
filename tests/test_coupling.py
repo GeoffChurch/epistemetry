@@ -13,7 +13,7 @@ from epistemetry.design.calibrate import ErrorPool, JointErrorPool, RevisionPool
 
 
 def _rows(errors_by_group: dict[str, list[float]], *, state: str) -> list[tuple[str, str, float, float, float]]:
-    """(group, state, truth, centre, scale) rows whose standardized errors are the given ones."""
+    """(group, state, truth, center, scale) rows whose standardized errors are the given ones."""
     return [(g, state, e, 0.0, 1.0) for g, es in errors_by_group.items() for e in es]
 
 

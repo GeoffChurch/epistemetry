@@ -38,10 +38,10 @@ GH_X, GH_W = np.polynomial.hermite_e.hermegauss(80)
 GH_W = GH_W / GH_W.sum()
 
 
-def _rev(centre: list[float], var_now: list[float], var_after: list[float]) -> GaussianRevision:
-    c = np.array(centre)
+def _rev(center: list[float], var_now: list[float], var_after: list[float]) -> GaussianRevision:
+    c = np.array(center)
     now, after = np.diag(var_now), np.diag(var_after)
-    return GaussianRevision(centre=c, cov_now=now, cov_after=after, shift_cov=now - after)
+    return GaussianRevision(center=c, cov_now=now, cov_after=after, shift_cov=now - after)
 
 
 def _value(target: DrawTarget, rev: GaussianRevision, seed: int) -> tuple[float, float]:
@@ -284,10 +284,10 @@ def test_kg_star_values_every_action_on_common_random_numbers() -> None:
 def test_a_location_scale_revision_is_valued_as_its_draws() -> None:
     from epistemetry.design.decide import location_scale
     rng = np.random.default_rng(15)
-    centres, scales, inner = rng.normal(size=(40, 3)), rng.uniform(0.5, 2.0, size=(40, 3)), rng.normal(size=(30, 3))
-    after = location_scale(centres, scales, inner)
+    centers, scales, inner = rng.normal(size=(40, 3)), rng.uniform(0.5, 2.0, size=(40, 3)), rng.normal(size=(30, 3))
+    after = location_scale(centers, scales, inner)
     assert after.shape == (40, 30, 3)
-    np.testing.assert_array_equal(after[7, 4], centres[7] + scales[7] * inner[4])
+    np.testing.assert_array_equal(after[7, 4], centers[7] + scales[7] * inner[4])
 
 
 def test_evidence_compares_by_value() -> None:

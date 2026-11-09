@@ -32,7 +32,7 @@ def _complete(n: int, seed: int) -> PairwiseFit[str, str]:
 
 
 def _dense(f: PairwiseFit[str, str]) -> np.ndarray:
-    """The centred effects' covariance at the mode, D (J^T W J + Q)^-1 D, from the latent design directly."""
+    """The centered effects' covariance at the mode, D (J^T W J + Q)^-1 D, from the latent design directly."""
     m = f.model.latent
     j = (m.unit @ sp.diags(f.scale)).toarray()
     p = expit(f.mode.eta)
@@ -41,7 +41,7 @@ def _dense(f: PairwiseFit[str, str]) -> np.ndarray:
 
 
 def _row(f: PairwiseFit[str, str], c: Candidate[str, str]) -> np.ndarray:
-    """The candidate's row in the centred effects: its verdict's row of the design compiled with it added, whose
+    """The candidate's row in the centered effects: its verdict's row of the design compiled with it added, whose
     columns are the fit's (no level is new)."""
     new = Comparison(0, f.data.items.index(c.first), f.data.items.index(c.second), 1.0, 0.0, 0.0)
     data = ComparisonData.of(f.data.items, f.data.instruments, [*f.data.comparisons, new], f.data.decomposition,
@@ -72,8 +72,8 @@ def _conditioned(sigma: np.ndarray, rows: np.ndarray) -> np.ndarray:
 def test_moments_are_the_dense_laplace_posterior() -> None:
     f, b, sigma, _ = _setup()
     F = np.random.default_rng(0).normal(size=(3, f.model.latent.n))
-    centre, cov = b.moments(F)
-    np.testing.assert_allclose(centre, F @ f.theta, atol=1e-10)
+    center, cov = b.moments(F)
+    np.testing.assert_allclose(center, F @ f.theta, atol=1e-10)
     np.testing.assert_allclose(cov, F @ sigma @ F.T, atol=1e-9)
 
 
@@ -93,8 +93,8 @@ def test_believing_a_batch_keeps_the_mean_and_takes_its_covariance_after() -> No
     take = np.zeros(len(scaled), dtype=bool)
     take[[1, 2]] = True
     believed = b.believe(take)
-    centre, cov = believed.moments(F)
-    np.testing.assert_allclose(centre, F @ f.theta, atol=1e-10)
+    center, cov = believed.moments(F)
+    np.testing.assert_allclose(center, F @ f.theta, atol=1e-10)
     np.testing.assert_allclose(cov, b.revise(take, F).cov_after, atol=1e-9)
     assert believed.adds(~take) and not believed.adds(take)
 
@@ -123,10 +123,10 @@ def test_kg_star_values_comparisons_on_the_pairwise_belief() -> None:
         for col, c in row.items():
             F[i, col] = c
     contrast = F[:1] - F[1:]
-    centre, _ = b.moments(contrast)
+    center, _ = b.moments(contrast)
     one = np.arange(len(scaled)) == 0                      # the first candidate compares the first two items
     acts = [Action(label="dear", take=one, cost=2.0), Action(label="cheap", take=one, cost=1.0)]
-    pick, vals = kg_star(b, contrast, LevelSet(threshold=float(centre[0])), acts,
+    pick, vals = kg_star(b, contrast, LevelSet(threshold=float(center[0])), acts,
                          rng=np.random.default_rng(3), outer=400, inner=200, blocks=10)
     assert pick.label == "cheap" and vals[1].value > 4 * vals[1].se
 
@@ -134,8 +134,8 @@ def test_kg_star_values_comparisons_on_the_pairwise_belief() -> None:
 def test_draws_are_the_laplace_belief_s_gaussian() -> None:
     f, b, _, _ = _setup()
     F = np.random.default_rng(5).normal(size=(2, f.model.latent.n))
-    centre, cov = b.moments(F)
+    center, cov = b.moments(F)
     d = b.draw(F, np.random.default_rng(6), draws=200_000)
-    np.testing.assert_allclose(d.mean(0), centre, atol=4 * np.sqrt(np.diag(cov) / 200_000).max())
+    np.testing.assert_allclose(d.mean(0), center, atol=4 * np.sqrt(np.diag(cov) / 200_000).max())
     # a covariance's Monte Carlo error is about sqrt(var_i var_j / draws)
     np.testing.assert_allclose(np.cov(d.T), cov, rtol=0.0, atol=4 * np.diag(cov).max() / np.sqrt(200_000))

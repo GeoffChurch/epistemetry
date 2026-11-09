@@ -156,10 +156,10 @@ def test_a_share_the_data_determine_has_little_prior_mass() -> None:
 
 def test_the_digest_covers_the_factors() -> None:
     data, _ = factor_store(n=100)
-    relabelled = type(data).of(data.items, data.instruments, data.comparisons,
+    relabeled = type(data).of(data.items, data.instruments, data.comparisons,
                                Decomposition.categorical(tuple(f.name for f in data.decomposition.factors), [{**r, "a": "x" + r["a"]} for r in data.decomposition.levels]),
                                instrument_decomposition=data.instrument_decomposition)
-    assert input_digest(data, SMALL, PRIORS) != input_digest(relabelled, SMALL, PRIORS)
+    assert input_digest(data, SMALL, PRIORS) != input_digest(relabeled, SMALL, PRIORS)
     judged = type(data).of(data.items, data.instruments, data.comparisons, data.decomposition,
                            instrument_decomposition=InstrumentDecomposition.pooled_by("judge", ["j0"]))
     assert input_digest(data, SMALL, PRIORS) != input_digest(judged, SMALL, PRIORS)

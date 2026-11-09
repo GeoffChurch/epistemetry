@@ -269,7 +269,7 @@ def test_a_factored_belief_reads_and_conditions_as_the_dense_one_on_the_same_mod
     for take in (_mask(12, 5), _mask(12, 2, 7, 9), _mask(12, 0)):
         assert fac.adds(take) == dense.adds(take)
         r, d = fac.revise(take, F), dense.revise(take, F)
-        for name in ("centre", "cov_now", "cov_after", "shift_cov"):
+        for name in ("center", "cov_now", "cov_after", "shift_cov"):
             np.testing.assert_allclose(getattr(r, name), getattr(d, name), atol=1e-10, err_msg=name)
     fb, db = fac.believe(_mask(12, 5)).believe(_mask(12, 6, 8)), dense.believe(_mask(12, 5)).believe(_mask(12, 6, 8))
     for got, want in zip(fb.moments(F), db.moments(F), strict=True):

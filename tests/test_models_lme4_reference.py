@@ -14,7 +14,7 @@ At lme4's optimum, tight:
 - every level's conditional mode, read off the posterior mean at target units that hold only that level's
   attributes (an absent attribute is a level of its own with no data, so it adds nothing).
 
-From a start of our own, to the optimiser's tolerance: `fit_reml` reaches lme4's REML and its spreads.
+From a start of our own, to the optimizer's tolerance: `fit_reml` reaches lme4's REML and its spreads.
 """
 from __future__ import annotations
 
@@ -81,7 +81,7 @@ def _rows(case: str) -> list[dict[str, str]]:
 def _declarations(groups: Sequence[str], slope: bool) -> Declarations:
     attributes = sorted({a for g in groups for a in g.split(":")})
     factors = tuple(Factor(name=g, parts=tuple(Part(attribute=a, kernel=Identity()) for a in g.split(":")),
-                           spread=Spread(name=spread_name(g)), centring=Raw())
+                           spread=Spread(name=spread_name(g)), centering=Raw())
                     for g in groups)
     fixed = [FixedEffect(name="(Intercept)", columns=Intercept(), prior=Flat())]
     if slope:

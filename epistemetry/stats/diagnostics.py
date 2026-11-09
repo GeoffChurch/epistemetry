@@ -179,7 +179,7 @@ def effective_sample_size(x: np.ndarray) -> np.ndarray:
 
 def bulk_effective_sample_size(x: np.ndarray) -> np.ndarray:
     """The bulk effective sample size alone, of the rank-normalized draws: how well the chains know a quantity's
-    centre and spread, without `effective_sample_size`'s tail term. The full sample for a constant quantity, 0 for a
+    center and spread, without `effective_sample_size`'s tail term. The full sample for a constant quantity, 0 for a
     non-finite one."""
     z, finite = _finite(x)
     return np.asarray(np.where(finite, _ess(_rank_normalized(z)), 0.0)).reshape(x.shape[2:])

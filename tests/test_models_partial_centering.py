@@ -1,6 +1,6 @@
-"""Partial centring (docs/superpowers/specs/2026-11-09-partial-centring.md §5, #19): the density in the partially
-centred coordinates is the non-centred one plus its Jacobian, its gradient is its derivative, the weights centre what
-the data pin and leave non-centred what they barely touch, and (slow) every parametrization samples the same posterior
+"""Partial centering (docs/superpowers/specs/2026-11-09-partial-centring.md §5, #19): the density in the partially
+centered coordinates is the non-centered one plus its Jacobian, its gradient is its derivative, the weights center what
+the data pin and leave non-centered what they barely touch, and (slow) every parametrization samples the same posterior
 and is calibrated."""
 from __future__ import annotations
 
@@ -38,9 +38,9 @@ def _position(target: Target, rng: np.random.Generator) -> np.ndarray:
                            0.5 * rng.standard_normal(target.model.n)])
 
 
-def test_the_log_density_is_the_non_centred_one_plus_the_jacobian() -> None:
-    """At phi, with z = phi / s^w the non-centred position holding the same effects, the log density is the
-    non-centred one at z less sum_j w_j log s_j, the log Jacobian of z -> phi; and the two hold the same effects."""
+def test_the_log_density_is_the_non_centered_one_plus_the_jacobian() -> None:
+    """At phi, with z = phi / s^w the non-centered position holding the same effects, the log density is the
+    non-centered one at z less sum_j w_j log s_j, the log Jacobian of z -> phi; and the two hold the same effects."""
     model = model_over(toy(1))
     rng = np.random.default_rng(3)
     pc, nc = Target(model, _random_weights(model, rng)), Target(model, np.zeros(model.n))
@@ -84,9 +84,9 @@ def items() -> pairwise.BradleyTerry:
     return pairwise.BradleyTerry.of(data, PRIORS)
 
 
-def test_a_column_the_data_pin_is_centred_and_one_they_barely_touch_is_not(items: pairwise.BradleyTerry) -> None:
-    """A group's effect (three items of about 39 judgments each) is mostly centred (0.77 to 0.82); a pair's order
-    effect under one instrument (about one judgment) stays near non-centred; every fixed column is at 0."""
+def test_a_column_the_data_pin_is_centered_and_one_they_barely_touch_is_not(items: pairwise.BradleyTerry) -> None:
+    """A group's effect (three items of about 39 judgments each) is mostly centered (0.77 to 0.82); a pair's order
+    effect under one instrument (about one judgment) stays near non-centered; every fixed column is at 0."""
     model = items.latent
     w = PARTIALLY_CENTERED.settle(model).weights
     group = sorted(items.levels["group"].values())
@@ -97,7 +97,7 @@ def test_a_column_the_data_pin_is_centred_and_one_they_barely_touch_is_not(items
     assert np.all((w >= 0.0) & (w <= 1.0))
 
 
-def test_partial_centring_reports_the_mode_s_time_and_its_weights() -> None:
+def test_partial_centering_reports_the_mode_s_time_and_its_weights() -> None:
     model = model_over(toy(0))
     sampling = Sampling(chains=1, warmup=40, draws=6, target_accept=0.8, max_depth=6,
                         parametrization=PartiallyCentered(fitting=FITTING))
@@ -125,7 +125,7 @@ def _summary(draws: np.ndarray) -> tuple[float, float]:
 @pytest.mark.slow
 def test_every_parametrization_samples_the_same_posterior() -> None:
     """On one store with a pinned factor (twelve items, about 100 judgments each), each spread's and each item's
-    quality's posterior mean partially centred is within 4 combined Monte Carlo standard errors of the non-centred
+    quality's posterior mean partially centered is within 4 combined Monte Carlo standard errors of the non-centered
     sampler's (32 quantities; one exceeds by chance with probability 6.3e-5)."""
     rng = np.random.default_rng(20261109)
     names: tuple[str, ...] = ("a", "b")

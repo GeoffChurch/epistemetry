@@ -55,7 +55,7 @@ or pooled across instruments. On consumer's store a pair is judged about once an
 flat; without a prior the estimates sat wherever the optimizer started (prototype, 2026-09-25). The instrument terms'
 priors are `InstrumentPriors`: a fixed term's sd, and a learned term's spread under a penalized-complexity prior.
 
-**The fit at the mode** (`fit`) maximises the Laplace evidence plus the spreads' prior over the spreads, by
+**The fit at the mode** (`fit`) maximizes the Laplace evidence plus the spreads' prior over the spreads, by
 L-BFGS-B with the exact gradient (`models.laplace`), the latent mode found by Newton at each evaluation. Its settings
 are stated too (`Fitting`).
 
@@ -89,7 +89,7 @@ from epistemetry.models.declarations import (
 )
 from epistemetry.models.declarations import Spread as SpreadName
 from epistemetry.models.kernels import Identity
-from epistemetry.models.laplace import Centring, Curvature, Fitting, LatentModel, Mode
+from epistemetry.models.laplace import Centering, Curvature, Fitting, LatentModel, Mode
 from epistemetry.models.laplace import fit as laplace_fit
 from epistemetry.models.lgm import LEVEL_JOIN, Aliasing, Design, Structure
 from epistemetry.models.likelihoods import BernoulliContrast
@@ -119,7 +119,7 @@ Instrument = TypeVar("Instrument", bound=Hashable)
 Item_co = TypeVar("Item_co", bound=Hashable, covariant=True)
 Instrument_co = TypeVar("Instrument_co", bound=Hashable, covariant=True)
 
-# The declarations' names. Items, instruments and pairs are levelled by index (a pair by its items' indices, low
+# The declarations' names. Items, instruments and pairs are leveled by index (a pair by its items' indices, low
 # first), so a label the caller chose never has to be a string.
 _ITEM, _INSTRUMENT, _PAIR = "item", "instrument", "pair"
 _ORIENTATION, _AFFINITY = "orientation", "affinity"
@@ -183,17 +183,17 @@ def _twice(names: Sequence[str]) -> list[str]:
 class QualityFactor:
     """One factor an item's quality decomposes over: a tuple of the item's attributes (`parts`, one for a main factor,
     several for a joint factor, which the model shrinks toward additivity), its spread `factor_spread(name)`, read as
-    the first item's level minus the second's, centred as `centring` states (`Raw`, or `Orthogonal` over its
+    the first item's level minus the second's, centered as `centering` states (`Raw`, or `Orthogonal` over its
     constituents, weighted `PER_ITEM` for an average over the rated items). The model names the spread, so a caller
     cannot misname it."""
 
     name: str
     parts: tuple[Part | ShiftedPart, ...]
-    centring: Raw | Orthogonal
+    centering: Raw | Orthogonal
 
     def declared(self) -> Composed:
         return Composed(factor=Factor(name=self.name, parts=self.parts, spread=SpreadName(name=factor_spread(self.name)),
-                                      centring=self.centring),
+                                      centering=self.centering),
                         reads=_CONTRAST)
 
 
@@ -282,7 +282,7 @@ class Decomposition:
         """Each name a categorical attribute, absent where an item does not record it, and a main factor of its own."""
         return cls(attributes=tuple(Categorical(name=n, absent=AbsentLevel()) for n in names), implications=(),
                    nestings=(),
-                   factors=tuple(QualityFactor(name=n, parts=(Part(attribute=n, kernel=Identity()),), centring=Raw())
+                   factors=tuple(QualityFactor(name=n, parts=(Part(attribute=n, kernel=Identity()),), centering=Raw())
                                  for n in names),
                    levels=tuple(MappingProxyType(dict(sorted(r.items()))) for r in levels))
 
@@ -439,7 +439,7 @@ class Learned:
     def factors(self, term: InstrumentTerm, side: _Side) -> tuple[Composed, ...]:
         return (Composed(factor=Factor(name=term.name, parts=tuple(Part(attribute=p, kernel=Identity())
                                                                    for p in term.parts),
-                                       spread=SpreadName(name=term_spread(term.name)), centring=Raw()),
+                                       spread=SpreadName(name=term_spread(term.name)), centering=Raw()),
                          reads=(Read(of=Itself(), weight=side.weight),)),)
 
     def fixed(self, term: InstrumentTerm, side: _Side, *, bias_sd: float) -> tuple[FixedEffect, ...]:
@@ -571,7 +571,7 @@ class InstrumentDecomposition:
             raise ValueError(f"a new instrument's levels: {e}") from None
 
     def level_of(self, term: InstrumentTerm, levels: Mapping[str, str]) -> str | None:
-        """The level of `term` an instrument with resolved `levels` holds, labelled as the design labels it (its parts'
+        """The level of `term` an instrument with resolved `levels` holds, labeled as the design labels it (its parts'
         levels joined); None where the term does not apply to it (a part absent under `NotApplicable`)."""
         declarations = self.declarations()
         held = [levels[p] for p in term.parts]
@@ -592,7 +592,7 @@ class InstrumentDecomposition:
     @classmethod
     def independent(cls, n_instruments: int) -> InstrumentDecomposition:
         """Each instrument's order advantage and affinity bonus its own: one `Fixed` term over `INSTRUMENT` for each,
-        named `alpha` and `gamma`, their columns labelled `alpha[instrument=s]` and `gamma[instrument=s*affinity]`."""
+        named `alpha` and `gamma`, their columns labeled `alpha[instrument=s]` and `gamma[instrument=s*affinity]`."""
         return cls(attributes=(), implications=(), nestings=(),
                    order=(InstrumentTerm(name="alpha", parts=(_INSTRUMENT,), effect=Fixed()),),
                    affinity=(InstrumentTerm(name="gamma", parts=(_INSTRUMENT,), effect=Fixed()),),
@@ -696,7 +696,7 @@ def declared_new(data: ComparisonData[Hashable, Instrument], new: Mapping[Instru
 
 def check_candidates(data: ComparisonData[Item, Instrument], candidates: Sequence[Candidate[Item, Instrument]],
                      new: Mapping[Instrument, Mapping[str, str]]) -> None:
-    """Refuse a candidate whose instrument is neither in the data nor declared new: a misspelt instrument would
+    """Refuse a candidate whose instrument is neither in the data nor declared new: a misspelled instrument would
     otherwise come back as a confident-looking 0.5."""
     held = set(data.instruments)
     unknown = sorted({repr(c.instrument) for c in candidates if c.instrument not in held and c.instrument not in new})
@@ -895,7 +895,7 @@ def _sides(instruments: InstrumentDecomposition) -> tuple[tuple[InstrumentTerm, 
 
 def declarations(decomposition: Decomposition, instruments: InstrumentDecomposition, *,
                  bias_sd: float) -> Declarations:
-    """The model's terms as declarations, over `decomposition` and `instruments` (levelled by index)."""
+    """The model's terms as declarations, over `decomposition` and `instruments` (leveled by index)."""
     item = Part(attribute=_ITEM, kernel=Identity())
     instrument = Part(attribute=_INSTRUMENT, kernel=Identity())
     pair = Part(attribute=_PAIR, kernel=Identity())
@@ -909,16 +909,16 @@ def declarations(decomposition: Decomposition, instruments: InstrumentDecomposit
         implications=(*decomposition.implications, *instruments.implications),
         nestings=(*decomposition.nestings, *instruments.nestings),
         factors=(
-            Composed(factor=Factor(name=_EPSILON, parts=(item,), spread=SpreadName(name=RESIDUAL), centring=Raw()),
+            Composed(factor=Factor(name=_EPSILON, parts=(item,), spread=SpreadName(name=RESIDUAL), centering=Raw()),
                      reads=_CONTRAST),
             *quality,
-            Composed(factor=Factor(name="u", parts=(item, instrument), spread=per_instrument(0), centring=Raw()),
+            Composed(factor=Factor(name="u", parts=(item, instrument), spread=per_instrument(0), centering=Raw()),
                      reads=_CONTRAST),
-            Composed(factor=Factor(name="v", parts=(item, instrument), spread=per_instrument(1), centring=Raw()),
+            Composed(factor=Factor(name="v", parts=(item, instrument), spread=per_instrument(1), centering=Raw()),
                      reads=(Read(of=FIRST, weight=Constant(value=1.0)),)),
-            Composed(factor=Factor(name="w", parts=(pair, instrument), spread=per_instrument(2), centring=Raw()),
+            Composed(factor=Factor(name="w", parts=(pair, instrument), spread=per_instrument(2), centering=Raw()),
                      reads=(Read(of=Itself(), weight=ByCovariate(name=_ORIENTATION)),)),
-            Factor(name="z", parts=(pair, instrument), spread=per_instrument(3), centring=Raw()),
+            Factor(name="z", parts=(pair, instrument), spread=per_instrument(3), centering=Raw()),
             *(f for t, side in sides for f in t.effect.factors(t, side)),
         ),
         fixed=tuple(e for t, side in sides for e in t.effect.fixed(t, side, bias_sd=bias_sd)),
@@ -970,7 +970,7 @@ def _instrument_columns(terms: tuple[KeptTerm, ...], instruments: InstrumentDeco
 @dataclass(frozen=True, eq=False, kw_only=True)
 class BradleyTerry:
     """The model over one store: the latent model its declarations compile to, the priors it was stated with, and
-    where each labelled effect sits among the latent columns, by item and instrument index. Read by label, never by
+    where each labeled effect sits among the latent columns, by item and instrument index. Read by label, never by
     block offset: a column's place is the compiled design's business."""
 
     latent: LatentModel
@@ -1153,35 +1153,35 @@ def expected_win(mean: float, variance: float) -> float:
 
 
 @dataclass(frozen=True, eq=False, kw_only=True)
-class CentredCurvature:
-    """The curvature of the centred effects M D x at the mode, with D each column's scale (its spread; 1 for a fixed
-    column), M the centring map (`models.laplace.Centring`) and H the latent field's (`models.laplace.Curvature`):
+class CenteredCurvature:
+    """The curvature of the centered effects M D x at the mode, with D each column's scale (its spread; 1 for a fixed
+    column), M the centering map (`models.laplace.Centering`) and H the latent field's (`models.laplace.Curvature`):
     their covariance is M D H^-1 D M^T, which `solve`, `leverages` and `inverse_diagonal` read."""
 
     curvature: Curvature
     scale: Float[np.ndarray, "n"]
-    centring: Centring
+    centering: Centering
 
     def solve(self, rhs: Float[np.ndarray, "n *k"]) -> Float[np.ndarray, "n *k"]:
         """M D H^-1 D M^T rhs."""
         d = self.scale.reshape(-1, *([1] * (rhs.ndim - 1)))
-        return self.centring.times(d * self.curvature.solve(d * self.centring.transpose(rhs)))
+        return self.centering.times(d * self.curvature.solve(d * self.centering.transpose(rhs)))
 
     def leverages(self, rows: sp.csr_matrix) -> Float[np.ndarray, "m"]:
         """x M D H^-1 D M^T x^T for each row x."""
-        return self.curvature.leverages(sp.csr_matrix(rows @ (self.centring.matrix @ sp.diags(self.scale))))
+        return self.curvature.leverages(sp.csr_matrix(rows @ (self.centering.matrix @ sp.diags(self.scale))))
 
     @cached_property
     def inverse_diagonal(self) -> Float[np.ndarray, "n"]:
         """The covariance's diagonal: scale^2 times H^-1's on an identity column, and on an orthogonal factor's
         columns C exactly, M_C D_C (H^-1)_CC D_C M_C."""
         out = np.asarray(self.scale ** 2 * self.curvature.inverse_diagonal)
-        for cols in self.centring.blocks:
+        for cols in self.centering.blocks:
             unit = np.zeros((len(self.scale), len(cols)))
             unit[cols, np.arange(len(cols))] = 1.0
             d = self.scale[cols]
             inner = d[:, None] * self.curvature.solve(unit)[cols] * d[None, :]
-            pi = self.centring.matrix[cols][:, cols].toarray()
+            pi = self.centering.matrix[cols][:, cols].toarray()
             out[cols] = np.einsum("ij,jk,ik->i", pi, inner, pi)
         return out
 
@@ -1195,7 +1195,7 @@ class _Linear(NamedTuple):
 
 @dataclass(frozen=True, eq=False, kw_only=True)
 class PairwiseFit(Generic[Item, Instrument]):
-    """The fit at the most plausible spreads: the centred effects at the mode (`theta`), their curvature, and the
+    """The fit at the most plausible spreads: the centered effects at the mode (`theta`), their curvature, and the
     spreads, read by label."""
 
     data: ComparisonData[Item, Instrument]
@@ -1210,12 +1210,12 @@ class PairwiseFit(Generic[Item, Instrument]):
 
     @cached_property
     def theta(self) -> Float[np.ndarray, "n"]:
-        """The centred effects at the mode, in the latent model's columns."""
+        """The centered effects at the mode, in the latent model's columns."""
         return self.model.latent.effects(self.sigma, self.mode.latent)
 
     @cached_property
-    def curvature(self) -> CentredCurvature:
-        return CentredCurvature(curvature=self.mode.curvature, scale=self.scale, centring=self.model.latent.centring)
+    def curvature(self) -> CenteredCurvature:
+        return CenteredCurvature(curvature=self.mode.curvature, scale=self.scale, centering=self.model.latent.centering)
 
     @cached_property
     def _item_index(self) -> Mapping[Item, int]:
@@ -1379,7 +1379,7 @@ def fit(data: ComparisonData[Item, Instrument], *, priors: Priors,
     that a cold fit put at 2.06, 15 nats of evidence worse. Between cold fits, `refit_parameters` holds the
     spreads."""
     model = BradleyTerry.of(data, priors)
-    lf = laplace_fit(model.latent, newton=fitting.newton, optimiser=fitting.optimiser,
+    lf = laplace_fit(model.latent, newton=fitting.newton, optimizer=fitting.optimizer,
                      elimination=fitting.elimination, start=model.latent.zeros())
     return PairwiseFit(data=data, model=model, sigma=lf.sigma, mode=lf.mode, evaluations=lf.evaluations)
 

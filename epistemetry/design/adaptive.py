@@ -6,7 +6,7 @@ selection. Two things keep a campaign's numbers honest:
 - **A ledger of decisions** (`Decision`): every action with the menu's valuations, the stop rule's recorded
   reading, the probability the action was taken with (1 for a deterministic choice; the audit coin's probability
   for an audit), the RNG seed and the consumer's state digest. Records are JSON-native; storage is the consumer's.
-- **Randomised audits**: a stopped unit is sent on to completion with a recorded probability. Then the
+- **Randomized audits**: a stopped unit is sent on to completion with a recorded probability. Then the
   active-inference estimator (Zrnic & Candes, ICML 2024; the AIPW form of prediction-powered inference) is unbiased
   for the campaign's mean whatever the forecaster: mean_i [Yhat_i + xi_i (Y_i - Yhat_i) / pi_i].
   `audit_probability` follows their optimal design (pi proportional to the residual sd), divided by the square root
@@ -155,7 +155,7 @@ def normal_mixture_cs(x: Float[np.ndarray, "t"], *, sigma: float, rho: float,
 
 
 def normal_mixture_rho(*, t_star: float, sigma: float, alpha: float) -> float:
-    """The mixture precision that makes `normal_mixture_cs` narrowest after `t_star` observations: the minimiser of
+    """The mixture precision that makes `normal_mixture_cs` narrowest after `t_star` observations: the minimizer of
     (V + rho) log((V + rho) / (rho alpha^2)) at V = t_star sigma^2, unimodal in log rho, by golden-section search."""
     _check_alpha(alpha)
     if not (math.isfinite(t_star) and t_star > 0):

@@ -49,7 +49,7 @@ A = TypeVar("A", contravariant=True)
 
 
 def psd_root(cov: np.ndarray) -> np.ndarray:
-    """L with L L^T = cov: a symmetrised eigendecomposition V sqrt(w), negative eigenvalues clipped, since a shift
+    """L with L L^T = cov: a symmetrized eigendecomposition V sqrt(w), negative eigenvalues clipped, since a shift
     covariance cov_now - cov_after is PSD in exact arithmetic but often low-rank. Its columns go in the order of the
     eigenvalues, so every action's largest shift reads the same random numbers (common random numbers across actions,
     which `kg_star`'s comparisons rest on; the symmetric root V sqrt(w) V^T gives each unit's its own, and is not used
@@ -61,10 +61,10 @@ def psd_root(cov: np.ndarray) -> np.ndarray:
     return np.asarray(V * np.where(sign == 0.0, 1.0, sign) * np.sqrt(np.clip(w, 0.0, None)))
 
 
-def gaussian_draw(centre: Float[np.ndarray, "p"], cov: Float[np.ndarray, "p p"], rng: np.random.Generator, *,
+def gaussian_draw(center: Float[np.ndarray, "p"], cov: Float[np.ndarray, "p p"], rng: np.random.Generator, *,
                   draws: int) -> Float[np.ndarray, "d p"]:
-    """Joint draws of N(centre, cov)."""
-    return np.asarray(centre + rng.standard_normal((draws, len(centre))) @ psd_root(cov).T)
+    """Joint draws of N(center, cov)."""
+    return np.asarray(center + rng.standard_normal((draws, len(center))) @ psd_root(cov).T)
 
 
 class Revision(Protocol):
@@ -81,20 +81,20 @@ class Revision(Protocol):
 
 @dataclass(frozen=True, kw_only=True)
 class GaussianRevision:
-    """What an action does to functionals F of the units: their posterior mean now (`centre`), their covariance now
+    """What an action does to functionals F of the units: their posterior mean now (`center`), their covariance now
     and after, and the covariance of the mean's move (cov_now - cov_after)."""
 
-    centre: Float[np.ndarray, "p"]
+    center: Float[np.ndarray, "p"]
     cov_now: Float[np.ndarray, "p p"]
     cov_after: Float[np.ndarray, "p p"]
     shift_cov: Float[np.ndarray, "p p"]
 
     def draws(self, rng: np.random.Generator, *, outer: int, inner: int) -> Float[np.ndarray, "o d p"]:
         """The mean after moves by N(0, shift_cov), and the error left after is N(0, cov_after), whatever the move."""
-        p = len(self.centre)
+        p = len(self.center)
         z_outer, z_inner = rng.standard_normal((outer, p)), rng.standard_normal((inner, p))
-        centres = self.centre + z_outer @ psd_root(self.shift_cov).T
-        return np.asarray(centres[:, None, :] + (z_inner @ psd_root(self.cov_after).T)[None, :, :])
+        centers = self.center + z_outer @ psd_root(self.shift_cov).T
+        return np.asarray(centers[:, None, :] + (z_inner @ psd_root(self.cov_after).T)[None, :, :])
 
 
 class Belief(Protocol[A]):
@@ -127,7 +127,7 @@ class Belief(Protocol[A]):
 @dataclass(frozen=True, kw_only=True)
 class Representation(Recordable, namespace="epistemetry"):
     """How a belief is held: its `kind` (`"dense"`, `"factored"`), whether it is `exact` (an approximation is a
-    modelling choice that can change the picks, and earns its place by measurement), and its `settings` (an
+    modeling choice that can change the picks, and earns its place by measurement), and its `settings` (an
     approximation's landmarks or draws; an exact one has none)."""
 
     kind: str
@@ -230,8 +230,8 @@ class LinearGaussian(ByValue, Recordable, namespace="epistemetry"):
 
     def draw(self, functionals: Float[np.ndarray, "p n"], rng: np.random.Generator, *,
              draws: int) -> Float[np.ndarray, "d p"]:
-        centre, cov = self.moments(functionals)
-        return gaussian_draw(centre, cov, rng, draws=draws)
+        center, cov = self.moments(functionals)
+        return gaussian_draw(center, cov, rng, draws=draws)
 
     def adds(self, action: np.ndarray) -> bool:
         if action.shape != self.present.shape or action.dtype != np.bool_:
@@ -247,7 +247,7 @@ class LinearGaussian(ByValue, Recordable, namespace="epistemetry"):
         cov_now = F @ now.cov @ F.T
         cov_after = F @ cov_after_units @ F.T
         shift = cov_now - cov_after
-        return GaussianRevision(centre=F @ now.mean, cov_now=(cov_now + cov_now.T) / 2,
+        return GaussianRevision(center=F @ now.mean, cov_now=(cov_now + cov_now.T) / 2,
                                 cov_after=(cov_after + cov_after.T) / 2, shift_cov=(shift + shift.T) / 2)
 
     def predictive(self, action: np.ndarray) -> tuple[Float[np.ndarray, "k"], Float[np.ndarray, "k k"]]:
@@ -366,8 +366,8 @@ class FactoredGaussian(ByValue, Recordable, namespace="epistemetry"):
 
     def draw(self, functionals: Float[np.ndarray, "q p"], rng: np.random.Generator, *,
              draws: int) -> Float[np.ndarray, "d q"]:
-        centre, cov = self.moments(functionals)
-        return gaussian_draw(centre, cov, rng, draws=draws)
+        center, cov = self.moments(functionals)
+        return gaussian_draw(center, cov, rng, draws=draws)
 
     def adds(self, action: np.ndarray) -> bool:
         return bool(self._new(action).any())
@@ -379,13 +379,13 @@ class FactoredGaussian(ByValue, Recordable, namespace="epistemetry"):
         cov_now = F @ self.cov @ F.T
         cov_now = (cov_now + cov_now.T) / 2
         if not new.any():
-            return GaussianRevision(centre=F @ self.mean, cov_now=cov_now, cov_after=cov_now,
+            return GaussianRevision(center=F @ self.mean, cov_now=cov_now, cov_after=cov_now,
                                     shift_cov=np.zeros_like(cov_now))
         CH, S = self._gain(new)
         G = F @ CH
         shift = G @ np.linalg.solve(S, G.T)
         shift = (shift + shift.T) / 2
-        return GaussianRevision(centre=F @ self.mean, cov_now=cov_now, cov_after=cov_now - shift, shift_cov=shift)
+        return GaussianRevision(center=F @ self.mean, cov_now=cov_now, cov_after=cov_now - shift, shift_cov=shift)
 
     def believe(self, action: np.ndarray) -> FactoredGaussian:
         """The latent mean is unchanged (the candidates are taken at their predictive means) and the latent covariance

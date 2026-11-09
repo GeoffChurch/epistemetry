@@ -1,4 +1,4 @@
-"""7e: a factor's main effect with its interactions averaged out, under a named weighting, from either centring."""
+"""7e: a factor's main effect with its interactions averaged out, under a named weighting, from either centering."""
 from __future__ import annotations
 
 import numpy as np
@@ -25,7 +25,7 @@ def _part(name: str) -> Part:
     return Part(attribute=name, kernel=Identity())
 
 
-def _data(centring: Raw | Orthogonal, cells: list[tuple[int, int]] = CELLS,
+def _data(centering: Raw | Orthogonal, cells: list[tuple[int, int]] = CELLS,
           nestings: tuple[Nesting, ...] = ()) -> ComparisonData[str, str]:
     rng = np.random.default_rng(0)
     n = len(cells)
@@ -34,19 +34,19 @@ def _data(centring: Raw | Orthogonal, cells: list[tuple[int, int]] = CELLS,
     decomposition = Decomposition(
         attributes=(Categorical(name="a", absent=AbsentLevel()), Categorical(name="b", absent=AbsentLevel())),
         implications=(), nestings=nestings,
-        factors=(QualityFactor(name="a", parts=(_part("a"),), centring=Raw()),
-                 QualityFactor(name="b", parts=(_part("b"),), centring=Raw()),
-                 QualityFactor(name="a:b", parts=(_part("a"), _part("b")), centring=centring)),
+        factors=(QualityFactor(name="a", parts=(_part("a"),), centering=Raw()),
+                 QualityFactor(name="b", parts=(_part("b"),), centering=Raw()),
+                 QualityFactor(name="a:b", parts=(_part("a"), _part("b")), centering=centering)),
         levels=tuple({"a": f"a{i}", "b": f"b{j}"} for i, j in cells))
     return ComparisonData.of([f"i{t}" for t in range(n)], ["s0", "s1"], cs, decomposition, instrument_decomposition=InstrumentDecomposition.independent(2))
 
 
 def _posterior(data: ComparisonData[str, str], *, seed: int, spread: float = 1.0) -> Posterior[str, str]:
-    """A posterior whose draws are arbitrary centred effects: every column at random, put through the centring map, so
+    """A posterior whose draws are arbitrary centered effects: every column at random, put through the centering map, so
     an orthogonal factor's draws hold its constraints exactly; the spreads at random, or `a:b`'s at `spread` times."""
     model = BradleyTerry.of(data, PRIORS)
     rng = np.random.default_rng(seed)
-    effects = model.latent.centring.apply(rng.normal(0.0, 1.0, (DRAWS, model.latent.n)))
+    effects = model.latent.centering.apply(rng.normal(0.0, 1.0, (DRAWS, model.latent.n)))
     spreads = rng.uniform(0.5, 1.5, (DRAWS, len(model.latent.spreads)))
     spreads[:, model.spread_index(model.factor_spread("a:b"))] *= spread
     coordinates = rng.normal(0.0, 1.0, (DRAWS, len(model.latent.treatments.coordinates)))   # read by no main effect
@@ -74,7 +74,7 @@ def test_over_the_rated_items_it_is_each_level_s_mean_quality_of_those_two_facto
     assert np.allclose(m, want, atol=1e-12)
 
 
-def test_under_orthogonal_interactions_it_is_the_factor_s_own_effects_centred() -> None:
+def test_under_orthogonal_interactions_it_is_the_factor_s_own_effects_centered() -> None:
     """The interactions average to zero over each level of a among the rated items, so nothing of them is left."""
     post = _posterior(_data(Orthogonal(weights=PER_ITEM)), seed=2)
     labels, alpha = post.effect_draws("a")

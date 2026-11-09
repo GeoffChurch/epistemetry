@@ -7,7 +7,7 @@ attribute name to level; its belief over them (`UnitBelief`: `Moments` for a Gau
 `epistemetry.stats.belief.Belief.moments`, or `Draws`, its draws' quantiles), or each unit's estimate and its
 standard error (`Estimates`, a Monte Carlo value's), or none for data only; and its observations, each a unit, a value
 and its own attributes (the seed). A spec (`Slice`) names the x attribute and its coordinate (`Log2`, `Linear` for a
-number; `Ordinal`, `Nominal` for levels in an order or none; `Sorted`, levels in the order of their own centres), the
+number; `Ordinal`, `Nominal` for levels in an order or none; `Sorted`, levels in the order of their own centers), the
 series attribute, the facets (one panel per combination of their levels), the filters, the interval (`Credible`,
 `Predictive`, `Observed`, `Estimated`: a Strategy, never defaulted, since each answers its own question, each reading
 only its own kind of source), the display transform, and the series to draw in palette order. `take` reads the table
@@ -18,11 +18,11 @@ belief like any other (`moments` on its row) and marked unmeasured (`Line.measur
 model's extrapolation apart from what was measured (the spec's §6.3). A cell two units share (an attribute neither
 faceted nor filtered that varies) is refused, naming the attribute, rather than drawn twice.
 
-The display transform is applied last, to the centre, the interval's ends and the points. It must be monotone over
+The display transform is applied last, to the center, the interval's ends and the points. It must be monotone over
 the values it carries, or an interval's ends would not map to an interval's (a decreasing one swaps them); the line is
-then the transform of the centre on the model's scale, a Gaussian's median rather than its mean, and the table
-records both the transform's name and what its centre is. A categorical x is placed after it, so `Sorted` orders the
-levels by the centres the table holds, and the table records the order its levels were placed in.
+then the transform of the center on the model's scale, a Gaussian's median rather than its mean, and the table
+records both the transform's name and what its center is. A categorical x is placed after it, so `Sorted` orders the
+levels by the centers the table holds, and the table records the order its levels were placed in.
 """
 from __future__ import annotations
 
@@ -115,14 +115,14 @@ class Estimates(ByValue):
     estimate and its standard error per unit, a Monte Carlo value's (`design.kg_star`'s `Valuation`, value and
     standard error), read by `Estimated` and by no belief's interval."""
 
-    centre: Float[np.ndarray, "u"]
+    center: Float[np.ndarray, "u"]
     se: Float[np.ndarray, "u"]
 
     def __post_init__(self) -> None:
-        if self.centre.ndim != 1 or self.se.shape != self.centre.shape:
-            raise ValueError(f"one estimate and one standard error per unit: centre {self.centre.shape}, se "
+        if self.center.ndim != 1 or self.se.shape != self.center.shape:
+            raise ValueError(f"one estimate and one standard error per unit: center {self.center.shape}, se "
                              f"{self.se.shape}")
-        if not (np.all(np.isfinite(self.centre)) and np.all(np.isfinite(self.se) & (self.se >= 0))):
+        if not (np.all(np.isfinite(self.center)) and np.all(np.isfinite(self.se) & (self.se >= 0))):
             raise ValueError("every estimate is finite and every standard error finite and non-negative")
 
 
@@ -165,12 +165,12 @@ class Source:
 # ---------------------------------------------------------------------------------------------------------------------
 
 class Placed(NamedTuple):
-    """A kept unit as its x level is placed: the level, its panel and series, and its centre on the display scale."""
+    """A kept unit as its x level is placed: the level, its panel and series, and its center on the display scale."""
 
     level: str
     facet: tuple[str, ...]
     series: str
-    centre: float
+    center: float
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -199,7 +199,7 @@ class Coordinate(Protocol):
     def nominal(self) -> bool: ...
 
     def place(self, cells: Sequence[Placed]) -> Placement:
-        """Each level of `cells` placed, the cells being every kept unit's (or forecast's) with its centre."""
+        """Each level of `cells` placed, the cells being every kept unit's (or forecast's) with its center."""
         ...
 
 
@@ -320,9 +320,9 @@ class Nominal:
 
 @dataclass(frozen=True, kw_only=True)
 class Sorted:
-    """A nominal coordinate in the order of the table's own centres (on the display scale), `descending` from the
+    """A nominal coordinate in the order of the table's own centers (on the display scale), `descending` from the
     largest or not: which end is best is the reader's, so it is required. Refused unless the slice has one panel and
-    each level one line, since otherwise a level's centre names several numbers."""
+    each level one line, since otherwise a level's center names several numbers."""
 
     attribute: str
     descending: bool
@@ -336,23 +336,23 @@ class Sorted:
         return True
 
     def place(self, cells: Sequence[Placed]) -> Placement:
-        missing = natural(c.level for c in cells if not math.isfinite(c.centre))
+        missing = natural(c.level for c in cells if not math.isfinite(c.center))
         if missing:
-            raise ValueError(f"{self.spelled} orders the levels by their centres, and {missing} have none")
+            raise ValueError(f"{self.spelled} orders the levels by their centers, and {missing} have none")
         panels = {c.facet for c in cells}
         if len(panels) > 1:
-            raise ValueError(f"{self.spelled} orders the levels by their centres, and with {len(panels)} panels a "
-                             f"level's centre is several numbers: filter to one panel")
+            raise ValueError(f"{self.spelled} orders the levels by their centers, and with {len(panels)} panels a "
+                             f"level's center is several numbers: filter to one panel")
         counts: dict[str, int] = {}
         for c in cells:
             counts[c.level] = counts.get(c.level, 0) + 1
         shared = natural(level for level, n in counts.items() if n > 1)
         if shared:
-            raise ValueError(f"{self.spelled} orders the levels by their centres, and {shared} each have several "
+            raise ValueError(f"{self.spelled} orders the levels by their centers, and {shared} each have several "
                              f"lines (series or references): filter to one line per level")
-        centre = {c.level: c.centre for c in cells}
-        placed = tuple(sorted(natural(centre), key=lambda level: -centre[level] if self.descending else
-                              centre[level]))
+        center = {c.level: c.center for c in cells}
+        placed = tuple(sorted(natural(center), key=lambda level: -center[level] if self.descending else
+                              center[level]))
         return Placement(at={level: float(i) for i, level in enumerate(placed)}, order=placed)
 
 
@@ -365,7 +365,7 @@ class Interval(Protocol):
         ...
 
     @property
-    def centre(self) -> str:
+    def center(self) -> str:
         """What the line is, in words, for the table's header."""
         ...
 
@@ -392,7 +392,7 @@ def _believed(source: SliceSource, units: np.ndarray, *, level: float, predictiv
         raise ValueError(f"{spelled} reads a belief (Moments or Draws), and this source gives Estimates (an estimate "
                          f"and its standard error per unit): draw it with estimated:<level>")
     q = belief.quantiles((0.5, (1 - level) / 2, (1 + level) / 2), predictive=predictive)[units]
-    return Marginal(centre=q[:, 0], lo=q[:, 1], hi=q[:, 2], notes=("",) * len(units))
+    return Marginal(center=q[:, 0], lo=q[:, 1], hi=q[:, 2], notes=("",) * len(units))
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -409,7 +409,7 @@ class Credible:
         return f"credible:{self.level:g}"
 
     @property
-    def centre(self) -> str:
+    def center(self) -> str:
         return "posterior median"
 
     @property
@@ -434,7 +434,7 @@ class Predictive:
         return f"predictive:{self.level:g}"
 
     @property
-    def centre(self) -> str:
+    def center(self) -> str:
         return "posterior median"
 
     @property
@@ -447,7 +447,7 @@ class Predictive:
 
 @dataclass(frozen=True, kw_only=True)
 class Estimated:
-    """Each unit's estimate with its standard error (a source's `Estimates`): centre +- q se, q the standard normal's
+    """Each unit's estimate with its standard error (a source's `Estimates`): center +- q se, q the standard normal's
     quantile at (1 + level) / 2. An interval of Monte Carlo error, not of a belief, so it reads no belief."""
 
     level: float
@@ -460,7 +460,7 @@ class Estimated:
         return f"estimated:{self.level:g}"
 
     @property
-    def centre(self) -> str:
+    def center(self) -> str:
         return "estimate"
 
     @property
@@ -474,11 +474,11 @@ class Estimated:
             raise ValueError(f"{self.spelled} reads Estimates (an estimate and its standard error per unit), and this "
                              f"source gives {gives}: draw a belief with credible:<level> or predictive:<level>, data "
                              f"with observed:<level>")
-        if len(estimates.centre) != len(source.units):
-            raise ValueError(f"the source has {len(source.units)} units and {len(estimates.centre)} estimates")
+        if len(estimates.center) != len(source.units):
+            raise ValueError(f"the source has {len(source.units)} units and {len(estimates.center)} estimates")
         q = NormalDist().inv_cdf((1 + self.level) / 2)
-        centre, se = estimates.centre[units], estimates.se[units]
-        return Marginal(centre=centre, lo=centre - q * se, hi=centre + q * se, notes=("",) * len(units))
+        center, se = estimates.center[units], estimates.se[units]
+        return Marginal(center=center, lo=center - q * se, hi=center + q * se, notes=("",) * len(units))
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -496,7 +496,7 @@ class Observed:
         return f"observed:{self.level:g}"
 
     @property
-    def centre(self) -> str:
+    def center(self) -> str:
         return "mean of the observations"
 
     @property
@@ -509,11 +509,11 @@ class Observed:
             if o.unit in by_unit:
                 by_unit[o.unit].append(o.value)
         read = [self._of(np.array(by_unit[int(u)])) for u in units]
-        return Marginal(centre=np.array([r[0] for r in read]), lo=np.array([r[1] for r in read]),
+        return Marginal(center=np.array([r[0] for r in read]), lo=np.array([r[1] for r in read]),
                     hi=np.array([r[2] for r in read]), notes=tuple(r[3] for r in read))
 
     def _of(self, v: np.ndarray) -> tuple[float, float, float, str]:
-        """One unit's centre, ends and note from its observations' values."""
+        """One unit's center, ends and note from its observations' values."""
         if len(v) == 0:
             return math.nan, math.nan, math.nan, "no observation"
         m = float(v.mean())
@@ -540,7 +540,7 @@ IDENTITY = Display(name="identity", transform=_identity)
 
 
 #: The table's own columns, after one column per facet, the series and the x attribute.
-_COLUMNS = ("kind", "coordinate", "centre", "lo", "hi", "value", "measured", "note", "observation")
+_COLUMNS = ("kind", "coordinate", "center", "lo", "hi", "value", "measured", "note", "observation")
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -549,7 +549,7 @@ class Slice:
     combination of the `facets`' levels, the units whose levels `where` keeps (attribute to the levels kept), the
     `interval`, the `display` transform, and the series drawn, `order` (the palette's order; None for every level
     `where` keeps of the series attribute, or else every level among the source's units, sorted) and `references`
-    (drawn dashed and grey, outside the palette)."""
+    (drawn dashed and gray, outside the palette)."""
 
     x: Coordinate
     series: str
@@ -599,14 +599,14 @@ def check_palette(levels: Sequence[str]) -> None:
 @dataclass(frozen=True, kw_only=True)
 class Line:
     """One unit's cell of a series: its panel (the facets' levels), series level, x level and coordinate, the
-    centre and the interval's ends on the display scale (NaN where there is none), whether any observation measured
+    center and the interval's ends on the display scale (NaN where there is none), whether any observation measured
     it, and a note."""
 
     facet: tuple[str, ...]
     series: str
     level: str
     x: float
-    centre: float
+    center: float
     lo: float
     hi: float
     measured: bool
@@ -615,7 +615,7 @@ class Line:
 
 @dataclass(frozen=True, kw_only=True)
 class Point:
-    """One observation of a drawn unit, on the display scale, labelled by its own attributes."""
+    """One observation of a drawn unit, on the display scale, labeled by its own attributes."""
 
     facet: tuple[str, ...]
     series: str
@@ -630,7 +630,7 @@ class SliceTable:
     """A slice's numbers and what they are: the x attribute, its coordinate as spelled, whether it is nominal (drawn
     down the page, no line between levels) and the order its levels were placed in (None for a number's), the
     attributes it was cut by, the panels in order, the series levels in palette order and the references, the
-    interval and display as spelled, what the centre is, and the rows (lines by panel, series and x; points
+    interval and display as spelled, what the center is, and the rows (lines by panel, series and x; points
     likewise)."""
 
     x: str
@@ -644,7 +644,7 @@ class SliceTable:
     references: tuple[str, ...]
     interval: str
     display: str
-    centre: str
+    center: str
     lines: tuple[Line, ...]
     points: tuple[Point, ...]
 
@@ -663,7 +663,7 @@ class SliceTable:
         refs = f"; references: {', '.join(self.references)}" if self.references else ""
         order = "" if self.levels is None else f" (order: {', '.join(self.levels)})"
         return (f"interval: {self.interval}",
-                f"display: {self.display} (the centre is the {self.centre}, carried through it)",
+                f"display: {self.display} (the center is the {self.center}, carried through it)",
                 f"x: {self.coordinate}{order}",
                 f"series: {self.series} (order: {', '.join(self.order)}{refs})",
                 f"facets: {', '.join(self.facets) or 'none'}")
@@ -673,7 +673,7 @@ class SliceTable:
         page's table view shows, so the two cannot differ."""
         out = []
         for ln in self.lines:
-            out.append((*ln.facet, ln.series, ln.level, "line", repr(ln.x), number_text(ln.centre),
+            out.append((*ln.facet, ln.series, ln.level, "line", repr(ln.x), number_text(ln.center),
                         number_text(ln.lo), number_text(ln.hi), "", str(ln.measured), ln.note, ""))
         for p in self.points:
             out.append((*p.facet, p.series, p.level, "point", repr(p.x), "", "", "", number_text(p.value), "", "",
@@ -699,7 +699,7 @@ def series_order(levels: Iterable[str], *, series: str, where: Mapping[str, tupl
                  order: tuple[str, ...] | None, references: tuple[str, ...]) -> tuple[str, ...]:
     """The series drawn in the palette, in its order: `order` when given, else the levels `where` keeps of the
     `series` attribute, as listed, or else every level among `levels` (the source's), sorted; references apart. By
-    the series attribute alone, so a level keeps its colour whatever the other filters keep."""
+    the series attribute alone, so a level keeps its color whatever the other filters keep."""
     if order is not None:
         return order
     if series in where:
@@ -749,10 +749,10 @@ def carry(display: Display, arrays: Sequence[np.ndarray]) -> Carried:
 
 def _display(spec: Display, band: Marginal, points: np.ndarray) -> tuple[Marginal, np.ndarray]:
     """The band and points carried to the display scale (`carry`), a decreasing transform's ends swapped."""
-    (centre, lo, hi, shown), decreasing = carry(spec, [band.centre, band.lo, band.hi, points])
+    (center, lo, hi, shown), decreasing = carry(spec, [band.center, band.lo, band.hi, points])
     if decreasing:
         lo, hi = hi, lo
-    return Marginal(centre=centre, lo=lo, hi=hi, notes=band.notes), shown
+    return Marginal(center=center, lo=lo, hi=hi, notes=band.notes), shown
 
 
 def take(source: SliceSource, spec: Slice) -> SliceTable:
@@ -798,7 +798,7 @@ def take(source: SliceSource, spec: Slice) -> SliceTable:
     panel_rank = {f: i for i, f in enumerate(panels)}
     position = {k: i for i, k in enumerate(keep)}
     placement = spec.x.place([Placed(level=units[k][spec.x.attribute], facet=tuple(units[k][a] for a in spec.facets),
-                                     series=units[k][spec.series], centre=float(band.centre[position[k]]))
+                                     series=units[k][spec.series], center=float(band.center[position[k]]))
                               for k in keep])
 
     def where_in(k: int) -> tuple[tuple[str, ...], str, str, float]:
@@ -814,7 +814,7 @@ def take(source: SliceSource, spec: Slice) -> SliceTable:
     for k in sorted(keep, key=sort_key):
         facet, series, level, x = where_in(k)
         i = position[k]
-        lines.append(Line(facet=facet, series=series, level=level, x=x, centre=float(band.centre[i]),
+        lines.append(Line(facet=facet, series=series, level=level, x=x, center=float(band.center[i]),
                           lo=float(band.lo[i]), hi=float(band.hi[i]),
                           measured=k in measured or not spec.interval.extrapolates, note=band.notes[i]))
     points = []
@@ -825,4 +825,4 @@ def take(source: SliceSource, spec: Slice) -> SliceTable:
     return SliceTable(x=spec.x.attribute, coordinate=spec.x.spelled, nominal=spec.x.nominal, levels=placement.order,
                       series=spec.series, facets=spec.facets, panels=tuple(panels), order=order,
                       references=spec.references, interval=spec.interval.spelled, display=spec.display.name,
-                      centre=spec.interval.centre, lines=tuple(lines), points=tuple(points))
+                      center=spec.interval.center, lines=tuple(lines), points=tuple(points))

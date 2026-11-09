@@ -241,9 +241,9 @@ def outcome(before: LinearGaussian, after: LinearGaussian, take: np.ndarray, *,
     # one-draw sets is not portable across targets): the share agreeing with the decision.
     per_draw = np.stack([np.asarray(target.decide(d_before[i:i + 1])) for i in range(len(d_before))])
     revision = before.revise(take, functionals)
-    p = len(revision.centre)
+    p = len(revision.center)
     spread = rng.standard_normal((draws, p)) @ psd_root(revision.cov_after).T
-    means = revision.centre + rng.standard_normal((outer, p)) @ psd_root(revision.shift_cov).T
+    means = revision.center + rng.standard_normal((outer, p)) @ psd_root(revision.shift_cov).T
     mean_after, _ = after.moments(functionals)
     # One outcome at a time: an (outer, draws, p) array of them all can outgrow a small job's memory.
     predicted = np.array([float(target.risk(m + spread)) for m in means])

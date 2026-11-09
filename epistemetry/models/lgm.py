@@ -8,7 +8,7 @@ factor at one level, scaled by the spread its group names, or not at all where t
 absent under `NotApplicable`); the observation's reading is its rows' readings summed with their weights
 (`CompiledFactor.observed`). The exact Gaussian Strategy reads plain factors only.
 
-**Centring** (E10): a factor declared `Orthogonal` has its effects constrained to average to zero over each of its
+**Centering** (E10): a factor declared `Orthogonal` has its effects constrained to average to zero over each of its
 constituents' levels, its correlation over its levels gain times Pi (`declarations.Projection`), set once the factors
 are compiled; a `Raw` one has none.
 
@@ -213,7 +213,7 @@ class CompiledFactor:
     scale_at: Float[np.ndarray, "S"]             #: the distinct coordinates the scale reads
     scale_of: Int[np.ndarray, "n"]               #: each row's in `scale_at`, -1 where it does not apply
     composition: Own | Readings                  #: how its rows make the observations' readings
-    centring: Raw | Orthogonal                   #: as declared
+    centering: Raw | Orthogonal                   #: as declared
     #: An orthogonal factor's correlation over its levels (`declarations.Projection`: gain times Pi), in place of the
     #: kernels' identity; None for a raw one. Set by `Design.of`, which knows its constituents.
     projection: Projection | None
@@ -287,7 +287,7 @@ class CompiledFactor:
 
     def observed(self, theta: Mapping[str, float]) -> sp.csr_matrix:
         """J_F, the observations by the levels: each observation's rows' readings summed with their weights, a level
-        two of its rows read with opposite weights cancelling (an attribute level both items of a verdict share)."""
+        two of its rows read with opposite weights canceling (an attribute level both items of a verdict share)."""
         on = np.flatnonzero(self.level_of >= 0)
         a = sp.csr_matrix((self.readings(theta)[on], (on, self.level_of[on])),
                           shape=(len(self.level_of), len(self.levels)))
@@ -379,7 +379,7 @@ def _null_basis(x: np.ndarray) -> list[np.ndarray]:
 
 
 def _canonical(codes: Sequence[int]) -> tuple[int, ...]:
-    """`codes` relabelled by first appearance, -1 (does not apply) kept: equal for two equal partitions."""
+    """`codes` relabeled by first appearance, -1 (does not apply) kept: equal for two equal partitions."""
     first: dict[int, int] = {}
     return tuple(-1 if c < 0 else first.setdefault(c, len(first)) for c in codes)
 
@@ -526,14 +526,14 @@ def _compile_factor(f: Factor | Composed, declarations: Declarations,
         levels=tuple(levels), values=tuple(a.values([lv[k] for lv in levels]) for k, a in enumerate(kept)),
         shifts=shifts, level_of=level_of, spreads=tuple(spreads), spread_of=np.array(spread_of, dtype=np.int64),
         signed=isinstance(f.spread, Loading), scale=scale, scale_at=np.array(list(at), dtype=np.float64),
-        scale_of=np.array(scale_of, dtype=np.int64), composition=composition, centring=f.centring, projection=None,
+        scale_of=np.array(scale_of, dtype=np.int64), composition=composition, centering=f.centering, projection=None,
         merged=())
 
 
-def _centred(k: int, declared: Sequence[Factor | Composed], compiled: Sequence[CompiledFactor],
+def _centered(k: int, declared: Sequence[Factor | Composed], compiled: Sequence[CompiledFactor],
              reads: Sequence[Hashable], resolved: Mapping[Itself | Member, Sequence[Mapping[str, str]]]
              ) -> CompiledFactor:
-    """Factor k with its projection (`declarations.Centring`). Its constituents are the declared factors whose
+    """Factor k with its projection (`declarations.Centering`). Its constituents are the declared factors whose
     attributes are a proper subset of its own and which read the same rows (one composition, `reads` each factor's
     key): the functional ANOVA's hierarchy over what is declared, whatever the drop rule then keeps or merges."""
     f, c = declared[k], compiled[k]
@@ -541,7 +541,7 @@ def _centred(k: int, declared: Sequence[Factor | Composed], compiled: Sequence[C
     constituents = [g.level_of for d, g, key in zip(declared, compiled, reads, strict=True)
                     if {p.attribute for p in d.parts} < mine and key == reads[k]]
     try:
-        projection = f.centring.projection(level_of=c.level_of, rows=_rows(f, resolved), constituents=constituents)
+        projection = f.centering.projection(level_of=c.level_of, rows=_rows(f, resolved), constituents=constituents)
     except ValueError as e:
         raise ValueError(f"factor {f.name!r}: {e}") from None
     return replace(c, projection=projection)
@@ -614,7 +614,7 @@ class Design:
         covariates = [o.covariates for o in observations]
         compiled = [_compile_factor(f, declarations, resolved, covariates) for f in declarations.factors]
         reads = [c.composition.key() for c in compiled]
-        compiled = [_centred(k, declarations.factors, compiled, reads, resolved) for k in range(len(compiled))]
+        compiled = [_centered(k, declarations.factors, compiled, reads, resolved) for k in range(len(compiled))]
         # Fewer than two classes separates nothing; nor does an orthogonal factor with no direction beyond its
         # constituents (Pi of rank 0, E10).
         separating = [c for c in compiled if len(set(_canonical([int(k) for k in c.level_of]))) >= 2
@@ -870,7 +870,7 @@ class CarryAll:
 
 @dataclass(frozen=True, kw_only=True)
 class FoldCheapest:
-    """The folding the design's structure makes cheapest, by the cubic cost of the factorisations it needs (the
+    """The folding the design's structure makes cheapest, by the cubic cost of the factorizations it needs (the
     latent cells' and each noise block's): a factor that splits cells the others share, such as a seed draw, is
     folded; one constant within every cell is carried. Greedy, over single factors and pairs at each step, so two
     draws that each mask the other's split (two seed draws over one seed) fold together."""
@@ -959,8 +959,8 @@ def _cell_pairs(f: CompiledFactor, representative: Int[np.ndarray, "c"]) -> _Cel
                       level_col=np.asarray(distinct % levels, dtype=np.int64))
 
 
-class _Factorised(NamedTuple):
-    """Sigma = N + U C U^T over the observations, factorised: N's diagonal and its blocks' Cholesky factors, U (sparse:
+class _Factorized(NamedTuple):
+    """Sigma = N + U C U^T over the observations, factorized: N's diagonal and its blocks' Cholesky factors, U (sparse:
     one-hot over the cells, then the normal-prior columns), C's root L, the symmetric B = I + L^T U^T N^-1 U L's
     Cholesky factor, and log |Sigma|."""
 
@@ -1076,7 +1076,7 @@ class ExactGaussian:
         design = self.design._theta({h: theta[h] for h in self.design.hyperparameters})
         return design, {h: theta[h] for h in self.noise.hyperparameters}
 
-    def _factorise(self, theta: Mapping[str, float]) -> _Factorised:
+    def _factorize(self, theta: Mapping[str, float]) -> _Factorized:
         from scipy.linalg import cho_solve
 
         dt, nt = self._split(theta)
@@ -1111,7 +1111,7 @@ class ExactGaussian:
         root = _root(c)
         b_mat = np.eye(n_cells + q) + root.T @ a @ root
         chol_b = np.linalg.cholesky((b_mat + b_mat.T) / 2)
-        return _Factorised(diagonal=diagonal, blocks=tuple(blocks), u=u, root=root, chol_b=chol_b,
+        return _Factorized(diagonal=diagonal, blocks=tuple(blocks), u=u, root=root, chol_b=chol_b,
                            logdet=logdet_n + 2.0 * float(np.log(np.diag(chol_b)).sum()))
 
     def _cell_covariance(self, dt: Mapping[str, float]) -> Float[np.ndarray, "c c"]:
@@ -1139,7 +1139,7 @@ class ExactGaussian:
         return hstack([z, csr_matrix(self.design.fixed.x[self.observed][:, self.normal])], format="csr")
 
     @staticmethod
-    def _solve_noise(fz: _Factorised, v: np.ndarray) -> np.ndarray:
+    def _solve_noise(fz: _Factorized, v: np.ndarray) -> np.ndarray:
         """N^-1 v, block by block."""
         from scipy.linalg import cho_solve
 
@@ -1148,7 +1148,7 @@ class ExactGaussian:
             out[b] = cho_solve((chol, True), v[b])
         return out
 
-    def _solve(self, fz: _Factorised, v: np.ndarray) -> np.ndarray:
+    def _solve(self, fz: _Factorized, v: np.ndarray) -> np.ndarray:
         """Sigma^-1 v = N^-1 v - N^-1 U L B^-1 L^T U^T N^-1 v."""
         from scipy.linalg import cho_solve
 
@@ -1156,13 +1156,13 @@ class ExactGaussian:
         inner = fz.root @ cho_solve((fz.chol_b, True), fz.root.T @ np.asarray(fz.u.T @ nv))
         return nv - self._solve_noise(fz, np.asarray(fz.u @ inner))
 
-    def _fixed(self, theta: Mapping[str, float]) -> tuple[_Factorised, np.ndarray, np.ndarray, np.ndarray]:
-        fz = self._factorise(theta)
+    def _fixed(self, theta: Mapping[str, float]) -> tuple[_Factorized, np.ndarray, np.ndarray, np.ndarray]:
+        fz = self._factorize(theta)
         x = self.design.fixed.x[self.observed][:, self.flat]
         return fz, x, self._solve(fz, x), self._solve(fz, self.y)
 
     def gls(self, theta: Mapping[str, float]) -> Float[np.ndarray, "p"]:
-        """The flat-prior columns' generalised least-squares estimate at `theta`."""
+        """The flat-prior columns' generalized least-squares estimate at `theta`."""
         _, x, six, siy = self._fixed(theta)
         if not x.shape[1]:
             return np.zeros(0)
@@ -1209,7 +1209,7 @@ class ExactGaussian:
         """The observations' log density at `theta` and the flat-prior columns at `beta`: the Gaussian one at the
         noise's variance plus its `bound` (for a mixture, the evidence lower bound at its responsibilities)."""
         beta = self._beta(beta)
-        fz = self._factorise(theta)
+        fz = self._factorize(theta)
         r = self.y - self.design.fixed.x[self.observed][:, self.flat] @ beta
         return -0.5 * (len(r) * math.log(2 * math.pi) + fz.logdet + float(r @ self._solve(fz, r))) + self._bound(theta)
 
@@ -1231,7 +1231,7 @@ class ExactGaussian:
         if targets.ndim != 1 or (targets.size and (targets.min() < 0 or targets.max() >= self.design.units)):
             raise ValueError(f"the targets must be units of the design, 0 to {self.design.units - 1}")
         dt, _ = self._split(theta)
-        fz = self._factorise(theta)
+        fz = self._factorize(theta)
         xf = self.design.fixed.x[:, self.flat]
         c_ty = self._cross(dt, targets, self.observed)
         mean = xf[targets] @ beta + c_ty @ self._solve(fz, self.y - xf[self.observed] @ beta)
@@ -1242,7 +1242,7 @@ class ExactGaussian:
 @dataclass(frozen=True, eq=False, kw_only=True)
 class RemlFit:
     """A REML fit: the hyperparameters, the restricted log-likelihood and the offsets' log prior there (the search
-    maximised their sum), the flat columns' GLS estimate, and the optimiser's record. Not comparable with `==`: it
+    maximized their sum), the flat columns' GLS estimate, and the optimizer's record. Not comparable with `==`: it
     holds an array."""
 
     theta: Mapping[str, float]
@@ -1257,7 +1257,7 @@ class RemlFit:
 @runtime_checkable
 class Progress(Protocol):
     """What a REML search tells as it climbs (`fit_reml`'s `progress`): a long fit's only sign of life between its start
-    and its result. Told in the fitting process after each L-BFGS-B iteration, with the objective the optimiser already
+    and its result. Told in the fitting process after each L-BFGS-B iteration, with the objective the optimizer already
     holds, so it costs what it does and nothing more; it cannot change the fit."""
 
     def step(self, *, iteration: int, objective: float, elapsed: float) -> None:
@@ -1279,7 +1279,7 @@ QUIET = Quiet()
 
 
 class _Negative:
-    """What `fit_reml`'s L-BFGS-B minimises at the search's coordinates x: -(restricted log-likelihood + offsets' log
+    """What `fit_reml`'s L-BFGS-B minimizes at the search's coordinates x: -(restricted log-likelihood + offsets' log
     prior) at the theta x stands for, infinite where Sigma is not positive definite. Pickled, it is a reference to the
     one its process installed (`_install`): a parallel finite difference ships each x alone, never the model."""
 
@@ -1342,7 +1342,7 @@ class _Told:
 def fit_reml(model: ExactGaussian, *, start: Mapping[str, float], lower: Mapping[str, float],
              upper: Mapping[str, float], log_scale: frozenset[str], max_iterations: int, workers: int = 1,
              progress: Progress = QUIET) -> RemlFit:
-    """Maximise the restricted log-likelihood plus the offsets' log prior (`ExactGaussian.log_prior`, 0 for a design
+    """Maximize the restricted log-likelihood plus the offsets' log prior (`ExactGaussian.log_prior`, 0 for a design
     with no shifted part) over every hyperparameter, by L-BFGS-B within [lower, upper] (finite differences, as
     consumer's fit does), the names in `log_scale` searched on the log of their value. The start is clipped into the
     bounds.
@@ -1359,7 +1359,7 @@ def fit_reml(model: ExactGaussian, *, start: Mapping[str, float], lower: Mapping
     It cannot change a result, so it defaults to 1, this process alone.
 
     `progress` is told each L-BFGS-B iteration as it completes (`Progress.step`), in this process, with the
-    objective the optimiser already holds: nothing is evaluated for it, and the path and the fit are the same bit for
+    objective the optimizer already holds: nothing is evaluated for it, and the path and the fit are the same bit for
     bit whatever it does but raise. It cannot change a result either, so it defaults to telling nothing (`QUIET`)."""
     import multiprocessing
     import time

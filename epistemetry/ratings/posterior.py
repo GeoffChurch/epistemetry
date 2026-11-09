@@ -8,8 +8,8 @@ uncertainty about the spreads too.
 
 The model is `pairwise.BradleyTerry`'s latent model, exactly, sampled by `epistemetry.models.posterior`: NUTS over
 the treatments' coordinates and the latent field in the coordinates `Sampling.parametrization` states: at unit scale
-(`NonCentered`, the right geometry where the data are weak: there a centred effect and its spread form a funnel), or each
-effect partially centred by how much the data determine it (`PartiallyCentered`, the right geometry where they pin it,
+(`NonCentered`, the right geometry where the data are weak: there a centered effect and its spread form a funnel), or each
+effect partially centered by how much the data determine it (`PartiallyCentered`, the right geometry where they pin it,
 docs/superpowers/specs/2026-11-09-partial-centring.md). The draws of the effects and the spreads do not depend on
 which. `Posterior` reads every estimand off those draws by label, through the model's columns. The Stan reference fixture (`tests/data/stan_bradley_terry/`) and simulation-based
 calibration check the sampler; `tests/data/pairwise_reference/` records the old hand-built sampler's log density,
@@ -103,7 +103,7 @@ class PosteriorDraws:
 
     sampling: Sampling
     spreads: Sample          #: the model's spreads, by name (`LatentModel.spreads`)
-    effects: Sample          #: the latent effects, centred, by column index
+    effects: Sample          #: the latent effects, centered, by column index
     coordinates: Sample      #: the spread treatments' coordinates, by name (`Treatment.coordinates`)
     divergences: int
 
@@ -147,7 +147,7 @@ def sample_gated(data: ComparisonData[Item, Instrument], *, sampling: Sampling, 
     diagnostics the use reads: `Posterior.diagnostics` for everything a stored rating reads,
     `selection.target_diagnostics` for what one decision reads.
 
-    A statistic read off chains that did not mix is chain noise. Where the data are rich, the non-centred geometry
+    A statistic read off chains that did not mix is chain noise. Where the data are rich, the non-centered geometry
     (module docstring) mixes a spread slowly: at 2 chains of 300 draws, a store with large offsets judged 700 times
     failed the default gate for 165 of 200 seeds, and an interval read off those fits wandered with the seed
     (tests/test_posterior.py, `test_the_prior_mass_marks_a_spread_the_data_did_not_move`)."""
@@ -211,7 +211,7 @@ class Posterior(Generic[Item, Instrument]):
         n = spreads.shape[0]
         self._shape = (chains, n // chains)
         self._spreads = spreads                                              # (D, s), the model's order
-        self._eff = effects                                                  # (D, n), centred
+        self._eff = effects                                                  # (D, n), centered
         self.coordinates = Coordinates(names=model.latent.treatments.coordinates, draws=coordinates)  # (D, c)
         S = len(data.instruments)
         self._sig = np.stack([np.zeros((n, S)) if g in model.left_out else

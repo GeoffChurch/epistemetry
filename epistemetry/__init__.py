@@ -13,7 +13,7 @@
 - ``epistemetry.design``: sequential decisions -- a Gaussian belief over units read through declared measurements,
   the value of an action per unit cost, batches for parallel capacity, replayable stopping rules, recalibration
   from held-out errors, and honest inference beside adaptive decisions.
-- ``epistemetry.viz``: a belief's slice -- each unit's posterior centre and interval along an axis, by series and
+- ``epistemetry.viz``: a belief's slice -- each unit's posterior center and interval along an axis, by series and
   panel, with the observations as points -- as a table, an HTML page or a vector figure, and the ``epistemetry plot``
   verb that draws one from a spec.
 

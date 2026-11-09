@@ -20,7 +20,7 @@ before the next one surfaced:
 
   2. THE REDUCTION OF IT. `effrank(K)/F` is the wrong functional and over-corrects, provably: for
      13 independent frames plus one duplicated k+1 times, effrank = (F+k)^2/((F-1)+(k+1)^2), which
-     halves from 14.0 to 7.37 while the honest count stays 14. Effective rank penalises eigenvalue
+     halves from 14.0 to 7.37 while the honest count stays 14. Effective rank penalizes eigenvalue
      CONCENTRATION, which duplication causes, rather than counting members. `n_eff_members` counts
      them: r_i is frame i's duplicate multiplicity, so sum_i 1/r_i gives a duplicate block of size
      k+1 a total of 1 and each independent frame 1.
@@ -123,7 +123,7 @@ def frame_gram(values: Float[np.ndarray, "F N C"],
 
     `values` (F,N,C), `weights` (F,N). `weights.sum(0)` -- the panel's own total-reliability-per-
     language statistic -- is collapsed to ONE shared per-cell weight and applied identically to
-    every frame, so the whole matrix is a single genuine weighted-covariance Gram matrix normalised
+    every frame, so the whole matrix is a single genuine weighted-covariance Gram matrix normalized
     to correlations, and hence PSD by construction. A per-PAIR weight (mixing frame i's and frame
     j's weights per entry) would not carry that guarantee, which is why the collapse happens once,
     before the pairwise structure.
@@ -154,7 +154,7 @@ def common_factor_residual(values: Float[np.ndarray, "F N C"],
 
     LEAVE-ONE-OUT matters twice. A frame included in its own regressor partly predicts itself,
     inflating its loading and over-removing the idiosyncratic structure this is trying to KEEP.
-    And it avoids the -1/(F-1) artefact a common-factor removal normally induces by centring the
+    And it avoids the -1/(F-1) artifact a common-factor removal normally induces by centering the
     frames against each other: measured on independent synthetic frames, the residual correlation
     reads -0.0003 and the residual effective rank 13.994 of 14, rather than the -0.077 and 13 a
     self-inclusive version would give.

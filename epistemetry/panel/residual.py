@@ -55,7 +55,7 @@ from epistemetry.panel.scope import ReliabilityScope
 
 def weighted_pearson_rows(Dr: np.ndarray, db: np.ndarray, w: np.ndarray) -> np.ndarray:
     """Per-frame weighted Pearson corr of each row Dr[...,l,:] against the consensus profile db,
-    weighted by w (consensus similarity -> emphasise the near-cluster). Dr:(...,N,M) db,w:(...,M);
+    weighted by w (consensus similarity -> emphasize the near-cluster). Dr:(...,N,M) db,w:(...,M);
     leading axes are batch/panel axes, kept intact (rank-polymorphic, P2.1-style -- mirrors
     epistemetry.panel.moments.weighted_quantile's own last-axis convention). `w`/`db` are reduced over
     their own last axis (M) with an explicit inserted row-axis (`w[..., None, :]`) rather than bare
@@ -222,7 +222,7 @@ def loo_median(a: np.ndarray, axis: int = -3) -> np.ndarray:
     dropping one element leaves F-1 (odd) whose median is the remainder's rank F/2 -- which is the
     ORIGINAL rank F/2+1 when the dropped element ranked at or below F/2, and the original rank F/2
     otherwise. Odd F is the mirror image, with the third case (dropping the median itself) averaging
-    its two neighbours. Verified exact (atol=0) against brute-force `np.delete` in
+    its two neighbors. Verified exact (atol=0) against brute-force `np.delete` in
     tests/test_residual.py, batched and unbatched, for F in 2..15.
 
     Why this exists: `relational_anomaly` grades every frame against a consensus CONTAINING that

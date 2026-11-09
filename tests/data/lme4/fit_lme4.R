@@ -3,10 +3,10 @@
 #     Rscript tests/data/lme4/fit_lme4.R tests/data/lme4/cases tests/data/lme4/fits
 #
 # Each case (cases/<name>.csv, from make_cases.py) is fitted by REML with lmer at its formula, with bobyqa run to a
-# tight tolerance so the reference optimum is not the optimiser's stopping noise, and written as fits/<name>.json:
+# tight tolerance so the reference optimum is not the optimizer's stopping noise, and written as fits/<name>.json:
 # REMLcrit (lme4's REML criterion, -2 times the restricted log-likelihood with the (n - p) log(2 pi) constant and no
 # log|X^T X| term), the residual sd, each grouping factor's sd, the fixed effects, every level's conditional mode,
-# the fitted values, and the versions and optimiser that produced them.
+# the fitted values, and the versions and optimizer that produced them.
 suppressPackageStartupMessages({
   library(lme4)
   library(jsonlite)

@@ -254,8 +254,8 @@ def _quadrature(noise: GaussianMixture, nt: Mapping[str, float], y: np.ndarray, 
             w = math.exp(comp.log_weight[i, j])
             if w == 0.0:
                 continue
-            centre = eta if noise.tied[j] else comp.location[i, j]
-            p += w * norm.pdf(y[i], centre, math.sqrt(comp.variance[i, j]))
+            center = eta if noise.tied[j] else comp.location[i, j]
+            p += w * norm.pdf(y[i], center, math.sqrt(comp.variance[i, j]))
         like *= p
     cell = (grids[0][1] - grids[0][0]) * (grids[1][1] - grids[1][0])
     return math.log(float((prior * like).sum() * cell))
@@ -301,8 +301,8 @@ def test_the_cdf_of_a_held_out_mean_is_its_draws_share_below(kind: str) -> None:
     for i in range(3):
         w = np.exp(comp.log_weight[i])
         z = rng.choice(2, size=n, p=w / w.sum())
-        centre = np.where(np.array(noise.tied)[z], eta[:, i], comp.location[i, z])
-        draws[:, i] = centre + np.sqrt(comp.variance[i, z]) * rng.standard_normal(n)
+        center = np.where(np.array(noise.tied)[z], eta[:, i], comp.location[i, z])
+        draws[:, i] = center + np.sqrt(comp.variance[i, z]) * rng.standard_normal(n)
     for y in (np.array([0.41, 0.39, 0.40]), np.array([0.12, 0.44, 0.40]), np.array([0.30, 0.31, 0.29])):
         want = float((draws.mean(axis=1) <= y.mean()).mean())
         assert noise.mean_cdf(nt, y=y, mean=mean, cov=cov) == pytest.approx(want, abs=3e-3)
@@ -342,7 +342,7 @@ def test_a_mixture_refuses_responsibility_on_a_component_an_observation_lacks() 
 def test_a_mixture_s_components_must_be_a_distribution_with_positive_variances() -> None:
     cov = _covariates(3, seed=1)
 
-    def unnormalised(theta: Mapping[str, float], c: Mapping[str, np.ndarray]) -> Components:
+    def unnormalized(theta: Mapping[str, float], c: Mapping[str, np.ndarray]) -> Components:
         return Components(log_weight=np.log(np.tile([0.5, 0.6], (3, 1))), location=np.full((3, 2), np.nan),
                           variance=np.ones((3, 2)))
 
@@ -350,7 +350,7 @@ def test_a_mixture_s_components_must_be_a_distribution_with_positive_variances()
         return Components(log_weight=np.log(np.tile([0.5, 0.5], (3, 1))), location=np.full((3, 2), np.nan),
                           variance=-np.ones((3, 2)))
 
-    for function, match in ((unnormalised, "sum to 1"), (negative, "positive and finite")):
+    for function, match in ((unnormalized, "sum to 1"), (negative, "positive and finite")):
         noise = GaussianMixture(hyperparameters=(), tied=(True, True), covariates=cov, function=function,
                                 responsibilities=np.tile([0.5, 0.5], (3, 1)))
         with pytest.raises(ValueError, match=match):

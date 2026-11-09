@@ -20,7 +20,7 @@ from tests.bradley_terry_toy import (
 @pytest.mark.parametrize("seed", [0, 1, 2])
 def test_bradley_terry_declarations_compile_to_the_pairwise_design(seed: int) -> None:
     """J, column for column under the label map, at unit spreads, against the old hand-built design's (recorded):
-    every term's reads, signs and the affinity's weights, a topic both items share cancelling. The old design's v
+    every term's reads, signs and the affinity's weights, a topic both items share canceling. The old design's v
     columns for an item never shown first under an instrument read no verdict, so the new design does not hold
     them."""
     data = store(seed)

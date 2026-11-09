@@ -1,27 +1,27 @@
 """Mode plus Laplace (the latent-model spec, §5, §10 step 3; step 3's plan, D4): the latent field's mode at given
-spreads by Newton, and the spreads by maximising the Laplace evidence plus the spread treatments' log priors, with its
+spreads by Newton, and the spreads by maximizing the Laplace evidence plus the spread treatments' log priors, with its
 exact gradient.
 
-**The latent field is non-centred.** Each factor's effects are unit-scale, f_F ~ N(0, I), and the spreads sit in the
+**The latent field is non-centered.** Each factor's effects are unit-scale, f_F ~ N(0, I), and the spreads sit in the
 design: eta = J(sigma) x, J's column for a level scaled by the spread its rows read. The fixed effects' columns carry
-their normal priors, N(0, sd^2). Given the spreads the transformation to the centred effects (sigma f) is linear, so
-the mode and the Laplace evidence are the centred model's exactly (the evidence is invariant under a linear
-reparameterisation), and the centred fit this one replaced is the reference it is checked against
+their normal priors, N(0, sd^2). Given the spreads the transformation to the centered effects (sigma f) is linear, so
+the mode and the Laplace evidence are the centered model's exactly (the evidence is invariant under a linear
+reparameterization), and the centered fit this one replaced is the reference it is checked against
 (`tests/data/pairwise_reference`, recorded at that fit's last revision).
 
 **The evidence**, with Q the prior precision and H = J^T W J + Q the negative Hessian at the mode x (W = -l''):
     log Z = sum_i l(eta_i) - x^T Q x / 2 + log|Q| / 2 - log|H| / 2,
-normalised (no constant left out). Its gradient in the log of a spread s, P_s selecting the columns read at s:
+normalized (no constant left out). Its gradient in the log of a spread s, P_s selecting the columns read at s:
     x^T Q P_s x - |s| + sum_{c in s} (H^-1 Q)_cc + 1/2 sum_i l'''_i h_i (J H^-1 (P_s Q x + Q P_s x))_i,
 the last term the weights' dependence on the mode, h_i = J_i H^-1 J_i^T the leverages.
 
 **Block elimination is a Strategy** (`Elimination`): columns that group into small blocks no two of which share an
 observation are eliminated by Schur complement (`EliminateSmallBlocks`: Bradley-Terry's pair effects, each pair's
-two), and the rest is factorised densely; `Dense` eliminates
+two), and the rest is factorized densely; `Dense` eliminates
 nothing. Neither changes a number beyond rounding.
 
-**Orthogonal factors** (E10) keep one non-centred column per level: the design's block is J_F M_F, M_F = sqrt(gain) Pi
-(`declarations.Projection.root`), and the centred effects M D x (`Centring`), so nothing above changes but `unit`,
+**Orthogonal factors** (E10) keep one non-centered column per level: the design's block is J_F M_F, M_F = sqrt(gain) Pi
+(`declarations.Projection.root`), and the centered effects M D x (`Centering`), so nothing above changes but `unit`,
 J M at every spread 1. A null direction of Pi is a column the likelihood never reads, left at its N(0, 1) prior.
 
 **Built for what step 3's consumer reads**: factors with identity kernels, each level read at one spread, no scale, no
@@ -70,7 +70,7 @@ class Elimination(Protocol):
 
 @dataclass(frozen=True, kw_only=True)
 class Dense(Recordable, namespace="epistemetry"):
-    """Eliminate nothing: the whole Hessian factorised densely."""
+    """Eliminate nothing: the whole Hessian factorized densely."""
 
     def blocks(self, pattern: sp.csc_matrix) -> Blocks:
         return Blocks(reduced=np.arange(pattern.shape[1], dtype=np.int64), eliminated=())
@@ -149,7 +149,7 @@ def _block_inverse(h: sp.csr_matrix, blocks: Sequence[np.ndarray],
 
 @dataclass(frozen=True, eq=False, kw_only=True)
 class Curvature:
-    """The negative Hessian H at a mode, factorised: the eliminated blocks inverted, the rest's Schur complement
+    """The negative Hessian H at a mode, factorized: the eliminated blocks inverted, the rest's Schur complement
     S = A - B D^-1 B^T by Cholesky. Columns in the design's order throughout. Not comparable with `==`."""
 
     n: int
@@ -229,9 +229,9 @@ _ROUNDING = 64 * float(np.finfo(np.float64).eps)
 # -- the model --------------------------------------------------------------------------------------------------------
 
 @dataclass(frozen=True, eq=False, kw_only=True)
-class Centring:
-    """The centring map M over the latent columns: block-diagonal, an orthogonal factor's sqrt(gain) Pi on its columns
-    (`declarations.Projection.root`, M M^T its correlation) and the identity elsewhere, so the centred effects are M D x. Not comparable with
+class Centering:
+    """The centering map M over the latent columns: block-diagonal, an orthogonal factor's sqrt(gain) Pi on its columns
+    (`declarations.Projection.root`, M M^T its correlation) and the identity elsewhere, so the centered effects are M D x. Not comparable with
     `==`: it holds arrays."""
 
     matrix: sp.csr_matrix                          #: M
@@ -258,7 +258,7 @@ class Centring:
 @dataclass(frozen=True, kw_only=True)
 class Newton(Recordable, namespace="epistemetry"):
     """The inner fit: Newton with backtracking, stopped when half the squared Newton decrement (the objective's
-    distance to its minimum, to second order, and invariant to a linear reparameterisation) is below `tolerance`;
+    distance to its minimum, to second order, and invariant to a linear reparameterization) is below `tolerance`;
     `max_iterations` without that is refused."""
 
     tolerance: float
@@ -272,7 +272,7 @@ class Newton(Recordable, namespace="epistemetry"):
 
 
 @dataclass(frozen=True, kw_only=True)
-class Optimiser(Recordable, namespace="epistemetry"):
+class Optimizer(Recordable, namespace="epistemetry"):
     """The outer fit: L-BFGS-B over the treatments' coordinates, scipy's `maxiter`, `ftol` and `gtol`."""
 
     max_iterations: int
@@ -288,7 +288,7 @@ class Fitting(Recordable, namespace="epistemetry"):
     (`models.posterior.PartiallyCentered`) carries it in its `Sampling`, and so in a fit's digest."""
 
     newton: Newton
-    optimiser: Optimiser
+    optimizer: Optimizer
     elimination: Elimination
 
 
@@ -311,8 +311,8 @@ class LatentModel:
     likelihood: Likelihood
     treatments: Treatment
     spreads: tuple[str, ...]                       #: the treatments' spreads, in their order
-    unit: sp.csr_matrix                            #: J M at every spread 1 (`Centring`)
-    centring: Centring
+    unit: sp.csr_matrix                            #: J M at every spread 1 (`Centering`)
+    centering: Centering
     spread_of: Int[np.ndarray, "n"]                #: each column's spread in `spreads`, -1 for a fixed column
     precision: Float[np.ndarray, "n"]              #: Q's diagonal
     offsets: tuple[int, ...]                       #: where each factor's columns start
@@ -374,10 +374,10 @@ class LatentModel:
             blocks_j.append(observed)
             at += len(f.levels)
         unit = sp.csr_matrix(sp.hstack(blocks_j, format="csr"))
-        centring = Centring(matrix=sp.csr_matrix(sp.block_diag(blocks_m, format="csr")), blocks=tuple(projected))
+        centering = Centering(matrix=sp.csr_matrix(sp.block_diag(blocks_m, format="csr")), blocks=tuple(projected))
         sd = np.array([p_.sd for p_ in design.fixed.priors if isinstance(p_, Normal)], dtype=np.float64)
         precision = np.concatenate([1.0 / sd ** 2, np.ones(at - p)])
-        return cls(design=design, likelihood=likelihood, treatments=t, spreads=spreads, unit=unit, centring=centring,
+        return cls(design=design, likelihood=likelihood, treatments=t, spreads=spreads, unit=unit, centering=centering,
                    spread_of=np.concatenate(spread_of), precision=precision, offsets=tuple(offsets))
 
     @property
@@ -393,12 +393,12 @@ class LatentModel:
         return np.zeros(self.n)
 
     def scale(self, sigma: Float[np.ndarray, "s"]) -> Float[np.ndarray, "n"]:
-        """Each column's spread (1 for a fixed column), D: the centred effects are M D x (`effects`)."""
+        """Each column's spread (1 for a fixed column), D: the centered effects are M D x (`effects`)."""
         return np.where(self.spread_of >= 0, sigma[np.maximum(self.spread_of, 0)], 1.0)
 
     def effects(self, sigma: Float[np.ndarray, "s"], latent: Float[np.ndarray, "n"]) -> Float[np.ndarray, "n"]:
-        """The centred effects of `latent` at spreads `sigma`, M D x."""
-        return self.centring.apply(self.scale(sigma) * latent)
+        """The centered effects of `latent` at spreads `sigma`, M D x."""
+        return self.centering.apply(self.scale(sigma) * latent)
 
     def named(self, spreads: Mapping[str, float]) -> Float[np.ndarray, "s"]:
         """`spreads` in this model's order; it must name exactly the spreads the design reads."""
@@ -419,7 +419,7 @@ class LatentModel:
     def mode(self, sigma: Float[np.ndarray, "s"], *, start: Float[np.ndarray, "n"], newton: Newton,
              blocks: Blocks) -> Mode:
         """The latent field's mode at spreads `sigma` (this model's order), by Newton from `start`, its Hessian
-        factorised with `blocks` eliminated (`blocks`)."""
+        factorized with `blocks` eliminated (`blocks`)."""
         j = sp.csr_matrix(self.unit @ sp.diags(self.scale(sigma)))
         x = np.array(start, dtype=np.float64)
         f, g, eta = self._objective(j, x)
@@ -470,7 +470,7 @@ class LatentModel:
 
 @dataclass(frozen=True, eq=False, kw_only=True)
 class LaplaceFit:
-    """The fit at the spreads that maximise the Laplace evidence plus the treatments' mode prior: the spreads, the
+    """The fit at the spreads that maximize the Laplace evidence plus the treatments' mode prior: the spreads, the
     treatments' coordinates there, the latent mode and its curvature, the log evidence (not including the prior), and
     how many evaluations the outer fit took."""
 
@@ -486,15 +486,15 @@ class LaplaceFit:
         return self.model.named(self.spreads)
 
     def effects(self) -> Float[np.ndarray, "n"]:
-        """The centred effects: each factor level's spread times its latent value, centred (`Centring`), and the
+        """The centered effects: each factor level's spread times its latent value, centered (`Centering`), and the
         fixed effects."""
         return self.model.effects(self.sigma, self.mode.latent)
 
 
 @one_blas_thread
-def fit(model: LatentModel, *, newton: Newton, optimiser: Optimiser, elimination: Elimination,
+def fit(model: LatentModel, *, newton: Newton, optimizer: Optimizer, elimination: Elimination,
         start: Float[np.ndarray, "n"]) -> LaplaceFit:
-    """The spreads maximising the Laplace evidence plus the treatments' mode prior (`mode_log_prior`), by L-BFGS-B
+    """The spreads maximizing the Laplace evidence plus the treatments' mode prior (`mode_log_prior`), by L-BFGS-B
     from the treatments' start within their bounds, each evaluation's mode found from the last one's (from `start` at
     the first). Deterministic: a function of the model, the settings and `start`."""
     t = model.treatments
@@ -513,7 +513,7 @@ def fit(model: LatentModel, *, newton: Newton, optimiser: Optimiser, elimination
         return -(value + lp), -grad
 
     out = minimize(neg, t.start(), jac=True, method="L-BFGS-B", bounds=list(t.bounds()),
-                   options={"maxiter": optimiser.max_iterations, "ftol": optimiser.ftol, "gtol": optimiser.gtol})
+                   options={"maxiter": optimizer.max_iterations, "ftol": optimizer.ftol, "gtol": optimizer.gtol})
     sigma = np.exp(t.log_spreads(out.x))
     m = model.mode(sigma, start=latent, newton=newton, blocks=blocks)
     value, _ = model.evidence(sigma, m)

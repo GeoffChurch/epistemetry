@@ -17,7 +17,7 @@ from epistemetry.design.decide import (ASK, KEEP, AdoptKeepAsk, AdoptKeepAskBySt
                                        Recorded, StandardErrors, StopRule, ThreeWay, Valuation, ValueOfInformation,
                                        recorded)
 from epistemetry.design.replay import AsksApart, Design, Exact, Order, Replay, Scoring, Truth, random_orders, replay
-from epistemetry.design.screen import (Bootstrap, CALLS, Decision, DropRule, Judgement, MeanSoFar, NEXT, NoVeto,
+from epistemetry.design.screen import (Bootstrap, CALLS, Decision, DropRule, Judgment, MeanSoFar, NEXT, NoVeto,
                                        Policy, Prefix, ProportionalTo, STOP, SameTarget, Seen, Step, TRUTH,
                                        ValueOfMoreUnits, VetoBelow, stream)
 from epistemetry.stats.records import revive
@@ -43,9 +43,9 @@ class _Fixed:
     def __init__(self, n: int) -> None:
         self.n = n
 
-    def next(self, seen: Seen, *, rng: np.random.Generator) -> Judgement:
+    def next(self, seen: Seen, *, rng: np.random.Generator) -> Judgment:
         k = min(self.n - len(seen.base), len(seen.upcoming))
-        return Judgement.unjudged(Step(units=k, arms=seen.live) if k > 0 else STOP)
+        return Judgment.unjudged(Step(units=k, arms=seen.live) if k > 0 else STOP)
 
     def calls(self, seen: Seen, *, rng: np.random.Generator) -> np.ndarray:
         return np.stack([np.sign(a.outcomes.mean(0)) for a in seen.arms])
@@ -157,9 +157,9 @@ class _Script:
         self.shown: list[Seen] = []
         self.full: Seen | None = None
 
-    def next(self, seen: Seen, *, rng: np.random.Generator) -> Judgement:
+    def next(self, seen: Seen, *, rng: np.random.Generator) -> Judgment:
         self.shown.append(seen)
-        return Judgement.unjudged(self.steps.pop(0) if self.steps else STOP)
+        return Judgment.unjudged(self.steps.pop(0) if self.steps else STOP)
 
     def calls(self, seen: Seen, *, rng: np.random.Generator) -> np.ndarray:
         if self.full is None:
@@ -371,7 +371,7 @@ class _Takes:
     def takes(self) -> list[list[int]]:
         return [[s.units for s in order] for order in self.steps]
 
-    def next(self, seen: Seen, *, rng: np.random.Generator) -> Judgement:
+    def next(self, seen: Seen, *, rng: np.random.Generator) -> Judgment:
         j = self.inner.next(seen, rng=rng)
         if len(seen.base) == 0:
             self.steps.append([])
@@ -647,11 +647,11 @@ def test_each_arm_s_stop_is_priced_by_that_arm_s_own_target() -> None:
     order = np.asarray(run.order.units)
     prices: dict[int, set[float]] = {0: set(), 1: set()}
     for d in run.decisions:
-        for j, r in d.judgement.readings.items():
+        for j, r in d.judgment.readings.items():
             mine = design.outcomes[order[:d.arm_units[j]], j]
             assert r["price"] == targets.rate / targets.uses / targets.stake(mine)
-            again = revive(d.judgement.rules[j].record())
-            assert isinstance(again, ValueOfInformation) and again.met_reading(r) == d.judgement.rules[j].met_reading(r)
+            again = revive(d.judgment.rules[j].record())
+            assert isinstance(again, ValueOfInformation) and again.met_reading(r) == d.judgment.rules[j].met_reading(r)
             price = r["price"]
             assert price is not None
             prices[j].add(price)
@@ -682,7 +682,7 @@ def test_a_policy_s_stop_compares_against_its_target_s_price_and_no_other() -> N
         ValueOfInformation(price=1e-6, margin=StandardErrors(k=1.0))           # type: ignore[call-arg]
     run = _replay(design, policy, orders=[np.arange(u)], seed=(61,), scoring=Exact(),
                   drop=NoVeto()).runs[0]
-    judged = [(d.judgement.rules[j], d.judgement.readings[j]) for d in run.decisions for j in d.judgement.rules]
+    judged = [(d.judgment.rules[j], d.judgment.readings[j]) for d in run.decisions for j in d.judgment.rules]
     assert judged and all(r["price"] == 2e-3 for _, r in judged)
     for rule, r in judged:
         again = revive(rule.record())
@@ -721,7 +721,7 @@ def test_each_draw_s_stream_is_keyed_by_its_seed_and_its_place() -> None:
     states: list[tuple[str, Mapping[str, object]]] = []
 
     class _Rngs(_Fixed):
-        def next(self, seen: Seen, *, rng: np.random.Generator) -> Judgement:
+        def next(self, seen: Seen, *, rng: np.random.Generator) -> Judgment:
             states.append(("next", rng.bit_generator.state))
             return super().next(seen, rng=rng)
 
@@ -755,7 +755,7 @@ def test_decision_k_draws_the_same_numbers_whatever_earlier_decisions_drew() -> 
         def covariates(self) -> frozenset[str]:
             return self.inner.covariates
 
-        def next(self, seen: Seen, *, rng: np.random.Generator) -> Judgement:
+        def next(self, seen: Seen, *, rng: np.random.Generator) -> Judgment:
             entry[self.key].append(rng.bit_generator.state)
             return self.inner.next(seen, rng=rng)
 
@@ -802,10 +802,10 @@ def test_a_run_records_its_decisions() -> None:
                  scoring=Exact()).runs[0]
     assert run.decisions == (
         Decision(at=0, arm_units=(0, 0), live=frozenset({0, 1}),
-                 judgement=Judgement.unjudged(Step(units=2, arms=frozenset({0, 1})))),
+                 judgment=Judgment.unjudged(Step(units=2, arms=frozenset({0, 1})))),
         Decision(at=2, arm_units=(2, 2), live=frozenset({0, 1}),
-                 judgement=Judgement.unjudged(Step(units=1, arms=frozenset({0})))),
-        Decision(at=3, arm_units=(3, 2), live=frozenset({0}), judgement=Judgement.unjudged(STOP)))
+                 judgment=Judgment.unjudged(Step(units=1, arms=frozenset({0})))),
+        Decision(at=3, arm_units=(3, 2), live=frozenset({0}), judgment=Judgment.unjudged(STOP)))
 
 
 # ---- reblock's third replay (2026-10-16): a truth that carries its drop rule, decisions that record each arm's prefix
@@ -839,8 +839,8 @@ def test_each_decision_records_each_arm_s_prefix_and_the_reading_that_decided_it
     run = _replay(design, _per_arm(VALUE_STOP, price=1e-4, step=1, cost=MeanSoFar()), orders=[np.arange(u)],
                   seed=(33,), scoring=Exact(), drop=NoVeto()).runs[0]
     floor, judged = run.decisions[0], run.decisions[1]
-    assert floor.at == 0 and floor.judgement == Judgement.unjudged(floor.judgement.step)  # the floor judges no arm
-    j1 = judged.judgement
+    assert floor.at == 0 and floor.judgment == Judgment.unjudged(floor.judgment.step)  # the floor judges no arm
+    j1 = judged.judgment
     assert judged.at == 5 and judged.arm_units == (5, 5) and j1.step == STOP
     assert set(j1.rules) == set(j1.readings) == {0, 1}
     assert all(j1.rules[j].met_reading(j1.readings[j]) for j in (0, 1))  # both stopped, arm 1 by the base
@@ -850,21 +850,21 @@ def test_each_decision_records_each_arm_s_prefix_and_the_reading_that_decided_it
                 seed=(33,), scoring=Exact(), drop=NoVeto()).runs[0]
     assert len(r.decisions) > 3
     for d in r.decisions[1:]:
-        jd = d.judgement
+        jd = d.judgment
         assert set(jd.rules) == set(jd.readings) == d.live
         assert all(jd.rules[j].met_reading(jd.readings[j]) == (j not in jd.step.arms) for j in d.live)
         assert all(d.arm_units[j] == d.at for j in d.live)
     assert all(d.arm_units[0] == 5 for d in r.decisions[1:])                   # arm 0's prefix ends where it stopped
 
 
-def test_a_judgement_names_live_arms_and_the_same_arms_in_its_rules_and_readings() -> None:
+def test_a_judgment_names_live_arms_and_the_same_arms_in_its_rules_and_readings() -> None:
     rule = VALUE_STOP
     with pytest.raises(ValueError, match="same arms"):
-        Judgement(step=STOP, rules={0: rule}, readings={})
+        Judgment(step=STOP, rules={0: rule}, readings={})
 
     class _Ghost(_Fixed):
-        def next(self, seen: Seen, *, rng: np.random.Generator) -> Judgement:
-            return Judgement(step=STOP, rules={7: rule}, readings={7: {}})
+        def next(self, seen: Seen, *, rng: np.random.Generator) -> Judgment:
+            return Judgment(step=STOP, rules={7: rule}, readings={7: {}})
 
     with pytest.raises(ValueError, match="live"):
         replay(DESIGN, _Ghost(2), orders=[Order(units=tuple(range(4)), seed=(0,))],

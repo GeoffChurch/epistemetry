@@ -3,7 +3,7 @@ calibration views spec §7.4; the categories spec §0): inline SVG and a few lin
 page opens anywhere and keeps.
 
 Each mark is drawn here once, whichever figure it is of (`epistemetry.viz.compose`): a panel's plots as SVG, a
-series' marks in a group coloured by its place in the palette through CSS, an item's tags as data attributes (hover
+series' marks in a group colored by its place in the palette through CSS, an item's tags as data attributes (hover
 reads `data-tip`). Hovering says an item's numbers; a button shows the table itself (the CSV's rows). Light and dark
 follow the reader's `prefers-color-scheme`.
 """
@@ -36,7 +36,7 @@ class Html:
 
 
 #: Each point style's class and radius, its marked variant's (a trace's points the drift rule is met on), and its own
-#: inline style (the series' colour is the group's `color`).
+#: inline style (the series' color is the group's `color`).
 _POINT = {"observation": ("pt", "3", "pt", "3", ""), "forecast": ("pt", "3.5", "pt", "3.5", ""),
           "ring": ("mark", "7", "mark", "7", ""), "hover": ("hit", "7", "hit", "7", ""),
           "trace": ("rms-pt", "2.5", "rms-pt marked", "4", ""),
@@ -44,7 +44,7 @@ _POINT = {"observation": ("pt", "3", "pt", "3", ""), "forecast": ("pt", "3.5", "
           "extrapolated": ("est hollow", "4", "est hollow", "4",
                            ' style="fill: var(--bg); stroke: currentColor; stroke-width: 1.5"')}
 _BAR = {"interval": "bar", "error": "err"}
-#: Each reference line style's class, and the class of the group a labelled one is drawn in.
+#: Each reference line style's class, and the class of the group a labeled one is drawn in.
 _LEVEL = {"guide": ("guide", "guide"), "unit": ("one", "one"), "bound": ("bound-line", "bound")}
 
 
@@ -116,15 +116,15 @@ def _error_bars(f: _Frame, m: ErrorBars) -> list[str]:
             x = f.px(b.at)
             bar = (f'<line class="{cls}{dotted}" x1="{x:.2f}" x2="{x:.2f}" y1="{f.py(b.lo):.2f}" '
                    f'y2="{f.py(b.hi):.2f}"/>')
-            if math.isfinite(b.centre):
-                bar += (f'<line class="centre" x1="{x - 4:.2f}" x2="{x + 4:.2f}" y1="{f.py(b.centre):.2f}" '
-                        f'y2="{f.py(b.centre):.2f}"/>')
+            if math.isfinite(b.center):
+                bar += (f'<line class="center" x1="{x - 4:.2f}" x2="{x + 4:.2f}" y1="{f.py(b.center):.2f}" '
+                        f'y2="{f.py(b.center):.2f}"/>')
         else:
             y = f.py(b.at)
             bar = (f'<line class="{cls}{dotted}" x1="{f.px(b.lo):.2f}" x2="{f.px(b.hi):.2f}" y1="{y:.2f}" '
                    f'y2="{y:.2f}"/>')
-            if math.isfinite(b.centre):
-                bar += (f'<line class="centre" x1="{f.px(b.centre):.2f}" x2="{f.px(b.centre):.2f}" '
+            if math.isfinite(b.center):
+                bar += (f'<line class="center" x1="{f.px(b.center):.2f}" x2="{f.px(b.center):.2f}" '
                         f'y1="{y - 4:.2f}" y2="{y + 4:.2f}"/>')
         out.append(bar)
     return out
@@ -250,7 +250,7 @@ def _mark(f: _Frame, m: Mark) -> list[str]:
 def _drawn(f: _Frame, d: Drawn) -> list[str]:
     match d:
         case Series():
-            cls = "ref" if d.colour is None else f"s{d.colour}"
+            cls = "ref" if d.color is None else f"s{d.color}"
             return [f'<g class="series {cls}" data-series="{escape(d.level)}">',
                     *(s for m in d.marks for s in _mark(f, m)), "</g>"]
         case Trace():
@@ -265,8 +265,8 @@ def _plot(plot: Plot, *, width: float) -> str:
     return "".join([*_axes(f, plot), *(s for d in plot.marks for s in _drawn(f, d)), "</svg>"])
 
 
-def _palette_css(colours: tuple[str, ...], reference: str) -> str:
-    return " ".join(f"--c{k}: {c};" for k, c in enumerate(colours)) + f" --ref: {reference};"
+def _palette_css(colors: tuple[str, ...], reference: str) -> str:
+    return " ".join(f"--c{k}: {c};" for k, c in enumerate(colors)) + f" --ref: {reference};"
 
 
 _CSS = """
@@ -307,7 +307,7 @@ svg { display: block; width: 100%%; height: auto; overflow: visible; }
 .guide { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 5 4; }
 .one { stroke: var(--muted); stroke-width: 1; }
 .bound-line { stroke: var(--fg); stroke-width: 1; stroke-dasharray: 8 3 2 3; }
-.centre { stroke-width: 1.5; }
+.center { stroke-width: 1.5; }
 .err { stroke: var(--fg); stroke-width: 1; }
 .mark { fill: none; stroke: var(--fg); stroke-width: 1.5; }
 .rms-line { fill: none; stroke: var(--fg); stroke-width: 1.5; }
@@ -348,23 +348,23 @@ _SCRIPT = """
 
 
 def _series_css(palette: int) -> str:
-    out = [f".s{k} {{ color: var(--c{k}); }} .s{k} .line, .s{k} .bar, .s{k} .centre {{ stroke: var(--c{k}); }} "
+    out = [f".s{k} {{ color: var(--c{k}); }} .s{k} .line, .s{k} .bar, .s{k} .center {{ stroke: var(--c{k}); }} "
            f".s{k} .band, .s{k} .pt, .s{k} .lone {{ fill: var(--c{k}); }}" for k in range(palette)]
-    out.append(".ref { color: var(--ref); } .ref .line, .ref .bar, .ref .centre { stroke: var(--ref); } "
+    out.append(".ref { color: var(--ref); } .ref .line, .ref .bar, .ref .center { stroke: var(--ref); } "
                ".ref .band, .ref .pt, .ref .lone { fill: var(--ref); }")
     return "\n".join(out)
 
 
 def _entry(e: Entry) -> str:
-    cls = "ref" if e.colour is None else f"s{e.colour}"
-    dash = ' stroke-dasharray="6 4"' if e.colour is None else ""
+    cls = "ref" if e.color is None else f"s{e.color}"
+    dash = ' stroke-dasharray="6 4"' if e.color is None else ""
     return (f'<span class="{cls}" data-series="{escape(e.level)}"><svg viewBox="0 0 28 10" aria-hidden="true">'
             f'<line x1="0" x2="28" y1="5" y2="5" stroke="currentColor" stroke-width="2"{dash}/></svg>'
-            f'{escape(e.level)}{" (reference)" if e.colour is None else ""}</span>')
+            f'{escape(e.level)}{" (reference)" if e.color is None else ""}</span>')
 
 
 def _ramp(ramp: Ramp) -> str:
-    """A colour scale's key: its low end's text, the ramp (none to each hue, a diverging scale's first hue below its
+    """A color scale's key: its low end's text, the ramp (none to each hue, a diverging scale's first hue below its
     middle), its high end's."""
     if len(ramp.hues) == 1:
         stops = (f'<stop offset="0" stop-color="var(--c{ramp.hues[0]})" stop-opacity="0"/>'
@@ -397,7 +397,7 @@ def page(drawing: Drawing) -> str:
     """The page: the heading, what the numbers are, the legend, the grid of panels, and the table view."""
     head = "".join(f"<th>{escape(c)}</th>" for c in drawing.cells.columns)
     rows = "".join("<tr>" + "".join(f"<td>{escape(c)}</td>" for c in r) + "</tr>" for r in drawing.cells.rows)
-    palette = sum(1 for e in drawing.legend.series if e.colour is not None)
+    palette = sum(1 for e in drawing.legend.series if e.color is not None)
     css = _CSS % {"light": _palette_css(LIGHT, REFERENCE_LIGHT), "dark": _palette_css(DARK, REFERENCE_DARK),
                   "columns": drawing.columns, "series": _series_css(palette)}
     lines = "".join(f"<div>{escape(line)}</div>" for line in drawing.meta)

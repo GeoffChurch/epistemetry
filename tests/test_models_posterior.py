@@ -18,7 +18,7 @@ from tests.bradley_terry_toy import CONSTANTS, model_over, new_to_old, old_layou
 
 @pytest.mark.parametrize("seed", [0, 1])
 def test_the_log_density_is_the_ratings_model_s_at_mapped_positions(seed: int) -> None:
-    """At each recorded old position the new log density differs by a constant (the joint division's normalisers, and
+    """At each recorded old position the new log density differs by a constant (the joint division's normalizers, and
     the unit normal on the old design's v columns that read no verdict, which the new design does not hold) and the
     gradient is the old one's at the mapped coordinates."""
     data = store(seed)

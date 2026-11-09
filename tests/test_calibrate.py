@@ -25,17 +25,17 @@ def _spike_slab(rng: np.random.Generator, size: tuple[int, ...]) -> np.ndarray:
 
 
 def _arm_means(seed: int, groups: int, arms: int, seeds: int, rho: float) -> list[tuple[str, float, float, float]]:
-    """(group, truth, centre, scale) for each arm's mean over its seeds: unit errors sqrt(rho) U_arm + sqrt(1 - rho)
+    """(group, truth, center, scale) for each arm's mean over its seeds: unit errors sqrt(rho) U_arm + sqrt(1 - rho)
     W_unit, both spike-and-slab with unit variance, so the arm mean's error has sd sqrt(rho + (1 - rho) / seeds)."""
     rng = np.random.default_rng(seed)
     sd = math.sqrt(rho + (1 - rho) / seeds)
     out = []
     for g in range(groups):
-        centre = rng.normal(size=arms)
+        center = rng.normal(size=arms)
         U = _spike_slab(rng, (arms,))
         W = _spike_slab(rng, (arms, seeds))
-        truth = centre + math.sqrt(rho) * U + math.sqrt(1 - rho) * W.mean(1)
-        out += [(f"g{g}", float(t), float(c), sd) for t, c in zip(truth, centre)]
+        truth = center + math.sqrt(rho) * U + math.sqrt(1 - rho) * W.mean(1)
+        out += [(f"g{g}", float(t), float(c), sd) for t, c in zip(truth, center)]
     return out
 
 
@@ -75,20 +75,20 @@ def test_error_pool_standardizes() -> None:
 def test_a_standard_normal_pool_reproduces_the_gaussian_value() -> None:
     """Revisions drawn as N(0, shift / s^2) with the scale ratio sqrt(after) / s, and N(0, 1) errors after, are the
     Gaussian revision: the recalibrated value matches the Gaussian one."""
-    centre, now, after = 0.3, 0.09, 0.02
+    center, now, after = 0.3, 0.09, 0.02
     s = math.sqrt(now)
     rng = np.random.default_rng(2)
-    rev_rows = [("k", centre, s, centre + math.sqrt(now - after) * z, math.sqrt(after))
+    rev_rows = [("k", center, s, center + math.sqrt(now - after) * z, math.sqrt(after))
                 for z in rng.standard_normal(20000)]
     err_rows = [("k", float(z), 0.0, 1.0) for z in rng.standard_normal(20000)]
     revisions = RevisionPool.build(rev_rows, fallback={}, min_count=50)
     errors = ErrorPool.build(err_rows, fallback={}, min_count=50)
     target = ThreeWay(margin=0.5)
-    c, sc, inner = recalibrated_draws(np.array([centre]), np.array([s]), revision_keys=["k"], error_keys=["k"],
+    c, sc, inner = recalibrated_draws(np.array([center]), np.array([s]), revision_keys=["k"], error_keys=["k"],
                                       revisions=revisions, errors=errors, rng=np.random.default_rng(3), outer=4000,
                                       inner=400)
     v_recal = value(target, location_scale(c, sc, inner), blocks=20)
-    rev = GaussianRevision(centre=np.array([centre]), cov_now=np.array([[now]]), cov_after=np.array([[after]]),
+    rev = GaussianRevision(center=np.array([center]), cov_now=np.array([[now]]), cov_after=np.array([[after]]),
                            shift_cov=np.array([[now - after]]))
     v_gauss = value(target, rev.draws(np.random.default_rng(4), outer=4000, inner=400), blocks=20)
     assert abs(v_recal.value - v_gauss.value) < 4 * math.hypot(v_recal.se, v_gauss.se) + 3e-3

@@ -9,16 +9,16 @@ them; numeric, log2, ordinal and nominal axes are all axes of placed ticks) and 
 drawn:
 
 - `Points`: a dot per item;
-- `ErrorBars`: an interval per item, upright or across, with a centre tick where it has one;
+- `ErrorBars`: an interval per item, upright or across, with a center tick where it has one;
 - `Band`: an interval along x, a run of one unit drawn as a bar;
 - `Line`: a line along x, through runs of vertices, a segment dotted where either end is, a run of one a square;
 - `Levels` and `Spans`: reference lines and bands across the plot; `Diagonal`: the line y = x;
 - `Bars`: rectangles from a base (a histogram's bins);
-- `Tiles`: rectangles shaded on a colour scale, or empty;
+- `Tiles`: rectangles shaded on a color scale, or empty;
 - `Texts`: short text at a place.
 
 A mark's `style` is a closed set (a `Literal`, checked), which each renderer maps to its own drawing. Marks of a series
-are grouped in a `Series`, which colours them by its place in the palette (None: a reference, grey); a rule's own
+are grouped in a `Series`, which colors them by its place in the palette (None: a reference, gray); a rule's own
 marks in a `Trace`. An item's `tags` are what a reader can inspect of it (its hover text, its arrival order), which the
 page keeps as data attributes and a paper's figure drops.
 """
@@ -51,14 +51,14 @@ class Axis:
 
 
 #: How a point is drawn: an observation of a slice's unit; a forecast's observation; a ring round one a rule is met
-#: on; a hover target (the page's alone); a rule's own reading (its marked points hollow); an estimate's centre, and
+#: on; a hover target (the page's alone); a rule's own reading (its marked points hollow); an estimate's center, and
 #: one no observation measured.
 PointStyle = Literal["observation", "forecast", "ring", "hover", "trace", "estimate", "extrapolated"]
-#: How an interval is drawn: a series' interval (wide and faint, a tick at its centre); a value's own error (thin ink).
+#: How an interval is drawn: a series' interval (wide and faint, a tick at its center); a value's own error (thin ink).
 BarStyle = Literal["interval", "error"]
 #: How a line is drawn: a series' line (segment by segment, dotted where a unit was not measured); a rule's reading.
 LineStyle = Literal["series", "trace"]
-#: How a reference line is drawn: a fixed guide (dashed); the level 1 of a running rms; a rule's bound (labelled).
+#: How a reference line is drawn: a fixed guide (dashed); the level 1 of a running rms; a rule's bound (labeled).
 LevelStyle = Literal["guide", "unit", "bound"]
 Orientation = Literal["upright", "across"]
 
@@ -81,13 +81,13 @@ class Points:
 
 @dataclass(frozen=True, kw_only=True)
 class Range:
-    """An interval from `lo` to `hi` at `at` along the other axis, with its centre (NaN for no tick), drawn dotted or
+    """An interval from `lo` to `hi` at `at` along the other axis, with its center (NaN for no tick), drawn dotted or
     not."""
 
     at: float
     lo: float
     hi: float
-    centre: float
+    center: float
     dotted: bool
 
 
@@ -133,7 +133,7 @@ class Line:
 
 @dataclass(frozen=True, kw_only=True)
 class Level:
-    """A reference line at `at`, labelled (a rule's bound names its rule) or not (`label` empty)."""
+    """A reference line at `at`, labeled (a rule's bound names its rule) or not (`label` empty)."""
 
     at: float
     label: str
@@ -180,7 +180,7 @@ class Rect:
 
 @dataclass(frozen=True, kw_only=True)
 class Bars:
-    """Rectangles from a base, a series' colour (a histogram's bins)."""
+    """Rectangles from a base, a series' color (a histogram's bins)."""
 
     items: tuple[Rect, ...]
 
@@ -209,7 +209,7 @@ class Label:
 
 @dataclass(frozen=True, kw_only=True)
 class Texts:
-    """Short text, centred at each place (a cell's)."""
+    """Short text, centered at each place (a cell's)."""
 
     items: tuple[Label, ...]
 
@@ -219,10 +219,10 @@ Mark = Points | ErrorBars | Band | Line | Levels | Spans | Diagonal | Bars | Til
 
 @dataclass(frozen=True, kw_only=True)
 class Series:
-    """A series' marks, coloured by its place in the palette (`colour`), or grey and dashed for a reference (None)."""
+    """A series' marks, colored by its place in the palette (`color`), or gray and dashed for a reference (None)."""
 
     level: str
-    colour: int | None
+    color: int | None
     marks: tuple[Mark, ...]
 
 
@@ -263,10 +263,10 @@ class Panel:
 
 @dataclass(frozen=True, kw_only=True)
 class Entry:
-    """A series in the legend, coloured as its `Series`."""
+    """A series in the legend, colored as its `Series`."""
 
     level: str
-    colour: int | None
+    color: int | None
 
 
 #: A sample the paper's legend draws beside its words: a dotted line; an observation's point; a ring; a hollow
@@ -282,7 +282,7 @@ class Key:
 
 @dataclass(frozen=True, kw_only=True)
 class Ramp:
-    """A colour scale's key: from `lo` to `hi`, shaded in palette hues `hues` (one for a sequential scale, a negative
+    """A color scale's key: from `lo` to `hi`, shaded in palette hues `hues` (one for a sequential scale, a negative
     and a positive one for a diverging one), with the ends' text."""
 
     hues: tuple[int, ...]
@@ -295,7 +295,7 @@ class Ramp:
 class Legend:
     """The series, then what the marks mean: in words beside the legend for the page (`notes`, whose header already
     says what the numbers are), and as samples (`keys`) with a caption (`caption`, smaller when `caption_small`) for a
-    paper's figure; and a colour scale's key, or None."""
+    paper's figure; and a color scale's key, or None."""
 
     series: tuple[Entry, ...]
     notes: tuple[str, ...]

@@ -92,7 +92,7 @@ def test_n_eff_stays_within_one_and_F_on_a_degenerate_frame():
 
 def test_residual_correlation_of_independent_frames_reads_near_zero():
     """The null calibration: after removing the common factor, independent frames must still look
-    independent -- and specifically must NOT pick up the -1/(F-1) = -0.077 artefact that centring
+    independent -- and specifically must NOT pick up the -1/(F-1) = -0.077 artifact that centering
     frames against each other would induce. This is what the leave-one-out regressor buys."""
     F, N, C = 14, 20, 60
     K = frame_gram(common_factor_residual(_indep(F, N, C), _w(F, N)), _w(F, N))
@@ -102,7 +102,7 @@ def test_residual_correlation_of_independent_frames_reads_near_zero():
 
 @pytest.mark.parametrize("cells,floor", [(1000, 0.97), (10000, 0.98)])
 def test_n_eff_of_independent_frames_approaches_F_as_cells_grow(cells, floor):
-    """THE FINITE-SAMPLE BIAS, pinned rather than idealised away. `r_i` sums only the POSITIVE part
+    """THE FINITE-SAMPLE BIAS, pinned rather than idealized away. `r_i` sums only the POSITIVE part
     of a noisy correlation, so independent frames' incidental correlations (order 1/sqrt(cells))
     survive one-sided and bias `r_i` up, `n_eff` down. The bias shrinks with cells and always errs
     toward UNDER-crediting evidence, which is the safe direction for a confidence readout. The
@@ -131,7 +131,7 @@ def test_inserting_a_duplicate_does_not_move_n_eff_on_average():
     carry a genuine panel-specific bias, because the duplication response depends on the
     correlation structure. Pinned-grid subsets read -0.077 to +0.029 across F=4..14, while
     a consumer's real 5-frame MT-quality panel reads +0.167 with an interval excluding
-    zero. So this test pins the null behaviour, NOT a universal property, and a consumer owes its
+    zero. So this test pins the null behavior, NOT a universal property, and a consumer owes its
     own panel this measurement -- see `epistemetry/panel/redundancy.py`'s COMPOSITION PRECISION paragraph
     for the error budget that follows (+-0.5 spread, +-0.2 panel bias).
 

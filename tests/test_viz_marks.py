@@ -32,9 +32,9 @@ def _axis() -> Axis:
 
 def _every_mark() -> Drawing:
     dots = tuple(Dot(x=float(k), y=float(k), marked=k % 2 == 0, tags={"tip": f"point {k}"}) for k in range(3))
-    ranges = (Range(at=1.0, lo=0.5, hi=1.5, centre=1.0, dotted=False),
-              Range(at=2.0, lo=1.5, hi=2.5, centre=math.nan, dotted=True))
-    series = Series(level="a", colour=0, marks=(
+    ranges = (Range(at=1.0, lo=0.5, hi=1.5, center=1.0, dotted=False),
+              Range(at=2.0, lo=1.5, hi=2.5, center=math.nan, dotted=True))
+    series = Series(level="a", color=0, marks=(
         Band(runs=((Across(x=0.0, lo=0.0, hi=1.0), Across(x=1.0, lo=0.5, hi=1.5)), (Across(x=3.0, lo=2.0, hi=3.0),))),
         Line(style="series", runs=((Vertex(x=0.0, y=0.5, dotted=False), Vertex(x=1.0, y=1.0, dotted=False),
                                     Vertex(x=2.0, y=1.5, dotted=True)),
@@ -46,7 +46,7 @@ def _every_mark() -> Drawing:
              *(Levels(style=s, orientation=o, items=(Level(at=1.0, label="", tags={}),
                                                     Level(at=2.0, label="bound", tags={"rule": "r"})))
                for s in get_args(LevelStyle) for o in ("across", "upright")),
-             Diagonal(), series, Series(level="ref", colour=None, marks=(Points(style="observation", items=dots),)),
+             Diagonal(), series, Series(level="ref", color=None, marks=(Points(style="observation", items=dots),)),
              Trace(rule="r", marks=(Line(style="trace", runs=((Vertex(x=0.0, y=1.0, dotted=False),
                                                                 Vertex(x=1.0, y=2.0, dotted=False)),)),)),
              Tiles(items=(Tile(rect=Rect(x0=0.0, x1=1.0, y0=0.0, y1=1.0, tags={"tip": "cell"}), hue=0, strength=0.4),
@@ -55,7 +55,7 @@ def _every_mark() -> Drawing:
     plot = Plot(label="every mark", x=_axis(), y=_axis(), x_label="x", y_label="y", height=1.0, marks=marks)
     strip = Plot(label="strip", x=_axis(), y=_axis(), x_label="x", y_label="y", height=0.5, marks=())
     return Drawing(heading="every mark", title="every mark", meta=("what the numbers are",),
-                   legend=Legend(series=(Entry(level="a", colour=0), Entry(level="ref", colour=None)),
+                   legend=Legend(series=(Entry(level="a", color=0), Entry(level="ref", color=None)),
                                  notes=("a note",), keys=tuple(Key(sample=s, text=s) for s in get_args(KeySample)),
                                  caption="caption", caption_small=False,
                                  ramp=Ramp(hues=(0, 1), lo="-3", hi="3", text="r")),
@@ -71,7 +71,7 @@ def test_the_page_draws_every_mark() -> None:
     c = _parsed(page)
     classes = {a.get("class") for _, a in c.tags}
     assert {"band", "bar", "line", "line dotted", "lone", "pt", "mark", "hit", "rms-pt", "rms-pt marked", "est",
-            "est hollow", "err", "err dotted", "centre", "guide-band", "guide", "one", "bound-line", "bound", "bin",
+            "est hollow", "err", "err dotted", "center", "guide-band", "guide", "one", "bound-line", "bound", "bin",
             "tile", "tile empty", "cell", "rms-line"} <= classes
     assert sum(1 for t, a in c.tags if a.get("data-tip")) >= 3 * len(get_args(PointStyle))
 

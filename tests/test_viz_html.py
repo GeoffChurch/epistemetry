@@ -1,5 +1,5 @@
 """The HTML renderer (`epistemetry.viz.html`) on a fixed table: one self-contained page, every series in its legend
-and in every panel that holds it, the palette's colours by level, references and unmeasured units drawn apart, and the
+and in every panel that holds it, the palette's colors by level, references and unmeasured units drawn apart, and the
 table view holding every row."""
 from __future__ import annotations
 
@@ -11,16 +11,16 @@ from pathlib import Path
 import pytest
 
 from epistemetry.viz import compose
-from epistemetry.viz.compose import colour
+from epistemetry.viz.compose import color
 from epistemetry.viz.html import Html, page
 from epistemetry.viz.slice import Line, Point, SliceTable
 from epistemetry.viz.style import DARK, LIGHT
 
 
-def _line(facet: str, series: str, level: str, centre: float, *, measured: bool = True,
+def _line(facet: str, series: str, level: str, center: float, *, measured: bool = True,
           ends: bool = True) -> Line:
-    return Line(facet=(facet,), series=series, level=level, x=math.log2(float(level)), centre=centre,
-                lo=centre - 1 if ends else math.nan, hi=centre + 1 if ends else math.nan, measured=measured,
+    return Line(facet=(facet,), series=series, level=level, x=math.log2(float(level)), center=center,
+                lo=center - 1 if ends else math.nan, hi=center + 1 if ends else math.nan, measured=measured,
                 note="" if ends else "one observation: no interval")
 
 
@@ -37,7 +37,7 @@ def _table(order: tuple[str, ...] = ("cap90", "pm100")) -> SliceTable:
                    for s, d in ((1, -0.4), (2, 0.3)))
     return SliceTable(x="size", coordinate="size:log2", series="arm", facets=("venue",),
                       panels=(("dewiki",), ("frnews",)), order=order, references=("chance",),
-                      interval="credible:0.95", display="percent", centre="posterior median", nominal=False,
+                      interval="credible:0.95", display="percent", center="posterior median", nominal=False,
                       levels=None, lines=tuple(lines), points=points)
 
 
@@ -94,12 +94,12 @@ def test_the_palette_is_both_themes_by_level_and_references_are_apart() -> None:
     for light, dark in zip(LIGHT, DARK, strict=True):
         assert light in html and dark in html
     assert "prefers-color-scheme: dark" in html
-    # A level keeps its colour when the other is filtered out.
-    assert colour(_table(("cap90", "pm100")), "pm100") == 1
-    assert colour(_table(("cap90", "pm100")), "chance") is None
+    # A level keeps its color when the other is filtered out.
+    assert color(_table(("cap90", "pm100")), "pm100") == 1
+    assert color(_table(("cap90", "pm100")), "chance") is None
     c = _parsed(html)
     assert any(t == "path" and a["class"] == "line dotted" for t, a in c.tags)   # the unmeasured 8 -> 16 segment
-    # frnews's cap90 at 32 has a centre and no interval (one observation): on the line, outside the band.
+    # frnews's cap90 at 32 has a center and no interval (one observation): on the line, outside the band.
     starts = [i for i, (t, a) in enumerate(c.tags) if t == "g" and a.get("data-series") == "cap90"]
     band = next(a for t, a in c.tags[starts[1]:] if t == "polygon")
     assert len((band["points"] or "").split()) == 6

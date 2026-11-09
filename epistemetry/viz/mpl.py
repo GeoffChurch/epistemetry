@@ -44,9 +44,9 @@ class Mpl:
         figure(drawing).savefig(path, bbox_inches="tight")
 
 
-def _ink(colour: int | None) -> tuple[str, Literal["-", "--"]]:
-    """A series' colour and its line's dash: the palette's, or a reference's grey and dashed."""
-    return (REFERENCE_LIGHT, "--") if colour is None else (LIGHT[colour], "-")
+def _ink(color: int | None) -> tuple[str, Literal["-", "--"]]:
+    """A series' color and its line's dash: the palette's, or a reference's gray and dashed."""
+    return (REFERENCE_LIGHT, "--") if color is None else (LIGHT[color], "-")
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -154,13 +154,13 @@ def _error_bars(ax: Axes, m: ErrorBars, ink: str) -> None:
                 lines(at, lo, hi, colors=INK, linewidth=0.8, linestyles=":" if dotted else "solid")
             case _:
                 assert_never(m.style)
-    centred = [b for b in m.items if math.isfinite(b.centre)]
-    if centred:
+    centered = [b for b in m.items if math.isfinite(b.center)]
+    if centered:
         if m.orientation == "upright":
-            ax.scatter([b.at for b in centred], [b.centre for b in centred], marker="_", s=30, color=ink,
+            ax.scatter([b.at for b in centered], [b.center for b in centered], marker="_", s=30, color=ink,
                        linewidths=1)
         else:
-            ax.scatter([b.centre for b in centred], [b.at for b in centred], marker="|", s=30, color=ink,
+            ax.scatter([b.center for b in centered], [b.at for b in centered], marker="|", s=30, color=ink,
                        linewidths=1)
 
 
@@ -242,7 +242,7 @@ def _mark(ax: Axes, m: Mark, ink: str, dash: Literal["-", "--"]) -> None:
 def _drawn(ax: Axes, d: Drawn) -> None:
     match d:
         case Series():
-            ink, dash = _ink(d.colour)
+            ink, dash = _ink(d.color)
             for m in d.marks:
                 _mark(ax, m, ink, dash)
         case Trace():
@@ -261,9 +261,9 @@ def _plot(ax: Axes, plot: Plot) -> None:
 def _handles(entries: Sequence[Entry], keys: Sequence[Key]) -> list[Line2D]:
     handles = []
     for e in entries:
-        ink, dash = _ink(e.colour)
+        ink, dash = _ink(e.color)
         handles.append(Line2D([], [], color=ink, linestyle=dash,
-                              label=e.level + (" (reference)" if e.colour is None else "")))
+                              label=e.level + (" (reference)" if e.color is None else "")))
     for k in keys:
         match k.sample:
             case "dotted":
@@ -283,7 +283,7 @@ def _handles(entries: Sequence[Entry], keys: Sequence[Key]) -> list[Line2D]:
 
 
 def _ramp(fig: Figure, ramp: Ramp, axes: Sequence[Axes]) -> None:
-    """A colour scale's key beside the panels: white to each hue (a diverging scale's first hue below its middle)."""
+    """A color scale's key beside the panels: white to each hue (a diverging scale's first hue below its middle)."""
     stops = (["white", LIGHT[ramp.hues[0]]] if len(ramp.hues) == 1 else
              [LIGHT[ramp.hues[0]], "white", LIGHT[ramp.hues[1]]])
     bar = fig.colorbar(ScalarMappable(norm=Normalize(0.0, 1.0), cmap=LinearSegmentedColormap.from_list("ramp", stops)),

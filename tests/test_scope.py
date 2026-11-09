@@ -189,7 +189,7 @@ def test_lower_tail_is_deterministic_in_its_seed_and_its_settings_are_required()
         lower_tail(z, resamples=50, seed=3, statistic=SquaredExcess())  # type: ignore[call-arg]
 
 
-def test_lower_tail_deviation_is_standardised_by_the_bootstrap_variance() -> None:
+def test_lower_tail_deviation_is_standardized_by_the_bootstrap_variance() -> None:
     z = _panel(11)
     lt = lower_tail(z, resamples=80, seed=1, threshold=0.0, statistic=SquaredExcess())
     ref = loo_median(z, axis=0)

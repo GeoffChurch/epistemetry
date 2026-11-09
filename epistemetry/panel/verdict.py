@@ -85,8 +85,8 @@ def consensus_anomaly(scores: list[np.ndarray], noise_floors: np.ndarray,
 
 def verdict(opinion: Opinion) -> ConsensusResult:
     """The Scorer-basis moment-triple readout over a stored `Opinion`: `confidence` = Σw (the 0th
-    moment), `score` = the weighted LOWER median (the robust 1st-moment analogue), `conflict` =
-    weighted_quantile(.75) - weighted_quantile(.25) (the robust 2nd-moment analogue, an
+    moment), `score` = the weighted LOWER median (the robust 1st-moment analog), `conflict` =
+    weighted_quantile(.75) - weighted_quantile(.25) (the robust 2nd-moment analog, an
     inter-quartile WIDTH). Reproduces `consensus_anomaly`'s (score, confidence, conflict) triple
     bit-for-bit (atol=0) from `opinion`'s kept fiber -- see `Opinion.from_fiber`'s docstring: the
     fiber is stored precisely so this reduction can happen at verdict time instead of transiently

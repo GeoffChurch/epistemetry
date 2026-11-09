@@ -94,7 +94,7 @@ def parser() -> argparse.ArgumentParser:
     plot.add_argument("--x", help="ATTR:log2, ATTR:linear, ATTR:ordinal[:L1,L2...], ATTR:nominal[:L1,L2...] or "
                                   "ATTR:sorted-<descending|ascending>; a calibration view's may be arrival, and is "
                                   "given with standardized and on-scale only")
-    plot.add_argument("--series", help="the attribute each line, or each point's colour, is a level of")
+    plot.add_argument("--series", help="the attribute each line, or each point's color, is a level of")
     plot.add_argument("--facet", action="append", help="an attribute with one panel per level (repeats)")
     plot.add_argument("--where", action="append", help="ATTR=LEVEL[,LEVEL...]: the levels kept (repeats)")
     plot.add_argument("--interval", help="a slice's: credible:LEVEL, predictive:LEVEL, observed:LEVEL or "
@@ -108,7 +108,7 @@ def parser() -> argparse.ArgumentParser:
     plot.add_argument("--rule", action="append", help="a calibration view's: an escalation rule's record as JSON "
                                                       "(repeats)")
     plot.add_argument("--order", help="the series levels drawn, in palette order, comma-separated")
-    plot.add_argument("--reference", action="append", help="a series level drawn grey and dashed (repeats)")
+    plot.add_argument("--reference", action="append", help="a series level drawn gray and dashed (repeats)")
     plot.add_argument("--out", help="the figure: .html, .pdf or .svg; its table's CSV goes beside it")
     plot.add_argument("--title")
     plot.add_argument("--y-label", dest="y_label")

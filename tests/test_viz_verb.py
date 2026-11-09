@@ -67,7 +67,7 @@ def test_the_verb_writes_the_figure_and_its_table(tmp_path: Path) -> None:
     rows = _rows(out.with_suffix(".csv"))
     assert sum(r["kind"] == "line" for r in rows) == N and sum(r["kind"] == "point" for r in rows) == 2 * len(SEEN)
     expected = take(SOURCE, _slice(interval=Credible(level=0.95), display=TENFOLD, where={"V": ("5000",)}))
-    assert [float(r["centre"]) for r in rows if r["kind"] == "line"] == [ln.centre for ln in expected.lines]
+    assert [float(r["center"]) for r in rows if r["kind"] == "line"] == [ln.center for ln in expected.lines]
 
 
 def test_a_saved_spec_with_one_field_overridden_by_its_flag(tmp_path: Path) -> None:
@@ -120,7 +120,7 @@ def test_the_parser_refuses_what_it_cannot_read(tmp_path: Path, capsys: pytest.C
         with pytest.raises((ValueError, TypeError), match=match):
             parse({**_raw(tmp_path), field: bad})
     with pytest.raises(ValueError, match="unknown fields"):
-        parse({**_raw(tmp_path), "colour": "red"})
+        parse({**_raw(tmp_path), "color": "red"})
     assert main(["plot", *FLAGS[:2], *FLAGS[4:], "--source", "tests.test_viz_verb:NOT_A_SOURCE", "--out",
                  str(tmp_path / "f.html")]) == 2
     assert "not a slice source" in capsys.readouterr().err

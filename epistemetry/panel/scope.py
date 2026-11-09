@@ -25,7 +25,7 @@ setting rather than a dominated one:
 
 The mix is linear in the floor (equivalently in the correlation), so each preset is exactly its pure floor (a
 weight of 0 times a finite floor adds nothing): `AUDITING` and `POOLING` reproduce the per-group and pooled floors
-bit for bit. The bench's prototype mixed in Fisher z; on a stated, not estimated, lambda the scale only reparametrises
+bit for bit. The bench's prototype mixed in Fisher z; on a stated, not estimated, lambda the scale only reparametrizes
 the path between the two presets, and the linear one is exact at both ends.
 
 An estimated strength was tried and dropped: the empirical-Bayes shrinkage of each per-group correlation toward the

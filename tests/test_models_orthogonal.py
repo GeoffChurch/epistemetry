@@ -36,11 +36,11 @@ def part(name: str) -> Part:
 
 
 def main(name: str) -> Factor:
-    return Factor(name=name, parts=(part(name),), spread=Spread(name=f"{name}_sd"), centring=Raw())
+    return Factor(name=name, parts=(part(name),), spread=Spread(name=f"{name}_sd"), centering=Raw())
 
 
-def joint(name: str, *names: str, centring: Raw | Orthogonal) -> Factor:
-    return Factor(name=name, parts=tuple(part(n) for n in names), spread=Spread(name=f"{name}_sd"), centring=centring)
+def joint(name: str, *names: str, centering: Raw | Orthogonal) -> Factor:
+    return Factor(name=name, parts=tuple(part(n) for n in names), spread=Spread(name=f"{name}_sd"), centering=centering)
 
 
 def design(attributes: Sequence[str], factors: Sequence[Factor], rows: Sequence[Mapping[str, str]]) -> Design:
@@ -85,22 +85,22 @@ def unbalanced(seed: int) -> list[dict[str, str]]:
 # -- 7a: the design ---------------------------------------------------------------------------------------------------
 
 def test_on_a_balanced_grid_pi_is_the_anova_s() -> None:
-    """Every cell twice: the joint factor's Pi is the Kronecker product of the centring matrices I - J/n, and a main
-    factor declared orthogonal is centred over the constant alone."""
+    """Every cell twice: the joint factor's Pi is the Kronecker product of the centering matrices I - J/n, and a main
+    factor declared orthogonal is centered over the constant alone."""
     rows = [{"a": f"a{i}", "b": f"b{j}"} for i in range(3) for j in range(4) for _ in range(2)]
-    d = design(("a", "b"), (main("a"), main("b"), joint("a:b", "a", "b", centring=Orthogonal(weights=PerRow()))), rows)
+    d = design(("a", "b"), (main("a"), main("b"), joint("a:b", "a", "b", centering=Orthogonal(weights=PerRow()))), rows)
 
-    def centring(n: int) -> np.ndarray:
+    def centering(n: int) -> np.ndarray:
         return np.eye(n) - np.ones((n, n)) / n
 
     ab = d.factor("a:b")
     assert ab.levels == tuple((f"a{i}", f"b{j}") for i in range(3) for j in range(4))
     assert ab.projection is not None
-    assert np.allclose(ab.projection.projector, np.kron(centring(3), centring(4)), rtol=0, atol=1e-12)
+    assert np.allclose(ab.projection.projector, np.kron(centering(3), centering(4)), rtol=0, atol=1e-12)
     assert ab.projection.gain == pytest.approx(12 / 6)          # each level's weight 1/12, rank (3-1)(4-1)
-    alone = design(("a", "b"), (joint("a", "a", centring=Orthogonal(weights=PerRow())),), rows).factor("a")
+    alone = design(("a", "b"), (joint("a", "a", centering=Orthogonal(weights=PerRow())),), rows).factor("a")
     assert alone.projection is not None
-    assert np.allclose(alone.projection.projector, centring(3), rtol=0, atol=1e-12)
+    assert np.allclose(alone.projection.projector, centering(3), rtol=0, atol=1e-12)
 
 
 def test_the_covariance_averages_to_zero_over_each_constituent() -> None:
@@ -109,7 +109,7 @@ def test_the_covariance_averages_to_zero_over_each_constituent() -> None:
     level's distinct items. Pi is a projector of the rank the constraints leave."""
     rows = unbalanced(0)
     for weights in (PerRow(), PerDistinct(attribute="item")):
-        d = design(("item", "a", "b"), (main("a"), main("b"), joint("a:b", "a", "b", centring=Orthogonal(weights=weights))),
+        d = design(("item", "a", "b"), (main("a"), main("b"), joint("a:b", "a", "b", centering=Orthogonal(weights=weights))),
                    rows)
         ab = d.factor("a:b")
         assert ab.projection is not None
@@ -119,9 +119,9 @@ def test_the_covariance_averages_to_zero_over_each_constituent() -> None:
         assert np.allclose(bw @ pi, 0.0, atol=1e-12)
         assert np.allclose(pi, pi.T, atol=1e-14) and np.allclose(pi @ pi, pi, atol=1e-12)
         assert round(float(np.trace(pi))) == len(ab.levels) - np.linalg.matrix_rank(bw) > 0
-        # sigma^2 is the effects' expected weighted variance: tr(W K) = 1, W the weights normalised
+        # sigma^2 is the effects' expected weighted variance: tr(W K) = 1, W the weights normalized
         assert (w / w.sum()) @ np.diag(ab.projection.correlation) == pytest.approx(1.0, abs=1e-12)
-    cov = design(("item", "a", "b"), (main("a"), main("b"), joint("a:b", "a", "b", centring=Orthogonal(weights=PerRow()))),
+    cov = design(("item", "a", "b"), (main("a"), main("b"), joint("a:b", "a", "b", centering=Orthogonal(weights=PerRow()))),
                  rows).covariance({"a_sd": 0.0, "b_sd": 0.0, "a:b_sd": 1.3})
     assert np.trace(cov) > 1.0
     for attribute in ("a", "b"):
@@ -135,13 +135,13 @@ def test_a_factor_adding_nothing_beyond_its_parts_is_left_out() -> None:
     """b nested in a: each a:b cell is one b level, so b's indicators span every direction and Pi has rank 0. Raw, the
     same factor is b's partition and merges into it."""
     rows = [{"a": a, "b": b} for a, b in (("a0", "b0"), ("a0", "b1"), ("a1", "b2"), ("a1", "b3"))] * 2
-    orthogonal = design(("a", "b"), (main("a"), main("b"), joint("a:b", "a", "b", centring=Orthogonal(weights=PerRow()))),
+    orthogonal = design(("a", "b"), (main("a"), main("b"), joint("a:b", "a", "b", centering=Orthogonal(weights=PerRow()))),
                         rows)
     assert orthogonal.left_out == ("a:b",)
     assert orthogonal.structure.factors == (("a",), ("b",))
     with pytest.raises(ValueError, match="separates nothing"):
         orthogonal.factor("a:b")
-    raw = design(("a", "b"), (main("a"), main("b"), joint("a:b", "a", "b", centring=Raw())), rows)
+    raw = design(("a", "b"), (main("a"), main("b"), joint("a:b", "a", "b", centering=Raw())), rows)
     assert raw.left_out == () and raw.structure.factors == (("a",), ("b", "a:b"))
 
 
@@ -151,10 +151,10 @@ def test_factors_merge_only_at_equal_pi() -> None:
     rows = unbalanced(1)
     per_item = Orthogonal(weights=PerDistinct(attribute="item"))
     d = design(("item", "a", "b"), (main("a"), main("b"),
-                                    joint("a:b", "a", "b", centring=Orthogonal(weights=PerRow())),
-                                    joint("a:b again", "a", "b", centring=Orthogonal(weights=PerRow())),
-                                    joint("a:b per item", "a", "b", centring=per_item),
-                                    joint("a:b raw", "a", "b", centring=Raw())), rows)
+                                    joint("a:b", "a", "b", centering=Orthogonal(weights=PerRow())),
+                                    joint("a:b again", "a", "b", centering=Orthogonal(weights=PerRow())),
+                                    joint("a:b per item", "a", "b", centering=per_item),
+                                    joint("a:b raw", "a", "b", centering=Raw())), rows)
     assert d.structure.factors == (("a",), ("b",), ("a:b", "a:b again"), ("a:b per item",), ("a:b raw",))
     by_row, by_item = d.factor("a:b").projection, d.factor("a:b per item").projection
     assert by_row is not None and by_item is not None
@@ -166,24 +166,24 @@ def test_what_an_orthogonal_factor_cannot_read_is_refused() -> None:
     with pytest.raises(ValueError, match="'f' is orthogonal, and shifts"):
         Factor(name="f", parts=(part("a"), ShiftedPart(attribute="size", kernel=Identity(), by="a", offsets="o",
                                                        prior="o_sd")),
-               spread=Spread(name="s"), centring=orthogonal)
+               spread=Spread(name="s"), centering=orthogonal)
     with pytest.raises(ValueError, match="'f' is orthogonal, and places a kernel other than Identity on"):
         Factor(name="f", parts=(part("a"), Part(attribute="size", kernel=SquaredExponential(length="l"))),
-               spread=Spread(name="s"), centring=orthogonal)
+               spread=Spread(name="s"), centering=orthogonal)
     for spread in (GroupedSpread(by="a", names=(("a0", "s0"),)), Loading(by="a", names=(("a0", "s0"),)),
                    ScaledSpread(spread=Spread(name="s"), scale=PowerScale(attribute="size", exponent="g", at=0.0))):
         with pytest.raises(ValueError, match=f"'f' is orthogonal, and its spread is a {type(spread).__name__}"):
-            Factor(name="f", parts=(part("a"),), spread=spread, centring=orthogonal)
+            Factor(name="f", parts=(part("a"),), spread=spread, centering=orthogonal)
     ordered = Ordered(name="size", coordinate=Log2(), absent=AbsentLevel())
     with pytest.raises(ValueError, match="identity kernel is for categorical"):
         Declarations(attributes=(cat("a"), ordered), implications=(), nestings=(),
-                     factors=(joint("f", "a", "size", centring=orthogonal),), fixed=(), covariates=())
+                     factors=(joint("f", "a", "size", centering=orthogonal),), fixed=(), covariates=())
     with pytest.raises(ValueError, match="'f''s weights names 'item', which is not a declared attribute"):
         Declarations(attributes=(cat("a"), cat("b")), implications=(), nestings=(),
-                     factors=(joint("f", "a", "b", centring=Orthogonal(weights=PerDistinct(attribute="item"))),),
+                     factors=(joint("f", "a", "b", centering=Orthogonal(weights=PerDistinct(attribute="item"))),),
                      fixed=(), covariates=())
     with pytest.raises(ValueError, match="factor 'f': a level is weighed per distinct 'item'"):
-        design(("item", "a", "b"), (joint("f", "a", "b", centring=Orthogonal(weights=PerDistinct(attribute="item"))),),
+        design(("item", "a", "b"), (joint("f", "a", "b", centering=Orthogonal(weights=PerDistinct(attribute="item"))),),
                [{"item": "t0", "a": "a0", "b": "b0"}, {"a": "a1", "b": "b0"}])
 
 
@@ -203,8 +203,9 @@ def test_the_exact_gaussian_reads_pi(folding: CarryAll | FoldThese) -> None:
     orthogonal factor carried as latent cells (Pi relates cells at unequal levels, `_cell_pairs`) or folded into the
     noise (its blocks Pi's components)."""
     rows = [{k: v for k, v in r.items() if k != "item"} | {"seed": str(k)} for k, r in enumerate(unbalanced(2))]
-    d = design(("a", "b", "seed"), (main("a"), main("b"), joint("a:b", "a", "b", centring=Orthogonal(weights=PerRow())),
-                                    main("seed")), rows)
+    d = design(("a", "b", "seed"),
+               (main("a"), main("b"), joint("a:b", "a", "b", centering=Orthogonal(weights=PerRow())), main("seed")),
+               rows)
     theta = {"a_sd": 0.4, "b_sd": 0.3, "a:b_sd": 0.7, "seed_sd": 0.2}
     n = len(rows)
     noise = np.random.default_rng(4).uniform(0.01, 0.05, n)
@@ -231,9 +232,9 @@ def comparisons_data(seed: int) -> ComparisonData[str, str]:
         cs.append(Comparison(int(rng.integers(2)), first, second, won, 0.0, 0.0))
     decomposition = Decomposition(
         attributes=(cat("a"), cat("b")), implications=(), nestings=(),
-        factors=(QualityFactor(name="a", parts=(part("a"),), centring=Raw()),
-                 QualityFactor(name="b", parts=(part("b"),), centring=Raw()),
-                 QualityFactor(name="a:b", parts=(part("a"), part("b")), centring=Orthogonal(weights=PER_ITEM))),
+        factors=(QualityFactor(name="a", parts=(part("a"),), centering=Raw()),
+                 QualityFactor(name="b", parts=(part("b"),), centering=Raw()),
+                 QualityFactor(name="a:b", parts=(part("a"), part("b")), centering=Orthogonal(weights=PER_ITEM))),
         levels=tuple(levels))
     return ComparisonData.of([f"i{t}" for t in range(15)], ["s0", "s1"], cs, decomposition, instrument_decomposition=InstrumentDecomposition.independent(2))
 
@@ -291,7 +292,7 @@ def test_one_row_per_item_gives_the_comparison_model_s_pi() -> None:
 def test_the_evidence_s_gradient_is_its_derivative_with_an_orthogonal_factor() -> None:
     """d log Z / d log sigma by central differences, the mode re-found at each point, through J Pi."""
     model: LatentModel = BradleyTerry.of(comparisons_data(3), PRIORS).latent
-    assert model.centring.blocks
+    assert model.centering.blocks
     newton = Newton(tolerance=1e-20, max_iterations=100)
     blocks = model.blocks(EliminateSmallBlocks(max_block=4))
     log_sigma = np.log(np.random.default_rng(3).uniform(0.3, 1.5, len(model.spreads)))

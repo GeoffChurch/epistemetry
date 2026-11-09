@@ -87,7 +87,7 @@ def test_a_variance_function_needs_covariates_of_one_length() -> None:
 # -- the Bernoulli contrast (step 3, D2) -------------------------------------------------------------------------------
 
 def test_the_bernoulli_contrast_s_derivatives_are_its_log_density_s() -> None:
-    """Each derivative by central differences of the one below, and the density normalised (the two verdicts'
+    """Each derivative by central differences of the one below, and the density normalized (the two verdicts'
     probabilities sum to one)."""
     rng = np.random.default_rng(0)
     eta = 3.0 * rng.standard_normal(50)

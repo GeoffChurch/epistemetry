@@ -36,17 +36,17 @@ SIZE = Ordered(name="size", coordinate=Log2(), absent=AbsentLevel())
 def _declarations(*, draw: bool, normal: bool) -> Declarations:
     size_se = Part(attribute="size", kernel=SquaredExponential(length="size_length"))
     factors = [
-        Factor(name="arm", parts=(Part(attribute="arm", kernel=Identity()), size_se), spread=Spread(name="arm_sd"), centring=Raw()),
-        Factor(name="venue", parts=(Part(attribute="venue", kernel=Identity()),), spread=Spread(name="venue_sd"), centring=Raw()),
+        Factor(name="arm", parts=(Part(attribute="arm", kernel=Identity()), size_se), spread=Spread(name="arm_sd"), centering=Raw()),
+        Factor(name="venue", parts=(Part(attribute="venue", kernel=Identity()),), spread=Spread(name="venue_sd"), centering=Raw()),
         Factor(name="interaction", parts=(Part(attribute="arm", kernel=Identity()),
                                           Part(attribute="venue", kernel=Identity()), size_se),
-               spread=Spread(name="interaction_sd"), centring=Raw()),
+               spread=Spread(name="interaction_sd"), centering=Raw()),
     ]
     if draw:
         factors.append(Factor(name="draw", parts=(Part(attribute="venue", kernel=Identity()),
                                                   Part(attribute="seed", kernel=Identity()),
                                                   Part(attribute="size", kernel=Exponential(length="draw_length"))),
-                              spread=Spread(name="draw_sd"), centring=Raw()))
+                              spread=Spread(name="draw_sd"), centering=Raw()))
     fixed = [FixedEffect(name="mean", columns=Intercept(), prior=Flat())]
     if normal:
         fixed.append(FixedEffect(name="slope", columns=Covariate(name="x"), prior=Normal(sd=0.5)))
@@ -238,7 +238,7 @@ def _scaled(scale: FinitePoolScale | PowerScale, kernel: FinitePoolNesting | Exp
     base = _declarations(draw=False, normal=True)
     draw = Factor(name="draw", parts=(Part(attribute="venue", kernel=Identity()), Part(attribute="seed", kernel=Identity()),
                                       Part(attribute="size", kernel=kernel)),
-                  spread=ScaledSpread(spread=Spread(name="draw_sd"), scale=scale), centring=Raw())
+                  spread=ScaledSpread(spread=Spread(name="draw_sd"), scale=scale), centering=Raw())
     declarations = Declarations(attributes=base.attributes, implications=(), nestings=(),
                                 factors=(*base.factors, draw), fixed=base.fixed, covariates=base.covariates)
     rows = OBSERVED_ROWS + TARGET_ROWS
@@ -290,7 +290,7 @@ def test_a_carried_draw_at_zero_spread_is_a_singular_prior_and_still_exact() -> 
 
 def _summed_cross(model: ExactGaussian, theta: Mapping[str, float]) -> np.ndarray:
     """The carried factors' covariance between the latent cells as each factor's whole `cross` at the cells'
-    representatives, summed in `carried`'s order: what `_factorise` added before the cell pairs."""
+    representatives, summed in `carried`'s order: what `_factorize` added before the cell pairs."""
     dt, _ = model._split(theta)
     out = np.zeros((len(model.representative),) * 2)
     for f in model.carried:
@@ -485,7 +485,7 @@ def test_the_reml_fit_climbs_past_the_truth_and_stays_in_bounds() -> None:
 
 def test_parallel_finite_differences_change_nothing() -> None:
     """Worker processes evaluating each finite-difference gradient's points: the same fit bit for bit, its count of
-    evaluations and the optimiser's message included."""
+    evaluations and the optimizer's message included."""
     model, _ = _simulated()
     start = {"arm_sd": 0.1, "venue_sd": 0.1, "interaction_sd": 0.1, "size_length": 1.0}
     lower = {"arm_sd": 1e-3, "venue_sd": 1e-3, "interaction_sd": 1e-4, "size_length": 0.3}

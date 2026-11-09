@@ -3,9 +3,9 @@ calibration views spec §7.4; the categories spec §0): the palette, the axes' r
 Strategy, which draws a composition of marks (`epistemetry.viz.marks.Drawing`) to one file.
 
 The palette is categorical and in a fixed order, one hue per series level by its place in the table's `order`, never
-by its rank among the levels a panel holds, so a level keeps its colour across panels and filters. Its light and dark
-spellings were validated for colour-blind separation of adjacent pairs in both themes. A reference series (a chance
-level, a baseline) is drawn grey and dashed, outside the palette. A colour scale shades one hue (sequential) or two
+by its rank among the levels a panel holds, so a level keeps its color across panels and filters. Its light and dark
+spellings were validated for color-blind separation of adjacent pairs in both themes. A reference series (a chance
+level, a baseline) is drawn gray and dashed, outside the palette. A color scale shades one hue (sequential) or two
 (diverging, the first two of the palette: blue below, orange above) by opacity, so it reads in either theme.
 """
 from __future__ import annotations
@@ -20,7 +20,7 @@ from epistemetry.viz.slice import MAX_SERIES
 
 LIGHT = ("#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#6250d6", "#e34948")
 DARK = ("#3987e5", "#d95926", "#199e70", "#c98500", "#d55181", "#008300", "#9085e9", "#e66767")
-#: A reference series' grey, in each theme.
+#: A reference series' gray, in each theme.
 REFERENCE_LIGHT, REFERENCE_DARK = "#6e7781", "#8b949e"
 #: The muted ink of guides and notes, and the faint one of the grid, in the light theme (a paper's figure).
 MUTED_LIGHT, GRID_LIGHT = "#59636e", "#e6e8eb"

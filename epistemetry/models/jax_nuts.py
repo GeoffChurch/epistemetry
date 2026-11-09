@@ -15,7 +15,7 @@ by dual averaging. Two things differ, neither in what is sampled:
 WHY JAX here. `stats.nuts` calls a Python log density each leapfrog step, which costs ~20 us of interpreter a
 gradient on top of the density. On panel_fit's coverage panels (6 instruments, 30 items, 4 chains of 1000 + 2000 at
 0.95), this took 16.6 us a gradient, against 144 us for `stats.nuts` with the numpy density and 34 us with a
-numba-compiled density under it; XLA vectorises the cells' exp and log, which pip's numba cannot (no SVML). blackjax's
+numba-compiled density under it; XLA vectorizes the cells' exp and log, which pip's numba cannot (no SVML). blackjax's
 NUTS took 15.8 us a gradient on the same chains, at the same gradients and divergences (none) and a bulk ESS a second
 of 40 to 65 against this sampler's 46 to 48: a tie, so this one, which adds no dependency (2026-11-07, one idle
 core).

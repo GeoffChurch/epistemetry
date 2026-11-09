@@ -1,5 +1,5 @@
 """A quality factor's main effect with its interactions averaged out, under a named weighting, draw by draw, from either
-centring (the step 5 plan's 7e; E10, amended).
+centering (the step 5 plan's 7e; E10, amended).
 
 For a factor F over attributes S and another attribute T, the factors read are F and every declared quality factor H
 with S a proper subset of H's attributes, and those within S and T: F's interactions with T. A cell is a level a of F
@@ -13,8 +13,8 @@ of it at fixed a would mix how T is spread across F's levels into F's effect.
 
 Under `RatedItems` W counts the rated items in each cell, each once, so a main effect reads the items as they are made
 and a combination no item holds weighs nothing. Under `Orthogonal(weights=PER_ITEM)` interactions, F's interactions
-average to zero over each of F's levels among those items, so this readout of F is F's own effects centred over the
-items, draw by draw: what the orthogonal centring reads off a raw fit. Under `EachCell` every cell of the grid of F's
+average to zero over each of F's levels among those items, so this readout of F is F's own effects centered over the
+items, draw by draw: what the orthogonal centering reads off a raw fit. Under `EachCell` every cell of the grid of F's
 observed levels by T's observed levels weighs one, and an empty cell's interactions are drawn from their prior,
 N(0, sigma^2) at each draw's spread, sigma the spread of the factor they belong to.
 
@@ -50,7 +50,7 @@ class Weighting(Protocol):
 
 @dataclass(frozen=True, kw_only=True)
 class RatedItems:
-    """Each rated item counted once: the weighting `Orthogonal(weights=PER_ITEM)` centres over."""
+    """Each rated item counted once: the weighting `Orthogonal(weights=PER_ITEM)` centers over."""
 
     def weights(self, counts: Float[np.ndarray, "a v"], *, constraint: str | None) -> Float[np.ndarray, "a v"]:
         return counts
@@ -104,7 +104,7 @@ def draws(*, model: BradleyTerry, decomposition: Decomposition, effects: Float[n
           spreads: Float[np.ndarray, "D s"], factor: str, over: str,
           weighting: Weighting) -> tuple[tuple[str, ...], Float[np.ndarray, "D a"]]:
     """Quality factor `factor`'s levels, and its main effect at each under every draw, its interactions with attribute
-    `over` averaged out under `weighting` (the module's docstring). `effects` are a fit's centred effects per draw in
+    `over` averaged out under `weighting` (the module's docstring). `effects` are a fit's centered effects per draw in
     the model's columns, `spreads` its spreads in the latent model's order."""
     declared = {f.name: f for f in decomposition.factors}
     if factor not in declared:
@@ -168,5 +168,5 @@ def draws(*, model: BradleyTerry, decomposition: Decomposition, effects: Float[n
         total[:, i] += weight[i, j] * c
     per_level = weight.sum(axis=1)
     main = total / per_level
-    centre = total.sum(axis=1) / per_level.sum()
-    return tuple(LEVEL_JOIN.join(a) for a in a_levels), main - centre[:, None]
+    center = total.sum(axis=1) / per_level.sum()
+    return tuple(LEVEL_JOIN.join(a) for a in a_levels), main - center[:, None]

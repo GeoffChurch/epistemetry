@@ -93,7 +93,7 @@ class FinitePopulation:
 
     def believe(self, action: int) -> FinitePopulation:
         """The belief as if the next `action` units were seen at their predictive mean (the seen units' mean): the
-        urn's analogue of the kriging believer, for filling a batch. The mean is unchanged and the spread shrinks,
+        urn's analog of the kriging believer, for filling a batch. The mean is unchanged and the spread shrinks,
         both as seeing them would on average; it is an approximation, where `LinearGaussian.believe` is exact."""
         h = _units(action)
         if not 1 <= h <= self.left:

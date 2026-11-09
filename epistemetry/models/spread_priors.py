@@ -2,8 +2,8 @@
 D3): which spreads share a prior, and what that prior is, chosen once where the caller is configured.
 
 A treatment claims spreads by name and owns the coordinates they are carried in: the position a sampler moves and the
-point a mode fit optimises. It gives each claimed spread's log from its coordinates, the log prior density of the
-coordinates (every Jacobian included, every normalising constant included, so a log evidence is a proper one), and that
+point a mode fit optimizes. It gives each claimed spread's log from its coordinates, the log prior density of the
+coordinates (every Jacobian included, every normalizing constant included, so a log evidence is a proper one), and that
 density's gradient with the gradient of the rest of a log density in the log spreads pulled back to the coordinates.
 
 - `JointDivision`: the quality's spreads under one prior (`epistemetry.stats.shares`, a consumer's
@@ -92,7 +92,7 @@ def _softplus(x: np.ndarray) -> np.ndarray:
 
 def mode_log_prior(t: Treatment, x: Float[np.ndarray, "c"],
                    g: Float[np.ndarray, "s"]) -> tuple[float, Float[np.ndarray, "c"]]:
-    """The log prior a mode fit maximises: each spread's density on its own scale (`log_prior` less the log-scale
+    """The log prior a mode fit maximizes: each spread's density on its own scale (`log_prior` less the log-scale
     coordinates' Jacobians), with its gradient as `log_prior`'s."""
     lp, grad = t.log_prior(x, g)
     on = np.asarray(t.on_log_scale, dtype=bool)
@@ -184,7 +184,7 @@ class JointDivision(Recordable, namespace="epistemetry"):
         w = math.exp(float(x[0]))
         # Gamma(2, scale m) in log W, its Jacobian W included: W^2 exp(-W / m) / m^2.
         lp = 2.0 * float(x[0]) - w / self.total_mode - 2.0 * math.log(self.total_mode)
-        if k:   # Beta(2, 1)'s normaliser 2, Dirichlet(1)'s Gamma(k); `shares.log_prior` holds the rest
+        if k:   # Beta(2, 1)'s normalizer 2, Dirichlet(1)'s Gamma(k); `shares.log_prior` holds the rest
             lp += math.log(2.0) + float(gammaln(k)) + shares.log_prior(c, k)
         grad = np.empty(len(x))
         grad[0] = float(g[0]) + float(np.sum(g[1:])) + 2.0 - w / self.total_mode

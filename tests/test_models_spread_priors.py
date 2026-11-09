@@ -63,7 +63,7 @@ def test_the_log_prior_s_gradient_with_the_rest_pulled_back_is_its_derivative(t:
 @pytest.mark.parametrize("k", [0, 1, 4])
 def test_the_joint_division_is_the_shares_and_the_pairwise_posterior_s_quality_terms(k: int) -> None:
     """The spreads are `shares.spreads`'; the log prior is the pairwise posterior's terms in log W and the
-    coordinates (2 log W - W / mode + `shares.log_prior`) plus the normalisers that model left out."""
+    coordinates (2 log W - W / mode + `shares.log_prior`) plus the normalizers that model left out."""
     t = _division(k)
     rng = np.random.default_rng(k)
     for _ in range(3):

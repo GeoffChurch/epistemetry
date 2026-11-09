@@ -26,7 +26,7 @@ def test_its_draws_have_the_tail_it_is_named_for() -> None:
     assert 0.04 < float(np.mean(d > 1.0)) < 0.06
 
 
-def test_pooled_draws_share_a_population_and_have_its_centre() -> None:
+def test_pooled_draws_share_a_population_and_have_its_center() -> None:
     rng = np.random.default_rng(2)
     d = np.stack([instrument_spreads_from_prior(rng, POOLED, INSTRUMENTS) for _ in range(10000)])
     assert bool(np.all(d > 0))

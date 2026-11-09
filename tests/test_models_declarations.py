@@ -26,7 +26,7 @@ def obs(**levels: str) -> Observation:
 
 
 def main(name: str) -> Factor:
-    return Factor(name=name, parts=(Part(attribute=name, kernel=Identity()),), spread=Spread(name=f"{name}_sd"), centring=Raw())
+    return Factor(name=name, parts=(Part(attribute=name, kernel=Identity()),), spread=Spread(name=f"{name}_sd"), centering=Raw())
 
 
 def decl(*attributes: Categorical | Ordered, implications: tuple[Implied | Tree, ...] = (),
@@ -123,7 +123,7 @@ def test_a_nesting_the_observations_contradict_is_refused() -> None:
     lambda: decl(cat("model"), implications=(Implied(name="model", sources=("prompt",), table=(),
                                                      elsewhere=Otherwise(level="a")),)),
     lambda: decl(cat("model"), factors=(Factor(name="m", parts=(Part(attribute="model", kernel=Identity()),),
-                                                spread=GroupedSpread(by="prompt", names=()), centring=Raw()),)),
+                                                spread=GroupedSpread(by="prompt", names=()), centering=Raw()),)),
     lambda: decl(cat("model"), fixed=(FixedEffect(name="b", columns=PerLevel(attribute="prompt"), prior=Flat()),)),
 ])
 def test_an_unknown_name_in_the_declarations_is_refused(build: object) -> None:
@@ -140,9 +140,9 @@ def test_a_name_declared_twice_is_refused() -> None:
 
 def test_a_factor_needs_distinct_parts() -> None:
     with pytest.raises(ValueError, match="part"):
-        Factor(name="f", parts=(), spread=Spread(name="s"), centring=Raw())
+        Factor(name="f", parts=(), spread=Spread(name="s"), centering=Raw())
     with pytest.raises(ValueError, match="model"):
-        Factor(name="f", parts=(Part(attribute="model", kernel=Identity()),) * 2, spread=Spread(name="s"), centring=Raw())
+        Factor(name="f", parts=(Part(attribute="model", kernel=Identity()),) * 2, spread=Spread(name="s"), centering=Raw())
 
 
 def test_a_kernel_must_suit_its_attribute() -> None:
@@ -150,15 +150,15 @@ def test_a_kernel_must_suit_its_attribute() -> None:
     quantile = Ordered(name="quantile", coordinate=Table(values=(("row_max", 0.0),)), absent=AbsentLevel())
     with pytest.raises(ValueError, match="size"):
         decl(size, factors=(Factor(name="f", parts=(Part(attribute="size", kernel=Identity()),),
-                                   spread=Spread(name="s"), centring=Raw()),))
+                                   spread=Spread(name="s"), centering=Raw()),))
     with pytest.raises(ValueError, match="model"):
         decl(cat("model"), factors=(Factor(name="f", parts=(Part(attribute="model",
                                                                   kernel=SquaredExponential(length="l")),),
-                                            spread=Spread(name="s"), centring=Raw()),))
+                                            spread=Spread(name="s"), centering=Raw()),))
     with pytest.raises(ValueError, match="quantile"):
         decl(quantile, factors=(Factor(name="f", parts=(Part(attribute="quantile",
                                                               kernel=FinitePoolNesting(pool=200.0)),),
-                                       spread=Spread(name="s"), centring=Raw()),))
+                                       spread=Spread(name="s"), centering=Raw()),))
 
 
 # -- the tree (spec §2.2): child -> parent, compiled to one partial mapping per depth, counted from the root --------

@@ -107,7 +107,7 @@ STOP = Step(units=0, arms=frozenset())
 
 
 @dataclass(frozen=True, kw_only=True)
-class Judgement(Recordable, namespace="epistemetry"):
+class Judgment(Recordable, namespace="epistemetry"):
     """A policy's decision: the step it takes and, for each arm a rule judged, the rule (`rules`) and the reading that
     decided the arm's take, as recorded (`readings`), so `rules[j].met_reading(readings[j])` is arm j's verdict, the
     stopping rules' ledger form. An arm no rule judged (the floor, a fixed schedule) has no entry. Both are keyed by
@@ -119,11 +119,11 @@ class Judgement(Recordable, namespace="epistemetry"):
 
     def __post_init__(self) -> None:
         if set(self.rules) != set(self.readings):
-            raise ValueError(f"a judgement records a rule and a reading for the same arms; rules for "
+            raise ValueError(f"a judgment records a rule and a reading for the same arms; rules for "
                              f"{sorted(self.rules)}, readings for {sorted(self.readings)}")
 
     @classmethod
-    def unjudged(cls, step: Step) -> Judgement:
+    def unjudged(cls, step: Step) -> Judgment:
         """A step no rule decided: a fixed schedule's, or the floor's."""
         return cls(step=step, rules={}, readings={})
 
@@ -165,7 +165,7 @@ class Policy(Protocol):
         """The covariates it reads: a screen refuses data without them before anything is valued."""
         ...
 
-    def next(self, seen: Seen, *, rng: np.random.Generator) -> Judgement:
+    def next(self, seen: Seen, *, rng: np.random.Generator) -> Judgment:
         """Which live arms observe how many more units (`STOP`: none), given what has been paid for, and what decided
         each arm a rule judged."""
         ...
@@ -213,16 +213,16 @@ class VetoBelow(Recordable, namespace="epistemetry"):
 class Decision(Recordable, namespace="epistemetry"):
     """One decision of a screen: the units of the order seen when it was made (the base's), each arm's prefix of the
     order then (its length: arm j had observed the order's first `arm_units[j]` units, a dropped arm's prefix ending
-    where it was dropped), the arms live then, and the policy's `Judgement`: the step it took (`STOP` included) and,
+    where it was dropped), the arms live then, and the policy's `Judgment`: the step it took (`STOP` included) and,
     for each arm a rule judged, the rule and the reading that decided its take. A verdict is re-derived from the record
     alone, with no `Seen` rebuilt, and the record round-trips through JSON (`epistemetry.stats.records`): a screen's
-    decisions are its ledger. It holds the judgement whole rather than its fields, so a field a judgement gains
+    decisions are its ledger. It holds the judgment whole rather than its fields, so a field a judgment gains
     reaches every ledger."""
 
     at: int
     arm_units: tuple[int, ...]
     live: frozenset[int]
-    judgement: Judgement
+    judgment: Judgment
 
 
 @dataclass(frozen=True, eq=False, kw_only=True)
@@ -300,7 +300,7 @@ class Running(Recordable, namespace="epistemetry"):
 class Stopped(Recordable, namespace="epistemetry"):
     """A screen that has made its calls: its decisions, each arm's prefix at the stop, the arms the drop rule dropped
     with its call, and the calls, one row per arm (the drop rule's on a vetoed arm). Why an arm stopped is read off
-    the record: vetoed (in `vetoed`), its rule met (its last judgement), or the order run out (its prefix the whole
+    the record: vetoed (in `vetoed`), its rule met (its last judgment), or the order run out (its prefix the whole
     order)."""
 
     decisions: tuple[Decision, ...]
@@ -339,10 +339,10 @@ def advance(screen: Screen, *, ledger: tuple[Decision, ...], arrived: Arrived) -
             judged = policy.next(arrived.seen(reach=reach, n=n, live=live),
                                  rng=stream(screen.seed, NEXT, len(decisions)))
             if not set(judged.rules) <= live:
-                raise ValueError(f"a judgement names live arms only; {sorted(set(judged.rules) - live)} are not live")
-            d = Decision(at=n, arm_units=tuple(reach), live=live, judgement=judged)
+                raise ValueError(f"a judgment names live arms only; {sorted(set(judged.rules) - live)} are not live")
+            d = Decision(at=n, arm_units=tuple(reach), live=live, judgment=judged)
         decisions.append(d)
-        step = d.judgement.step
+        step = d.judgment.step
         if not step.arms:
             break
         if not step.arms <= live:
@@ -569,12 +569,12 @@ class ValueOfMoreUnits(Recordable, namespace="epistemetry"):
     def _matrix(self) -> Float[np.ndarray, "p c"]:
         return np.asarray(self.functionals, dtype=float)
 
-    def next(self, seen: Seen, *, rng: np.random.Generator) -> Judgement:
+    def next(self, seen: Seen, *, rng: np.random.Generator) -> Judgment:
         live, left, n = sorted(seen.live), len(seen.upcoming), len(seen.base)
         if left == 0 or not live:
-            return Judgement.unjudged(STOP)
+            return Judgment.unjudged(STOP)
         if n < self.floor:
-            return Judgement.unjudged(Step(units=min(self.floor - n, left), arms=frozenset(live)))
+            return Judgment.unjudged(Step(units=min(self.floor - n, left), arms=frozenset(live)))
         valued = {j: self._value(seen, j, self.target.of(seen, arm=j), rng=rng) for j in live}
         rules = {j: self.stop for j in live}
         if len(live) == 1:
@@ -589,7 +589,7 @@ class ValueOfMoreUnits(Recordable, namespace="epistemetry"):
                                              extra=self._base(seen, valued[going[0]]))
         go = {j: t.units for j, t in takes.items() if t.units}
         step = Step(units=min(go.values()), arms=frozenset(go)) if go else STOP
-        return Judgement(step=step, rules=rules, readings={j: t.reading for j, t in takes.items()})
+        return Judgment(step=step, rules=rules, readings={j: t.reading for j, t in takes.items()})
 
     def _value(self, seen: Seen, arm: int, target: PricedTarget, *, rng: np.random.Generator) -> _Valued:
         """Arm `arm`'s value of each horizon by its `target`, on the belief of its own prefix, at its own predicted

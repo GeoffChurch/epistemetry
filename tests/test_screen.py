@@ -116,7 +116,7 @@ def test_resuming_from_any_prefix_of_the_ledger_is_starting_afresh(case: tuple[s
 
 def test_a_ledger_whose_decisions_these_data_place_elsewhere_is_refused() -> None:
     """A decision is kept only where it was made: its units, each arm's prefix and the live arms must be the walk's.
-    The check reads positions, not contents: confirming a recorded judgement would mean deciding it again."""
+    The check reads positions, not contents: confirming a recorded judgment would mean deciding it again."""
     _, design, policy, drop = CASES[3]
     order = np.asarray(random_orders(design.costs.shape[0], count=1, seed=(80,))[0].units)
     screen = Screen(policy=policy, drop=drop, seed=SEED)
@@ -124,7 +124,7 @@ def test_a_ledger_whose_decisions_these_data_place_elsewhere_is_refused() -> Non
     a = advance(screen, ledger=(), arrived=whole)
     assert isinstance(a, Stopped) and len(a.decisions) > 2
     moved = (a.decisions[0], Decision(at=a.decisions[1].at + 1, arm_units=a.decisions[1].arm_units,
-                                      live=a.decisions[1].live, judgement=a.decisions[1].judgement))
+                                      live=a.decisions[1].live, judgment=a.decisions[1].judgment))
     with pytest.raises(ValueError, match="not this screen's"):
         advance(screen, ledger=moved, arrived=whole)
     longer = a.decisions + (a.decisions[-1],)

@@ -17,7 +17,7 @@ resolved once (`resolve`), and the renderer is the output's suffix (`.html` the 
 figure), resolved once (`renderer_for`).
 
 What a spelling may leave out is only what changes no number: the series' order (sorted levels, fixing only which
-colour a level gets), the references, the cosmetics (`title`, `y_label`), and the facets and filters, whose absence
+color a level gets), the references, the cosmetics (`title`, `y_label`), and the facets and filters, whose absence
 changes no row either (an attribute they would have split that varies makes two units share a cell, which the slice
 refuses). A slice's x is `<attribute>:<log2|linear>`, `<attribute>:<ordinal|nominal>[:<level>,...]` (the levels'
 order, their natural order when left out) or `<attribute>:sorted-<descending|ascending>`; its interval and display
