@@ -12,9 +12,10 @@ from scipy.special import expit
 from scipy.stats import chisquare
 
 from epistemetry.models.laplace import LatentModel
+from epistemetry.models.laplace import fit as laplace_fit
 from epistemetry.models.likelihoods import BernoulliContrast
 from epistemetry.models.posterior import (
-    FromMode, FromWarmup, NonCentered, Parametrization, PartiallyCentered, Sampling, Target, WeightRule,
+    FromWarmup, Marginal, NonCentered, Parametrization, PartiallyCentered, Sampling, Target, WeightRule,
     conditional_curvature, information_weights, sample,
 )
 from epistemetry.ratings import pairwise
@@ -97,14 +98,14 @@ def items() -> pairwise.BradleyTerry:
 
 
 def test_a_column_the_data_pin_is_centred_and_one_they_barely_touch_is_not(items: pairwise.BradleyTerry) -> None:
-    """At the mode, a group's effect (three items of about 39 judgments each) is near centred; a pair's order effect
-    under one instrument (about one judgment) stays near non-centred; every fixed column is at 0. (`FromWarmup` reads
-    the same rule at warmup's draws: `test_warmup_s_weights_at_draws_all_at_the_mode_are_the_mode_s`.)"""
+    """Under `Marginal`, a group's effect (three items of about 39 judgments each) is mostly centred (0.77 to 0.82);
+    a pair's order effect under one instrument (about one judgment) stays near non-centred; every fixed column is at 0.
+    (`FromWarmup`'s conditional rule centres more: `test_the_conditional_weights_are_above_the_marginal_ones`.)"""
     model = items.latent
-    w = RULES["from_mode"].settle(model).chain().initial
+    w = RULES["marginal"].settle(model).chain().initial
     group = sorted(items.levels["group"].values())
     pair = sorted(items.z.values())
-    assert float(np.min(w[group])) > 0.9, w[group]
+    assert float(np.min(w[group])) > 0.75, w[group]
     assert float(np.max(w[pair])) < 0.1, float(np.max(w[pair]))
     assert np.all(w[model.spread_of < 0] == 0.0)
     assert np.all((w >= 0.0) & (w <= 1.0))
@@ -112,10 +113,13 @@ def test_a_column_the_data_pin_is_centred_and_one_they_barely_touch_is_not(items
 
 def test_the_conditional_weights_are_above_the_marginal_ones(items: pairwise.BradleyTerry) -> None:
     """The conditional curvature ignores what the other columns explain, so it is at least the marginal information:
-    the control's weight is never above the conditional one (spec §2), and on a item's residual, which the data pin
-    only given its group, it is well below."""
+    at the mode, `Marginal`'s weight is never above the conditional one `FromWarmup` reads (the spec's "Decided in the
+    build"), and on a item's residual, which the data pin only given its group, it is well below."""
     model = items.latent
-    conditional = RULES["from_mode"].settle(model).chain().initial
+    lf = laplace_fit(model, newton=FITTING.newton, optimiser=FITTING.optimiser, elimination=FITTING.elimination,
+                     start=model.zeros())
+    conditional = information_weights(model, curvature=conditional_curvature(model, lf.mode.eta),
+                                      scale=model.scale(lf.sigma))
     marginal = RULES["marginal"].settle(model).chain().initial
     assert np.all(marginal <= conditional + 1e-9)
     eps = np.asarray(items.epsilon)
@@ -124,11 +128,10 @@ def test_the_conditional_weights_are_above_the_marginal_ones(items: pairwise.Bra
 
 def test_warmup_s_weights_at_draws_all_at_the_mode_are_the_mode_s(items: pairwise.BradleyTerry) -> None:
     """`FromWarmup` averages the curvature and the scale over warmup's draws; at draws that all sit at the mode it
-    reads what `FromMode` reads there."""
+    reads the conditional information there."""
     model = items.latent
-    from epistemetry.models.laplace import fit
-    lf = fit(model, newton=FITTING.newton, optimiser=FITTING.optimiser, elimination=FITTING.elimination,
-             start=model.zeros())
+    lf = laplace_fit(model, newton=FITTING.newton, optimiser=FITTING.optimiser, elimination=FITTING.elimination,
+                     start=model.zeros())
     effects = lf.mode.latent * model.scale(lf.sigma)                 # before the centring map
     at = Target(model, np.zeros(model.n)).position(lf.coordinates, effects)
     chain = FromWarmup(final_window=10).settle(model).chain()
@@ -163,10 +166,10 @@ def test_each_chain_reports_the_weights_it_learned_and_its_draws_read_them() -> 
 def test_a_rule_read_at_the_mode_reports_the_mode_s_time() -> None:
     model = model_over(toy(0))
     sampling = Sampling(chains=1, warmup=40, draws=6, target_accept=0.8, max_depth=6,
-                        parametrization=PartiallyCentered(weights=FromMode(fitting=FITTING)))
+                        parametrization=PartiallyCentered(weights=Marginal(fitting=FITTING)))
     draws = sample(model, sampling=sampling, seed=np.random.SeedSequence(4), parallel=False)
     assert draws.seconds.weights > 0.0 and draws.seconds.chains > 0.0
-    assert np.array_equal(draws.weights[0], FromMode(fitting=FITTING).settle(model).weights)
+    assert np.array_equal(draws.weights[0], Marginal(fitting=FITTING).settle(model).weights)
 
 
 def test_the_parametrization_is_in_the_digest() -> None:

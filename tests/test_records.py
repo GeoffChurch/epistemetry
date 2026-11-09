@@ -135,10 +135,10 @@ EXAMPLES: tuple[Recordable, ...] = (
     panel_fit.ScoreScale(lower=-25.0, upper=0.0, resolution=1.0),
     Newton(tolerance=1e-20, max_iterations=100), Optimiser(max_iterations=500, ftol=1e-12, gtol=1e-6), Dense(),
     EliminateSmallBlocks(max_block=4), FITTING,
-    posterior.NonCentered(), posterior.FromMode(fitting=FITTING), posterior.Marginal(fitting=FITTING),
+    posterior.NonCentered(), posterior.Marginal(fitting=FITTING),
     posterior.FromWarmup(final_window=100), posterior.PartiallyCentered(weights=posterior.FromWarmup(final_window=100)),
     posterior.Sampling(chains=4, warmup=1000, draws=1000, target_accept=0.9, max_depth=10,
-                       parametrization=posterior.PartiallyCentered(weights=posterior.FromMode(fitting=FITTING))),
+                       parametrization=posterior.PartiallyCentered(weights=posterior.Marginal(fitting=FITTING))),
 )
 
 

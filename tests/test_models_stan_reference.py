@@ -58,7 +58,7 @@ def fit(request: pytest.FixtureRequest) -> Fit:
 
 
 #: `FromWarmup` reads the curvature over warmup's draws, where the instruments' spreads are larger than at the mode,
-#: so it gives their effects weights of 0.06 to 0.26 (`FromMode` and `Marginal` about 1e-6) while those spreads reach
+#: so it gives their effects weights of 0.06 to 0.26 (`Marginal` about 1e-6) while those spreads reach
 #: 0.003 at their 1% quantile: a partly centred funnel, 3 divergent transitions in 8000 at 0.95 (the spec's
 #: "Decided in the build").
 FUNNEL = pytest.mark.xfail(strict=True, reason="FromWarmup partly centres the instruments' near-zero spreads")

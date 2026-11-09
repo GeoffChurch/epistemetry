@@ -13,7 +13,7 @@ from scipy.special import expit
 
 from epistemetry.models.laplace import EliminateSmallBlocks, Fitting, Newton, Optimiser
 from epistemetry.models.posterior import (
-    FromMode, FromWarmup, Marginal, NonCentered, Parametrization, PartiallyCentered, Sampling, WeightRule,
+    FromWarmup, Marginal, NonCentered, Parametrization, PartiallyCentered, Sampling, WeightRule,
 )
 from epistemetry.ratings.pairwise import (
     TERMS, Comparison, ComparisonData, InstrumentDecomposition, InstrumentPriors, InstrumentSpreads,
@@ -287,8 +287,7 @@ def item_store(seed: int, *, truth: ItemTruth, n: int, groups: int, slots: int, 
 
 
 #: Each partial centring weight rule (`models.posterior`), at the settings the tests sample with.
-RULES: dict[str, WeightRule] = {"from_mode": FromMode(fitting=FITTING), "from_warmup": FromWarmup(final_window=50),
-                                "marginal": Marginal(fitting=FITTING)}
+RULES: dict[str, WeightRule] = {"from_warmup": FromWarmup(final_window=50), "marginal": Marginal(fitting=FITTING)}
 #: Every parametrization.
 PARAMETRIZATIONS: dict[str, Parametrization] = {"non_centered": NonCentered(),
                                                 **{k: PartiallyCentered(weights=r) for k, r in RULES.items()}}

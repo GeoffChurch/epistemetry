@@ -18,12 +18,14 @@ only rescale its coordinate, which the mass matrix already does: fixed columns s
 
 **Which weights** is a Strategy, `Parametrization`, stated in `Sampling` (docs/superpowers/specs/2026-11-09-partial-
 centring.md, #19): `NonCentered` puts every w at 0, the sampler as it was; `PartiallyCentered` takes its weights from a
-`WeightRule`. For a Gaussian effect the parametrization that decorrelates it from its spread is w = d s^2 / (1 + d s^2),
-d the likelihood's curvature on the column given every other (the diagonal of J^T W J): the fraction of the effect's
-precision the data supply. `FromMode` reads d and s at the fit at the mode (`models.laplace.fit`), `FromWarmup` averages
-them over warmup's middle windows and freezes them there (`stats.nuts.Freeze`), and `Marginal`, the control, is one less
-the Laplace posterior variance over the prior's. `Target` and `Draws` read a weight vector and never ask which rule
-made it.
+`WeightRule`. Each weight is the share of an effect's precision the data supply. `Marginal` reads it as one less the
+Laplace posterior variance over the prior's, at the fit at the mode (`models.laplace.fit`). `FromWarmup` reads the
+conditional information, w = d s^2 / (1 + d s^2) with d the likelihood's curvature on the column given every other (the
+diagonal of J^T W J), which for one Gaussian effect is the parametrization that decorrelates it from its spread; it
+averages d and s over warmup's middle windows and freezes them there (`stats.nuts.Freeze`). Given its neighbours the
+data pin even a few-level factor's effect whose spread they barely determine, so the conditional weight centres it, a
+centred funnel; the marginal weight does not (the spec's "Decided in the build"). `Target` and `Draws` read a weight
+vector and never ask which rule made it.
 
 `Sampling` is how the chains run, every field stated where the caller is configured.
 """
@@ -146,24 +148,10 @@ class NonCentered(Recordable, namespace="epistemetry"):
 
 
 @dataclass(frozen=True, kw_only=True)
-class FromMode(Recordable, namespace="epistemetry"):
-    """The conditional information's weights (module docstring) read at the fit at the mode, found with `fitting`
-    before the chains: deterministic, at the cost of one fit; the mode may sit away from where the chains go."""
-
-    fitting: Fitting
-
-    def settle(self, model: LatentModel) -> Settled:
-        lf, seconds = _mode(model, self.fitting)
-        w = information_weights(model, curvature=conditional_curvature(model, lf.mode.eta),
-                                scale=model.scale(lf.sigma))
-        return Settled(weights=w, seconds=seconds)
-
-
-@dataclass(frozen=True, kw_only=True)
 class Marginal(Recordable, namespace="epistemetry"):
-    """The control (spec §2): one less the Laplace posterior variance of each factor column's effect over its prior
-    variance, at the fit at the mode found with `fitting`. A marginal weight leaves an effect the data pin only given
-    its neighbours non-centred."""
+    """One less the Laplace posterior variance of each factor column's effect over its prior variance, at the fit at
+    the mode found with `fitting` before the chains: deterministic, at the cost of one fit. An effect the data pin only
+    given its neighbours, such as a level of a factor with few levels, stays near non-centred (module docstring)."""
 
     fitting: Fitting
 
