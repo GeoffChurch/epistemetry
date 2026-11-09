@@ -167,7 +167,8 @@ def test_the_log_prior_is_the_offsets_normal_density() -> None:
     model = _model(design, np.arange(len(ROWS)), folding=FoldCheapest())
     d = {"shift[venue=v1]": -0.4, "shift[venue=v2]": 0.6, "shift[venue=v3]": 1.3}
     theta = {**THETA, "shift_sd": 0.8, **d}
-    assert model.log_prior(theta) == pytest.approx(float(np.sum(norm.logpdf(list(d.values()), scale=0.8))), rel=1e-14)
+    assert model.log_prior(theta).value == pytest.approx(float(np.sum(norm.logpdf(list(d.values()), scale=0.8))),
+                                                         rel=1e-14)
 
 
 def test_an_offset_no_observation_reads_is_left_out_of_the_prior() -> None:
@@ -179,14 +180,16 @@ def test_an_offset_no_observation_reads_is_left_out_of_the_prior() -> None:
     assert "shift[venue=v3]" in design.hyperparameters and set(model.offsets) == set(OFFSETS[:2])
     theta = {**THETA, "shift_sd": 0.8, "shift[venue=v1]": -0.4, "shift[venue=v2]": 0.6, "shift[venue=v3]": 0.0}
     far = {**theta, "shift[venue=v3]": 2.5}
-    assert model.restricted(far) == model.restricted(theta) and model.log_prior(far) == model.log_prior(theta)
-    assert model.log_prior(theta) == pytest.approx(float(np.sum(norm.logpdf([-0.4, 0.6], scale=0.8))), rel=1e-14)
+    assert model.restricted(far) == model.restricted(theta)
+    assert model.log_prior(far).value == model.log_prior(theta).value
+    assert model.log_prior(theta).value == pytest.approx(float(np.sum(norm.logpdf([-0.4, 0.6], scale=0.8))),
+                                                         rel=1e-14)
 
 
 def test_a_design_without_shifts_has_no_prior() -> None:
     design = Design.of(_declarations(shifted=False, coordinate=Log2()), units(ROWS))
     model = _model(design, np.arange(len(ROWS)), folding=FoldCheapest())
-    assert dict(design.offsets) == {} and model.log_prior(THETA) == 0.0
+    assert dict(design.offsets) == {} and model.log_prior(THETA).value == 0.0
 
 
 # -- the fit ----------------------------------------------------------------------------------------------------------
@@ -226,9 +229,9 @@ def test_the_fit_recovers_a_planted_shift() -> None:
     fit = fit_reml(model, start=start, lower=lower, upper=upper,
                    log_scale=frozenset({"curve_sd", "length", "shift_sd"}), max_iterations=500)
     assert fit.theta[v2] - fit.theta[v1] == pytest.approx(PLANTED, abs=0.05)
-    assert fit.reml == model.restricted(fit.theta) and fit.log_prior == model.log_prior(fit.theta)
+    assert fit.reml == model.restricted(fit.theta) and fit.log_prior == model.log_prior(fit.theta).value
     unshifted = {**fit.theta, v1: 0.0, v2: 0.0}
-    assert fit.reml + fit.log_prior > model.restricted(unshifted) + model.log_prior(unshifted)
+    assert fit.reml + fit.log_prior > model.restricted(unshifted) + model.log_prior(unshifted).value
 
 
 def test_the_fit_needs_a_positive_floor_under_the_prior_sd() -> None:

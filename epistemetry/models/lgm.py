@@ -40,6 +40,16 @@ Everything goes through Woodbury with the symmetric B = I + L^T U^T N^-1 U L (C 
 -1/2 log |X^T Sigma^-1 X| included; folding changes no number, only the cost. A shifted part's offsets are
 hyperparameters under a normal prior, whose log density (`ExactGaussian.log_prior`) the fit adds to the restricted
 log-likelihood and reports apart from it.
+
+**The exact gradient** (docs/superpowers/specs/2026-11-09-reml-exact-gradient.md). With
+P = Sigma^-1 - Sigma^-1 X (X^T Sigma^-1 X)^-1 X^T Sigma^-1, the restricted log-likelihood's derivative in a
+hyperparameter t is -1/2 tr(P dSigma/dt) + 1/2 (P y)^T (dSigma/dt) (P y), so it is the inner product of dSigma/dt with
+Q = -1/2 P + 1/2 (P y)(P y)^T, read where dSigma/dt is not zero: between the latent cells for a carried factor
+(U^T Q U, once per evaluation), on the diagonal for the noise, and within the noise blocks for a folded factor
+(`ExactGaussian.restricted_gradient`). Each piece that holds a hyperparameter states its own derivative beside its
+value: a kernel in its hyperparameters and its coordinates (`kernels.KernelGradient`), a scale (`weight_gradient`), a
+shift (`Shift.gradient`), a noise (`variance_gradient`, `bound_gradient`); a compiled factor chains them
+(`CompiledFactor.pullback`), and nothing there asks which piece it holds.
 """
 from __future__ import annotations
 
@@ -49,7 +59,7 @@ import math
 from collections.abc import Callable, Hashable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from types import MappingProxyType
-from typing import Any, NamedTuple, Protocol, cast, runtime_checkable
+from typing import Any, NamedTuple, Protocol, runtime_checkable
 
 import numpy as np
 import scipy.sparse as sp
@@ -72,6 +82,11 @@ def level_label(factor: str, level: str) -> str:
     return f"{factor}={level}"
 
 
+def _sums(index: Int[np.ndarray, "k"], weights: Float[np.ndarray, "k"], size: int) -> Float[np.ndarray, "size"]:
+    """`weights` summed by `index`, over 0 to `size` - 1 (`np.bincount`, which gives integers when there are none)."""
+    return np.asarray(np.bincount(index, weights=weights, minlength=size), dtype=np.float64)
+
+
 @dataclass(frozen=True, kw_only=True)
 class Unscaled:
     """A spread with no scale: every reading weighted 1 (a factor declared with a plain or grouped spread)."""
@@ -82,6 +97,10 @@ class Unscaled:
 
     def weight(self, values: Float[np.ndarray, "k"], *, theta: Mapping[str, float]) -> Float[np.ndarray, "k"]:
         return np.ones(len(values))
+
+    def weight_gradient(self, values: Float[np.ndarray, "k"], *,
+                        theta: Mapping[str, float]) -> Mapping[str, Float[np.ndarray, "k"]]:
+        return {}
 
 
 @runtime_checkable
@@ -95,6 +114,11 @@ class Shift(Protocol):
 
     def at(self, values: Float[np.ndarray, "L"], *, theta: Mapping[str, float]) -> Float[np.ndarray, "L"]:
         """What the kernel reads at each level, from the part's `values` there."""
+        ...
+
+    def gradient(self, moved: Float[np.ndarray, "L"]) -> Mapping[str, float]:
+        """Each offset's derivative of a quantity whose derivative in what the kernel reads at each level (`at`) is
+        `moved`."""
         ...
 
     def priors(self, levels: Int[np.ndarray, "k"]) -> dict[str, str]:
@@ -117,6 +141,9 @@ class Unshifted:
 
     def at(self, values: Float[np.ndarray, "L"], *, theta: Mapping[str, float]) -> Float[np.ndarray, "L"]:
         return values
+
+    def gradient(self, moved: Float[np.ndarray, "L"]) -> Mapping[str, float]:
+        return {}
 
     def priors(self, levels: Int[np.ndarray, "k"]) -> dict[str, str]:
         return {}
@@ -141,6 +168,11 @@ class Shifted:
     def at(self, values: Float[np.ndarray, "L"], *, theta: Mapping[str, float]) -> Float[np.ndarray, "L"]:
         d = np.array([theta[o] for o in self.offsets], dtype=np.float64)
         return np.asarray(values + d[self.offset_of])
+
+    def gradient(self, moved: Float[np.ndarray, "L"]) -> Mapping[str, float]:
+        """An offset moves every level that reads it by itself, so its derivative is theirs summed."""
+        per_offset = _sums(self.offset_of, moved, len(self.offsets))
+        return dict(zip(self.offsets, per_offset.tolist(), strict=True))
 
     def priors(self, levels: Int[np.ndarray, "k"]) -> dict[str, str]:
         return {self.offsets[k]: self.prior for k in np.unique(self.offset_of[levels]).tolist()}
@@ -276,6 +308,47 @@ class CompiledFactor:
         sd = np.array([theta[s] for s in self.spreads], dtype=np.float64)
         w = self.scale.weight(self.scale_at, theta=theta)
         out[on] = sd[self.spread_of[on]] * w[self.scale_of[on]]
+        return out
+
+    def pullback(self, theta: Mapping[str, float], *, readings: Float[np.ndarray, "n"],
+                 level_a: Int[np.ndarray, "p"], level_b: Int[np.ndarray, "p"],
+                 correlation: Float[np.ndarray, "p"]) -> dict[str, float]:
+        """The derivative, in each of its hyperparameters, of a quantity that reads this factor through its rows'
+        readings and its levels' correlations: `readings[r]` is the quantity's derivative in row r's reading
+        (`readings`), and `correlation[i]` its derivative in the correlation between levels `level_a[i]` and
+        `level_b[i]` (`pair_correlation`). The chain rule over what it is built from, each piece giving its own
+        derivative: a reading is its spread times its scale's weight (`Scale.weight_gradient`); the correlation is the
+        product of its parts' kernels, each in its hyperparameters and in the coordinates its shift moves
+        (`Kernel.pair_gradients`, `Shift.gradient`). An orthogonal factor's correlation is a constant. A name two
+        pieces share (a length tied across two parts) gets their sum."""
+        out = dict.fromkeys(self.hyperparameters, 0.0)
+        on = self.level_of >= 0
+        sd = np.array([theta[s] for s in self.spreads], dtype=np.float64)
+        spread_of, scale_of, read = self.spread_of[on], self.scale_of[on], readings[on]
+        w = self.scale.weight(self.scale_at, theta=theta)
+        per_spread = _sums(spread_of, read * w[scale_of], len(self.spreads))
+        for name, d in zip(self.spreads, per_spread.tolist(), strict=True):
+            out[name] += d
+        for name, dw in self.scale.weight_gradient(self.scale_at, theta=theta).items():
+            out[name] += float(read @ (sd[spread_of] * dw[scale_of]))
+        if self.projection is not None:
+            return out
+        at = [shift.at(v, theta=theta) for v, shift in zip(self.values, self.shifts, strict=True)]
+        ks = [kernel.pairs(x[level_a], x[level_b], theta=theta) for kernel, x in zip(self.kernels, at, strict=True)]
+        for j, (kernel, shift) in enumerate(zip(self.kernels, self.shifts, strict=True)):
+            if not kernel.hyperparameters and not shift.hyperparameters:
+                continue                         # nothing here to differentiate in: its derivatives would be unread
+            others = correlation
+            for i, k in enumerate(ks):
+                if i != j:
+                    others = others * k
+            g = kernel.pair_gradients(at[j][level_a], at[j][level_b], theta=theta)
+            for name, dk in g.hyperparameters.items():
+                out[name] += float(others @ dk)
+            moved = (_sums(level_a, others * g.first, len(self.levels))
+                     + _sums(level_b, others * g.second, len(self.levels)))
+            for name, d in shift.gradient(moved).items():
+                out[name] += d
         return out
 
     def incidence(self, theta: Mapping[str, float]) -> Float[np.ndarray, "n L"]:
@@ -678,8 +751,8 @@ class Design:
         return theta
 
     def __getstate__(self) -> dict[str, object]:
-        """Its fields, `offsets` as a plain dict (a mapping proxy does not pickle): how `fit_reml`'s worker processes
-        receive a model."""
+        """Its fields, `offsets` as a plain dict (a mapping proxy does not pickle): how a consumer saves a model or
+        ships one to a process of its own."""
         return {**self.__dict__, "offsets": dict(self.offsets)}
 
     def __setstate__(self, state: dict[str, Any]) -> None:
@@ -959,17 +1032,58 @@ def _cell_pairs(f: CompiledFactor, representative: Int[np.ndarray, "c"]) -> _Cel
                       level_col=np.asarray(distinct % levels, dtype=np.int64))
 
 
+class _NoiseBlock(NamedTuple):
+    """One of N's blocks: its observations (positions in `observed`), its Cholesky factor, the columns of U its
+    observations read, and U's rows there over those columns, dense."""
+
+    at: np.ndarray
+    chol: np.ndarray
+    columns: np.ndarray
+    u: np.ndarray
+
+
 class _Factorized(NamedTuple):
-    """Sigma = N + U C U^T over the observations, factorized: N's diagonal and its blocks' Cholesky factors, U (sparse:
-    one-hot over the cells, then the normal-prior columns), C's root L, the symmetric B = I + L^T U^T N^-1 U L's
-    Cholesky factor, and log |Sigma|."""
+    """Sigma = N + U C U^T over the observations, factorized: N's diagonal and its blocks, U (sparse: one-hot over
+    the cells, then the normal-prior columns), A = U^T N^-1 U, C's root L, the symmetric B = I + L^T A L's Cholesky
+    factor, and log |Sigma|."""
 
     diagonal: np.ndarray
-    blocks: tuple[tuple[np.ndarray, np.ndarray], ...]
+    blocks: tuple[_NoiseBlock, ...]
     u: Any
+    a: np.ndarray
     root: np.ndarray
     chol_b: np.ndarray
     logdet: float
+
+
+class _Restricted(NamedTuple):
+    """The restricted log-likelihood at one theta with what it was computed from: the factorization, Sigma^-1 X and
+    Sigma^-1 y (X the flat-prior columns), X^T Sigma^-1 X's Cholesky factor, the GLS estimate, and the value (the
+    noise's bound included)."""
+
+    fz: _Factorized
+    six: np.ndarray
+    siy: np.ndarray
+    chol_x: np.ndarray
+    beta: np.ndarray
+    value: float
+
+
+class RestrictedGradient(NamedTuple):
+    """`ExactGaussian.restricted` at one theta, and its derivative in every hyperparameter the model names (zero for
+    one nothing reads: a merged factor's spread, an offsets' prior sd, an offset no observation reads)."""
+
+    value: float
+    gradient: Mapping[str, float]
+
+
+class LogPrior(NamedTuple):
+    """`ExactGaussian.log_prior` at one theta: the log density and its derivative in every hyperparameter the model
+    names (zero for one the prior does not read). One return, so a subclass that adds a term to the value states that
+    term's gradient in the same place."""
+
+    value: float
+    gradient: Mapping[str, float]
 
 
 def _root(c: np.ndarray) -> np.ndarray:
@@ -1055,8 +1169,8 @@ class ExactGaussian:
                    flat=flat, normal=normal, normal_sd=normal_sd, offsets=MappingProxyType(dict(sorted(read.items()))))
 
     def __getstate__(self) -> dict[str, object]:
-        """Its fields, `offsets` as a plain dict (a mapping proxy does not pickle): how `fit_reml`'s worker processes
-        receive a model."""
+        """Its fields, `offsets` as a plain dict (a mapping proxy does not pickle): how a consumer saves a model or
+        ships one to a process of its own."""
         return {**self.__dict__, "offsets": dict(self.offsets)}
 
     def __setstate__(self, state: dict[str, Any]) -> None:
@@ -1085,12 +1199,15 @@ class ExactGaussian:
         folded = [(f, f.readings(dt)) for f in self.folding]
         blocks = []
         logdet_n = float(np.log(diagonal).sum())
+        u = self._u()
         for b in self.blocks:
             nb = np.diag(diagonal[b])
             for f, w in folded:
                 nb += f._cross(w, dt, o[b], o[b])
             chol = np.linalg.cholesky(nb)
-            blocks.append((b, chol))
+            ub = u[b]
+            cols = np.unique(ub.indices)
+            blocks.append(_NoiseBlock(at=b, chol=chol, columns=cols, u=ub[:, cols].toarray()))
             logdet_n += 2.0 * float(np.log(np.diag(chol)).sum()) - float(np.log(diagonal[b]).sum())
         n_cells = len(self.representative)
         k_cells = self._cell_covariance(dt)
@@ -1098,20 +1215,17 @@ class ExactGaussian:
         c = np.zeros((n_cells + q, n_cells + q))
         c[:n_cells, :n_cells] = k_cells
         c[n_cells:, n_cells:] = np.diag(self.normal_sd ** 2)
-        u = self._u()
         # U^T N^-1 U: the diagonal noise's part through the sparse U, then each block's correction on the columns it
         # touches (N_b^-1 in place of its diagonal's inverse).
         a = (u.T @ u.multiply(1.0 / diagonal[:, None]).tocsr()).toarray()
-        for b, chol in blocks:
-            ub = u[b]
-            cols = np.unique(ub.indices)
-            dense = ub[:, cols].toarray()
-            a[np.ix_(cols, cols)] += (dense.T @ cho_solve((chol, True), dense)
-                                      - dense.T @ (dense / diagonal[b][:, None]))
+        for block in blocks:
+            dense = block.u
+            a[np.ix_(block.columns, block.columns)] += (dense.T @ cho_solve((block.chol, True), dense)
+                                                        - dense.T @ (dense / diagonal[block.at][:, None]))
         root = _root(c)
         b_mat = np.eye(n_cells + q) + root.T @ a @ root
         chol_b = np.linalg.cholesky((b_mat + b_mat.T) / 2)
-        return _Factorized(diagonal=diagonal, blocks=tuple(blocks), u=u, root=root, chol_b=chol_b,
+        return _Factorized(diagonal=diagonal, blocks=tuple(blocks), u=u, a=a, root=root, chol_b=chol_b,
                            logdet=logdet_n + 2.0 * float(np.log(np.diag(chol_b)).sum()))
 
     def _cell_covariance(self, dt: Mapping[str, float]) -> Float[np.ndarray, "c c"]:
@@ -1144,8 +1258,8 @@ class ExactGaussian:
         from scipy.linalg import cho_solve
 
         out = v / (fz.diagonal[:, None] if v.ndim == 2 else fz.diagonal)
-        for b, chol in fz.blocks:
-            out[b] = cho_solve((chol, True), v[b])
+        for block in fz.blocks:
+            out[block.at] = cho_solve((block.chol, True), v[block.at])
         return out
 
     def _solve(self, fz: _Factorized, v: np.ndarray) -> np.ndarray:
@@ -1173,6 +1287,9 @@ class ExactGaussian:
         -1/2 [(m - p) log 2 pi + log |Sigma| + log |X^T Sigma^-1 X| + r^T Sigma^-1 r] at the GLS estimate, plus the
         noise's `bound` (0 for Gaussian noise; a mixture's at its responsibilities, which makes the sum the restricted
         evidence lower bound). (consumer's `_reml` omits the (p/2) log 2 pi.)"""
+        return self._restricted(theta).value
+
+    def _restricted(self, theta: Mapping[str, float]) -> _Restricted:
         fz, x, six, siy = self._fixed(theta)
         m, p = len(self.observed), x.shape[1]
         if p:
@@ -1182,22 +1299,109 @@ class ExactGaussian:
             r_si_r = float((self.y - x @ beta) @ (siy - six @ beta))
             logdet_x = 2.0 * float(np.log(np.diag(chol_x)).sum())
         else:
+            chol_x, beta = np.zeros((0, 0)), np.zeros(0)
             r_si_r, logdet_x = float(self.y @ siy), 0.0
-        return -0.5 * ((m - p) * math.log(2 * math.pi) + fz.logdet + logdet_x + r_si_r) + self._bound(theta)
+        value = -0.5 * ((m - p) * math.log(2 * math.pi) + fz.logdet + logdet_x + r_si_r) + self._bound(theta)
+        return _Restricted(fz=fz, six=six, siy=siy, chol_x=chol_x, beta=beta, value=value)
 
     def _bound(self, theta: Mapping[str, float]) -> float:
         _, nt = self._split(theta)
         return self.noise.bound(nt, y=self.y)
 
-    def log_prior(self, theta: Mapping[str, float]) -> float:
-        """The offsets' log prior density at `theta`, what `fit_reml` adds to the restricted log-likelihood: each
-        offset the observations read is N(0, sd^2) at its prior sd, independently, so each adds
-        -1/2 (d / sd)^2 - log sd - 1/2 log 2 pi (0 for a design with no shifted part). An offset no observation reads
-        (a group only targets hold, a factor the drop rule left out) leaves the likelihood as it is, so integrating it
-        out is exact and leaves it out of the sum: its -log sd would pull the sd toward zero on no evidence."""
+    def restricted_gradient(self, theta: Mapping[str, float]) -> RestrictedGradient:
+        """`restricted` at `theta` and its exact derivative in every hyperparameter, from the one factorization the
+        value makes (the module docstring's Q; the REML term for the flat-prior columns is P's second part).
+
+        Once: T = R^-1 L^T (B = R R^T), so L B^-1 L^T = T^T T and U^T Sigma^-1 U = A - (T A)^T (T A); with
+        Sigma^-1 X's part taken off, its cells' corner is G = Z^T P Z, and g = Z^T P y. Then each carried factor's
+        hyperparameters are sums over its cell pairs alone (`_CellPairs`) of Q's entries there against its own
+        derivative (`CompiledFactor.pullback`); the noise's read P's diagonal, and each folded factor's P within the
+        noise blocks, both through T's columns the observations read, never an observations-square matrix. The
+        noise's `bound` adds its own derivative (a mixture's at its held responsibilities)."""
+        from scipy.linalg import cho_solve, solve_triangular
+        from scipy.sparse import csr_matrix
+
+        dt, nt = self._split(theta)
+        r = self._restricted(theta)
+        fz, o = r.fz, self.observed
+        n_cells = len(self.representative)
+        gradient = dict.fromkeys(self.hyperparameters, 0.0)
+        py = r.siy - r.six @ r.beta                                  # P y
+        sx = np.linalg.solve(r.chol_x, r.six.T).T                    # P = Sigma^-1 - sx sx^T
+        t = solve_triangular(fz.chol_b, fz.root.T, lower=True)
+        # A is sparse wherever the noise blocks join few cells, so T A costs no dense product.
+        ta = np.ascontiguousarray(np.asarray(csr_matrix(fz.a) @ t.T).T[:, :n_cells])
+        zx = np.asarray(fz.u.T @ sx)[:n_cells]
+        g = np.asarray(fz.u.T @ py)[:n_cells]
+        # Q between the cells, -1/2 G + 1/2 g g^T, built in place.
+        q_cells = ta.T @ ta
+        q_cells -= fz.a[:n_cells, :n_cells]
+        q_cells += zx @ zx.T
+        q_cells += np.outer(g, g)
+        q_cells *= 0.5
+        entries = q_cells.reshape(-1)
+        for f, p in zip(self.carried, self.cell_pairs, strict=True):
+            w = f.readings(dt)[self.representative]
+            k = f.pair_correlation(p.level_row, p.level_col, dt)
+            at_pair = entries[p.entry]
+            # Q and the pairs are symmetric, so the row cell's side is half of a reading's derivative.
+            read = 2.0 * _sums(p.row, at_pair * k[p.level_pair] * w[p.col], n_cells)
+            readings = np.zeros(len(f.level_of))
+            readings[self.representative] = read
+            correlation = _sums(p.level_pair, at_pair * w[p.row] * w[p.col], len(p.level_row))
+            for name, d in f.pullback(dt, readings=readings, level_a=p.level_row, level_b=p.level_col,
+                                      correlation=correlation).items():
+                gradient[name] += d
+
+        # P on the diagonal and within the blocks: N^-1 - N^-1 U (T^T T) U^T N^-1 - sx sx^T there.
+        tc, tq = t[:, :n_cells], t[:, n_cells:]
+        xn = self.design.fixed.x[o][:, self.normal]
+        cells = self.cell_of
+        uhu = (np.einsum("ij,ij->j", tc, tc)[cells] + 2.0 * np.einsum("ij,ij->i", (tc.T @ tq)[cells], xn)
+               + np.einsum("ij,jk,ik->i", xn, tq.T @ tq, xn))
+        p_diagonal = 1.0 / fz.diagonal - uhu / fz.diagonal ** 2 - np.einsum("ij,ij->i", sx, sx)
+        rows, cols, within = [np.zeros(0, dtype=np.int64)], [np.zeros(0, dtype=np.int64)], [np.zeros(0)]
+        for block in fz.blocks:
+            b = block.at
+            tun = cho_solve((block.chol, True), block.u @ t[:, block.columns].T).T        # T U_b^T N_b^-1
+            p_block = cho_solve((block.chol, True), np.eye(len(b))) - tun.T @ tun - sx[b] @ sx[b].T
+            p_diagonal[b] = np.diag(p_block)
+            rows.append(np.repeat(b, len(b)))
+            cols.append(np.tile(b, len(b)))
+            within.append((0.5 * (np.outer(py[b], py[b]) - p_block)).reshape(-1))
+        q_diagonal = 0.5 * (py ** 2 - p_diagonal)
+        for name, dv in self.noise.variance_gradient(nt).items():
+            gradient[name] += float(q_diagonal @ dv)
+        for name, d in self.noise.bound_gradient(nt, y=self.y).items():
+            gradient[name] += d
+        row, col, at_pair = o[np.concatenate(rows)], o[np.concatenate(cols)], np.concatenate(within)
+        for f in self.folding:
+            both = (f.level_of[row] >= 0) & (f.level_of[col] >= 0)
+            ra, rb, at_both = row[both], col[both], at_pair[both]
+            la, lb = f.level_of[ra], f.level_of[rb]
+            w = f.readings(dt)
+            k = f.pair_correlation(la, lb, dt)
+            readings = 2.0 * _sums(ra, at_both * k * w[rb], len(w))
+            for name, d in f.pullback(dt, readings=readings, level_a=la, level_b=lb,
+                                      correlation=at_both * w[ra] * w[rb]).items():
+                gradient[name] += d
+        return RestrictedGradient(value=r.value, gradient=gradient)
+
+    def log_prior(self, theta: Mapping[str, float]) -> LogPrior:
+        """The offsets' log prior density at `theta` and its gradient, what `fit_reml` adds to the restricted
+        log-likelihood: each offset the observations read is N(0, sd^2) at its prior sd, independently, so each adds
+        -1/2 (d / sd)^2 - log sd - 1/2 log 2 pi (0 for a design with no shifted part), whose derivative is -d / sd^2
+        in the offset and d^2 / sd^3 - 1 / sd in the sd. An offset no observation reads (a group only targets hold, a
+        factor the drop rule left out) leaves the likelihood as it is, so integrating it out is exact and leaves it
+        out of the sum: its -log sd would pull the sd toward zero on no evidence."""
         dt, _ = self._split(theta)
-        return math.fsum(-0.5 * (dt[o] / dt[s]) ** 2 - math.log(dt[s]) - 0.5 * math.log(2 * math.pi)
-                         for o, s in self.offsets.items())
+        gradient = dict.fromkeys(self.hyperparameters, 0.0)
+        for offset, sd in self.offsets.items():
+            gradient[offset] += -dt[offset] / dt[sd] ** 2
+            gradient[sd] += dt[offset] ** 2 / dt[sd] ** 3 - 1.0 / dt[sd]
+        value = math.fsum(-0.5 * (dt[o] / dt[s]) ** 2 - math.log(dt[s]) - 0.5 * math.log(2 * math.pi)
+                          for o, s in self.offsets.items())
+        return LogPrior(value=value, gradient=gradient)
 
     def _beta(self, beta: Float[np.ndarray, "p"]) -> np.ndarray:
         beta = np.asarray(beta, dtype=np.float64)
@@ -1247,9 +1451,9 @@ class RemlFit:
 
     theta: Mapping[str, float]
     reml: float
-    log_prior: float                             #: `ExactGaussian.log_prior` at theta, 0 without a shifted part
+    log_prior: float                             #: `ExactGaussian.log_prior`'s value at theta, 0 without a shifted part
     beta: Float[np.ndarray, "p"]
-    evaluations: int
+    evaluations: int                             #: of the objective, each with its gradient
     converged: bool
     message: str
 
@@ -1279,9 +1483,9 @@ QUIET = Quiet()
 
 
 class _Negative:
-    """What `fit_reml`'s L-BFGS-B minimizes at the search's coordinates x: -(restricted log-likelihood + offsets' log
-    prior) at the theta x stands for, infinite where Sigma is not positive definite. Pickled, it is a reference to the
-    one its process installed (`_install`): a parallel finite difference ships each x alone, never the model."""
+    """What `fit_reml`'s L-BFGS-B minimizes at the search's coordinates x: -(restricted log-likelihood + log prior)
+    at the theta x stands for, with its exact gradient in x (a name searched on the log scale: its derivative times
+    its value); infinite, with no slope, where Sigma is not positive definite."""
 
     def __init__(self, model: ExactGaussian, *, names: tuple[str, ...], log_scale: frozenset[str]) -> None:
         self.model, self.names, self.log_scale = model, names, log_scale
@@ -1289,32 +1493,19 @@ class _Negative:
     def theta(self, x: np.ndarray) -> dict[str, float]:
         return {h: math.exp(v) if h in self.log_scale else float(v) for h, v in zip(self.names, x, strict=True)}
 
-    def __call__(self, x: np.ndarray) -> float:
+    def __call__(self, x: np.ndarray) -> tuple[float, np.ndarray]:
         theta = self.theta(x)
         try:
-            return -(self.model.restricted(theta) + self.model.log_prior(theta))
+            likelihood = self.model.restricted_gradient(theta)
         except np.linalg.LinAlgError:
-            return math.inf
-
-    def __reduce__(self) -> tuple[Callable[[], _Negative], tuple[()]]:
-        return _installed, ()
-
-
-#: A worker process's objective, installed once by `_install` (one per process, never in the fitting one).
-_WORKER: list[_Negative] = []
-
-
-def _install(model: ExactGaussian, names: tuple[str, ...], log_scale: frozenset[str]) -> None:
-    """A worker's start: its BLAS on one thread (as the fitting process's, so each value is the one it would compute)
-    and its objective."""
-    from threadpoolctl import threadpool_limits
-
-    threadpool_limits(limits=1)
-    _WORKER[:] = [_Negative(model, names=names, log_scale=log_scale)]
-
-
-def _installed() -> _Negative:
-    return _WORKER[0]
+            return math.inf, np.zeros(len(x))
+        prior = self.model.log_prior(theta)
+        if set(prior.gradient) != set(self.names):
+            raise ValueError(f"the log prior's gradient must name exactly the model's hyperparameters {self.names}, "
+                             f"got {sorted(prior.gradient)}")
+        slope = np.array([(likelihood.gradient[h] + prior.gradient[h]) * (theta[h] if h in self.log_scale else 1.0)
+                          for h in self.names], dtype=np.float64)
+        return -(likelihood.value + prior.value), -slope
 
 
 def _search_point(theta: Mapping[str, float], *, names: Sequence[str], log_scale: frozenset[str]) -> np.ndarray:
@@ -1340,12 +1531,12 @@ class _Told:
 
 @one_blas_thread
 def fit_reml(model: ExactGaussian, *, start: Mapping[str, float], lower: Mapping[str, float],
-             upper: Mapping[str, float], log_scale: frozenset[str], max_iterations: int, workers: int = 1,
+             upper: Mapping[str, float], log_scale: frozenset[str], max_iterations: int,
              progress: Progress = QUIET) -> RemlFit:
-    """Maximize the restricted log-likelihood plus the offsets' log prior (`ExactGaussian.log_prior`, 0 for a design
-    with no shifted part) over every hyperparameter, by L-BFGS-B within [lower, upper] (finite differences, as
-    consumer's fit does), the names in `log_scale` searched on the log of their value. The start is clipped into the
-    bounds.
+    """Maximize the restricted log-likelihood plus the log prior (`ExactGaussian.log_prior`: the offsets', 0 for a
+    design with no shifted part) over every hyperparameter, by L-BFGS-B within [lower, upper] with the exact gradient
+    (`ExactGaussian.restricted_gradient`, and the prior's own), the names in `log_scale` searched on the log of their
+    value. The start is clipped into the bounds.
 
     The offsets' prior sds need a positive lower bound. Their mode is a joint one with the offsets, not a marginal
     one: with every offset at 0 the log prior is -G log sd + const over G offsets, unbounded as the sd falls, so the
@@ -1353,19 +1544,10 @@ def fit_reml(model: ExactGaussian, *, start: Mapping[str, float], lower: Mapping
     offsets gain in REML: the floor must sit well below it. An offset no observation reads is flat in the objective
     and stays where it starts.
 
-    `workers` processes (spawned, each on one BLAS thread) evaluate each finite-difference gradient's points, which
-    scipy maps through them in place of `map`: the points and their values are the same, so the gradient, the path
-    and the fit are the same bit for bit, and only the wall time changes (by up to the number of hyperparameters).
-    It cannot change a result, so it defaults to 1, this process alone.
-
     `progress` is told each L-BFGS-B iteration as it completes (`Progress.step`), in this process, with the
     objective the optimizer already holds: nothing is evaluated for it, and the path and the fit are the same bit for
-    bit whatever it does but raise. It cannot change a result either, so it defaults to telling nothing (`QUIET`)."""
-    import multiprocessing
+    bit whatever it does but raise. It cannot change a result, so it defaults to telling nothing (`QUIET`)."""
     import time
-    from concurrent.futures import ProcessPoolExecutor
-    from contextlib import ExitStack
-    from functools import partial
 
     from scipy.optimize import minimize
 
@@ -1385,30 +1567,16 @@ def fit_reml(model: ExactGaussian, *, start: Mapping[str, float], lower: Mapping
                          f"bound as it falls to zero with them: {bad}")
     if not max_iterations > 0:
         raise ValueError(f"max_iterations must be positive, got {max_iterations}")
-    if not workers >= 1:
-        raise ValueError(f"workers is a number of processes, at least 1; got {workers}")
 
     to_x = functools.partial(_search_point, names=names, log_scale=log_scale)
 
     negative = _Negative(model, names=names, log_scale=log_scale)
     lo, hi = to_x(lower), to_x(upper)
     x0 = np.clip(to_x(start), lo, hi)
-    options: dict[str, Any] = {"maxiter": max_iterations}
     told = _Told(progress=progress, began=time.monotonic(), iterations=itertools.count(1))
-
-    with ExitStack() as stack:
-        if workers > 1:
-            # An executor, not a `multiprocessing.Pool`: a worker that dies or cannot start raises BrokenProcessPool
-            # here, where a pool would start another in its place, forever.
-            pool = stack.enter_context(ProcessPoolExecutor(
-                max_workers=workers, mp_context=multiprocessing.get_context("spawn"), initializer=_install,
-                initargs=(model, names, log_scale)))
-            options["workers"] = partial(pool.map, chunksize=1)
-        # scipy-stubs' options type predates L-BFGS-B's `workers` (scipy 1.16), hence the cast.
-        res = minimize(negative, x0, method="L-BFGS-B", bounds=list(zip(lo, hi, strict=True)),
-                       options=cast(Any, options), callback=told)
+    res = minimize(negative, x0, method="L-BFGS-B", jac=True, bounds=list(zip(lo, hi, strict=True)),
+                   options={"maxiter": max_iterations}, callback=told)
     theta = negative.theta(np.clip(res.x, lo, hi))
-    # scipy's count of objective evaluations, the finite differences' included: each one `negative` computes, in
-    # this process or a worker.
-    return RemlFit(theta=theta, reml=model.restricted(theta), log_prior=model.log_prior(theta), beta=model.gls(theta),
-                   evaluations=int(res.nfev), converged=bool(res.success), message=str(res.message))
+    return RemlFit(theta=theta, reml=model.restricted(theta), log_prior=model.log_prior(theta).value,
+                   beta=model.gls(theta), evaluations=int(res.nfev), converged=bool(res.success),
+                   message=str(res.message))

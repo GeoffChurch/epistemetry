@@ -69,6 +69,7 @@ files = [
     "tests/test_models_laplace.py",
     "tests/test_models_posterior.py",
     "tests/test_models_partial_centering.py",
+    "tests/test_models_reml_gradient.py",
     "tests/test_models_stan_reference.py",
     "tests/bradley_terry_toy.py",
     "tests/test_priors.py",
