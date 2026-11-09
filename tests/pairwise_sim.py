@@ -12,9 +12,7 @@ import numpy as np
 from scipy.special import expit
 
 from epistemetry.models.laplace import EliminateSmallBlocks, Fitting, Newton, Optimiser
-from epistemetry.models.posterior import (
-    FromWarmup, Marginal, NonCentered, Parametrization, PartiallyCentered, Sampling, WeightRule,
-)
+from epistemetry.models.posterior import NonCentered, Parametrization, PartiallyCentered, Sampling
 from epistemetry.ratings.pairwise import (
     TERMS, Comparison, ComparisonData, InstrumentDecomposition, InstrumentPriors, InstrumentSpreads,
     Decomposition, PenalizedComplexitySpreads, PooledSpreads, Priors, QualityPrior, instrument_spread,
@@ -286,11 +284,10 @@ def item_store(seed: int, *, truth: ItemTruth, n: int, groups: int, slots: int, 
     return data_of(cs, n_item, len(instruments), factors=design), sim
 
 
-#: Each partial centring weight rule (`models.posterior`), at the settings the tests sample with.
-RULES: dict[str, WeightRule] = {"from_warmup": FromWarmup(final_window=50), "marginal": Marginal(fitting=FITTING)}
-#: Every parametrization.
-PARAMETRIZATIONS: dict[str, Parametrization] = {"non_centered": NonCentered(),
-                                                **{k: PartiallyCentered(weights=r) for k, r in RULES.items()}}
+#: Partial centring (`models.posterior`) at the fit at the mode the tests use.
+PARTIALLY_CENTERED = PartiallyCentered(fitting=FITTING)
+#: Every parametrization, by the name a test is parametrized with.
+PARAMETRIZATIONS: dict[str, Parametrization] = {"non_centered": NonCentered(), "partially_centered": PARTIALLY_CENTERED}
 
 #: The gate a stored rating must pass (a consumer's): what these tests mean by a fit that mixed.
 GATE = Gate(r_hat_max=1.05, ess_min=100.0, max_divergences=0)

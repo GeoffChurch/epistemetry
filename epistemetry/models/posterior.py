@@ -17,15 +17,12 @@ log spread pulled back, so a new factor costs a bincount. A fixed effect's scale
 only rescale its coordinate, which the mass matrix already does: fixed columns stay at w = 0.
 
 **Which weights** is a Strategy, `Parametrization`, stated in `Sampling` (docs/superpowers/specs/2026-11-09-partial-
-centring.md, #19): `NonCentered` puts every w at 0, the sampler as it was; `PartiallyCentered` takes its weights from a
-`WeightRule`. Each weight is the share of an effect's precision the data supply. `Marginal` reads it as one less the
-Laplace posterior variance over the prior's, at the fit at the mode (`models.laplace.fit`). `FromWarmup` reads the
-conditional information, w = d s^2 / (1 + d s^2) with d the likelihood's curvature on the column given every other (the
-diagonal of J^T W J), which for one Gaussian effect is the parametrization that decorrelates it from its spread; it
-averages d and s over warmup's middle windows and freezes them there (`stats.nuts.Freeze`). Given its neighbours the
-data pin even a few-level factor's effect whose spread they barely determine, so the conditional weight centres it, a
-centred funnel; the marginal weight does not (the spec's "Decided in the build"). `Target` and `Draws` read a weight
-vector and never ask which rule made it.
+centring.md, #19): `NonCentered` puts every w at 0, the sampler as it was; `PartiallyCentered` gives each factor column
+the share of its effect's precision the data supply, one less the Laplace posterior variance over the prior's at the
+fit at the mode (`models.laplace.fit`). That share is marginal, the other columns integrated out: given its neighbours
+the data pin even a level of a factor with few levels whose spread they barely determine, and a weight read from that
+conditional information centres it, a centred funnel (the spec's "Decided in the build"). The weights are settled before
+the chains, the same for every chain; `Target` and `Draws` read a weight vector and never ask which Strategy made it.
 
 `Sampling` is how the chains run, every field stated where the caller is configured.
 """
@@ -38,12 +35,11 @@ from dataclasses import dataclass, replace
 from typing import NamedTuple, Protocol
 
 import numpy as np
-import scipy.sparse as sp
 
 from epistemetry._shape import Float
-from epistemetry.models.laplace import Fitting, LaplaceFit, LatentModel
+from epistemetry.models.laplace import Fitting, LatentModel
 from epistemetry.models.laplace import fit as laplace_fit
-from epistemetry.stats.nuts import ChainResult, Freeze, Frozen, run_chain
+from epistemetry.stats.nuts import ChainResult, run_chain
 from epistemetry.stats.records import Recordable
 
 #: How far each chain's start is jittered about the treatments' start and the prior's mean, in the coordinates and in
@@ -53,90 +49,19 @@ START_JITTER = 0.1
 
 # -- the weights ------------------------------------------------------------------------------------------------------
 
-class ChainWeights(Protocol):
-    """One chain's weights: those it starts in, the warmup hook that may change them (None when they are settled
-    before the chain), and those every kept draw used, read after the chain has run."""
+@dataclass(frozen=True, eq=False, kw_only=True)
+class Settled:
+    """A parametrization's weights over one model, one per latent column and the same for every chain, and the seconds
+    spent settling them before the chains (the fit at the mode's). Not comparable with `==`: it holds an array."""
 
-    @property
-    def initial(self) -> Float[np.ndarray, "n"]: ...
-
-    @property
-    def freeze(self) -> Freeze | None: ...
-
-    def final(self) -> Float[np.ndarray, "n"]: ...
-
-
-class Weights(Protocol):
-    """A parametrization's weights over one model: the seconds spent settling them before the chains (the fit at the
-    mode's), and each chain's own."""
-
-    @property
-    def seconds(self) -> float: ...
-
-    def chain(self) -> ChainWeights: ...
+    weights: Float[np.ndarray, "n"]
+    seconds: float
 
 
 class Parametrization(Protocol):
     """The coordinates NUTS moves in (module docstring): a weight per latent column, settled from the model."""
 
-    def settle(self, model: LatentModel) -> Weights: ...
-
-
-class WeightRule(Protocol):
-    """How `PartiallyCentered` chooses its weights."""
-
-    def settle(self, model: LatentModel) -> Weights: ...
-
-
-@dataclass(frozen=True, eq=False, kw_only=True)
-class Settled:
-    """Weights settled before the chains, the same for every chain and never changed. Not comparable with `==`: it
-    holds an array."""
-
-    weights: Float[np.ndarray, "n"]
-    seconds: float
-
-    @property
-    def initial(self) -> Float[np.ndarray, "n"]:
-        return self.weights
-
-    @property
-    def freeze(self) -> None:
-        return None
-
-    def final(self) -> Float[np.ndarray, "n"]:
-        return self.weights
-
-    def chain(self) -> Settled:
-        return self
-
-
-def _factor_columns(model: LatentModel) -> np.ndarray:
-    return model.spread_of >= 0
-
-
-def information_weights(model: LatentModel, *, curvature: Float[np.ndarray, "n"],
-                        scale: Float[np.ndarray, "n"]) -> Float[np.ndarray, "n"]:
-    """w = d s^2 / (1 + d s^2) on each factor column, `curvature` its d (the likelihood's curvature in the effect,
-    given every other) and `scale` its s; 0 on the fixed columns."""
-    ds2 = curvature * scale ** 2
-    return np.where(_factor_columns(model), ds2 / (1.0 + ds2), 0.0)
-
-
-def conditional_curvature(model: LatentModel, eta: Float[np.ndarray, "m"]) -> Float[np.ndarray, "n"]:
-    """The likelihood's curvature in each latent column's effect at `eta`, the others held: diag(J^T W J), J the
-    design at unit spreads (`LatentModel.unit`) and W = -l''(eta)."""
-    w = -model.likelihood.derivatives(eta, theta={}).second
-    return np.asarray(sp.csr_matrix(model.unit.multiply(model.unit)).T @ w)
-
-
-def _mode(model: LatentModel, fitting: Fitting) -> tuple[LaplaceFit, float]:
-    """The fit at the mode from the treatments' start and the latent field at zero, as `ratings.pairwise.fit` runs it,
-    and the seconds it took."""
-    t0 = time.perf_counter()
-    lf = laplace_fit(model, newton=fitting.newton, optimiser=fitting.optimiser, elimination=fitting.elimination,
-                     start=model.zeros())
-    return lf, time.perf_counter() - t0
+    def settle(self, model: LatentModel) -> Settled: ...
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -148,97 +73,22 @@ class NonCentered(Recordable, namespace="epistemetry"):
 
 
 @dataclass(frozen=True, kw_only=True)
-class Marginal(Recordable, namespace="epistemetry"):
-    """One less the Laplace posterior variance of each factor column's effect over its prior variance, at the fit at
-    the mode found with `fitting` before the chains: deterministic, at the cost of one fit. An effect the data pin only
-    given its neighbours, such as a level of a factor with few levels, stays near non-centred (module docstring)."""
+class PartiallyCentered(Recordable, namespace="epistemetry"):
+    """Each factor column at its own weight between non-centred and centred: one less the Laplace posterior variance
+    of its effect over its prior variance, at the fit at the mode found with `fitting` from the treatments' start and
+    the latent field at zero, as `ratings.pairwise.fit` runs it. Deterministic, at the cost of one fit before the
+    chains; 0 on the fixed columns. An effect the data pin only given its neighbours, such as a level of a factor with
+    few levels, stays near non-centred (module docstring)."""
 
     fitting: Fitting
 
     def settle(self, model: LatentModel) -> Settled:
-        lf, seconds = _mode(model, self.fitting)
+        t0 = time.perf_counter()
+        lf = laplace_fit(model, newton=self.fitting.newton, optimiser=self.fitting.optimiser,
+                         elimination=self.fitting.elimination, start=model.zeros())
         share = model.precision * lf.mode.curvature.inverse_diagonal       # posterior over prior variance, in x
-        w = np.where(_factor_columns(model), np.clip(1.0 - share, 0.0, 1.0), 0.0)
-        return Settled(weights=w, seconds=seconds)
-
-
-class _Learning:
-    """One chain's weights learned in its warmup (`FromWarmup`): non-centred until the end of the last slow window,
-    then the conditional information's weights at d and s averaged over the middle windows' draws, frozen. It is the
-    chain's `stats.nuts.Freeze`, and holds the weights it froze to."""
-
-    def __init__(self, model: LatentModel, window: int) -> None:
-        self.model, self.window = model, window
-        self.initial = np.zeros(model.n)
-        self._final: np.ndarray | None = None
-
-    @property
-    def freeze(self) -> _Learning:
-        return self
-
-    def final(self) -> Float[np.ndarray, "n"]:
-        if self._final is None:
-            raise ValueError("the chain has not reached the end of its slow windows, so its weights are not frozen")
-        return self._final
-
-    def __call__(self, draws: np.ndarray, at: np.ndarray) -> Frozen:
-        if self._final is not None:
-            raise ValueError("a chain's weights are frozen once")
-        old = Target(self.model, self.initial)
-        coords = draws[:, :old.n_coords]
-        effects = old.unscaled(draws)
-        scale = old.scale(self.model.treatments.log_spreads(coords))
-        curvature = np.mean([conditional_curvature(self.model, np.asarray(self.model.unit @ u)) for u in effects],
-                            axis=0)
-        self._final = information_weights(self.model, curvature=curvature, scale=scale.mean(axis=0))
-        new = Target(self.model, self._final)
-        return Frozen(logp_grad=new.logp_grad, at=new.position(at[:old.n_coords], old.unscaled(at[None])[0]),
-                      draws=np.stack([new.position(c, u) for c, u in zip(coords, effects, strict=True)]))
-
-
-@dataclass(frozen=True, eq=False, kw_only=True)
-class Learned:
-    """Weights each chain learns in its own warmup (`_Learning`), with the final window `stats.nuts.Freeze` adapts
-    the mass matrix in after them. Nothing is settled before the chains. Not comparable with `==`: it holds a model."""
-
-    model: LatentModel
-    window: int
-
-    @property
-    def seconds(self) -> float:
-        return 0.0
-
-    def chain(self) -> _Learning:
-        return _Learning(self.model, self.window)
-
-
-@dataclass(frozen=True, kw_only=True)
-class FromWarmup(Recordable, namespace="epistemetry"):
-    """The conditional information's weights (module docstring), d and s averaged over the draws of warmup's slow
-    ("middle") windows, run non-centred, and frozen at their end; then a final slow window of `final_window`
-    iterations adapts the mass matrix to the new coordinates, and the terminal buffer the step size
-    (`stats.nuts.Freeze`). So each chain's warmup is `Sampling.warmup + final_window` iterations, and each chain learns
-    its own weights: the chains sample one posterior in different coordinates, and every diagnostic reads the effects
-    and the spreads, not phi."""
-
-    final_window: int
-
-    def __post_init__(self) -> None:
-        if self.final_window < 1:
-            raise ValueError(f"the final window needs at least one iteration, got {self.final_window}")
-
-    def settle(self, model: LatentModel) -> Learned:
-        return Learned(model=model, window=self.final_window)
-
-
-@dataclass(frozen=True, kw_only=True)
-class PartiallyCentered(Recordable, namespace="epistemetry"):
-    """Each factor column at its own weight between non-centred and centred, chosen by `weights`."""
-
-    weights: WeightRule
-
-    def settle(self, model: LatentModel) -> Weights:
-        return self.weights.settle(model)
+        w = np.where(model.spread_of >= 0, np.clip(1.0 - share, 0.0, 1.0), 0.0)
+        return Settled(weights=w, seconds=time.perf_counter() - t0)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -348,13 +198,11 @@ class Seconds(NamedTuple):
 
 
 class Draws:
-    """The chains' positions and the weights each chain's kept draws used, and what is read straight off them: each
-    draw's spreads and centred effects."""
+    """The chains' positions and the weights they were drawn at, and what is read straight off them: each draw's
+    spreads and centred effects."""
 
-    def __init__(self, model: LatentModel, *, weights: Float[np.ndarray, "c n"], positions: Float[np.ndarray, "c d p"],
+    def __init__(self, model: LatentModel, *, weights: Float[np.ndarray, "n"], positions: Float[np.ndarray, "c d p"],
                  results: Sequence[ChainResult], seconds: Seconds) -> None:
-        if weights.shape != (positions.shape[0], model.n):
-            raise ValueError(f"one weight vector per chain, got {weights.shape} for {positions.shape[0]} chains")
         self.model = model
         self.weights = weights
         self.positions = positions
@@ -378,11 +226,9 @@ class Draws:
         return np.exp(self.model.treatments.log_spreads(self.coordinates()))
 
     def effects(self) -> Float[np.ndarray, "D n"]:
-        """Each draw's centred effects: a column's scale to the power one less its chain's weight times phi, each
-        orthogonal factor's then centred (`models.laplace.Centring`)."""
-        unscaled = np.concatenate([Target(self.model, w).unscaled(p)
-                                   for w, p in zip(self.weights, self.positions, strict=True)])
-        return self.model.centring.apply(unscaled)
+        """Each draw's centred effects: a column's scale to the power one less its weight times phi, each orthogonal
+        factor's then centred (`models.laplace.Centring`)."""
+        return self.model.centring.apply(Target(self.model, self.weights).unscaled(self.flat))
 
     @property
     def divergences(self) -> int:
@@ -391,32 +237,31 @@ class Draws:
 
 class _Job(NamedTuple):
     model: LatentModel
-    weights: ChainWeights
+    weights: np.ndarray
     seed: np.random.SeedSequence
     sampling: Sampling
 
 
-def _run_one(job: _Job) -> tuple[ChainResult, np.ndarray]:
-    target = Target(job.model, job.weights.initial)
+def _run_one(job: _Job) -> ChainResult:
+    target = Target(job.model, job.weights)
     s = job.sampling
     start = target.start(np.random.default_rng(job.seed.spawn(1)[0]))
-    result = run_chain(target.logp_grad, start, warmup=s.warmup, draws=s.draws, seed=job.seed,
-                       target_accept=s.target_accept, max_depth=s.max_depth, freeze=job.weights.freeze)
-    return result, job.weights.final()
+    return run_chain(target.logp_grad, start, warmup=s.warmup, draws=s.draws, seed=job.seed,
+                     target_accept=s.target_accept, max_depth=s.max_depth)
 
 
 def sample(model: LatentModel, *, sampling: Sampling, seed: np.random.SeedSequence, parallel: bool) -> Draws:
     """The posterior's draws: `sampling.chains` chains, each started from its own jittered start and seeded from its
     own child of `seed`, run in forked processes when `parallel` and there is more than one (a result is the same
     whichever process runs a chain). The parametrization's weights are settled first (`Seconds.weights`)."""
-    weights = sampling.parametrization.settle(model)
-    jobs = [_Job(model=model, weights=weights.chain(), seed=c, sampling=sampling) for c in seed.spawn(sampling.chains)]
+    settled = sampling.parametrization.settle(model)
+    jobs = [_Job(model=model, weights=settled.weights, seed=c, sampling=sampling) for c in seed.spawn(sampling.chains)]
     t0 = time.perf_counter()
     if parallel and sampling.chains > 1:
         with mp.get_context("fork").Pool(sampling.chains) as pool:
             ran = pool.map(_run_one, jobs)
     else:
         ran = [_run_one(j) for j in jobs]
-    seconds = Seconds(weights=weights.seconds, chains=time.perf_counter() - t0)
-    return Draws(model, weights=np.stack([w for _, w in ran]), positions=np.stack([r.draws for r, _ in ran]),
-                 results=[r for r, _ in ran], seconds=seconds)
+    seconds = Seconds(weights=settled.seconds, chains=time.perf_counter() - t0)
+    return Draws(model, weights=settled.weights, positions=np.stack([r.draws for r in ran]), results=ran,
+                 seconds=seconds)

@@ -277,14 +277,13 @@ instance with inference of its own, the fitted panel model (`panel_fit`).
   for identity kernels and normal fixed effects; anything else is refused by name.
 - `posterior`: `sample(model, sampling=, seed=)` draws the latent field and the spreads together by NUTS
   (`stats.nuts`), in the coordinates `Sampling.parametrization` states: `NonCentered()`, each effect its spread times a
-  unit z, or `PartiallyCentered(weights=)`, each effect at a power of its spread between non-centred and centred,
-  weighted by the share of its precision the data supply, from the Laplace posterior variance at the fit at the mode
-  (`Marginal(fitting=)`) or from the conditional information over warmup's draws, frozen before sampling
-  (`FromWarmup(final_window=)`); every one samples the same posterior
-  (`docs/superpowers/specs/2026-11-09-partial-centring.md`, #19). On simulated stores shaped like a consumer's
-  item store, `Marginal` at 0.95 reached a fit passing the gate on all 16, in a median 91 s against the 0.99
-  workaround's 205 s, and at 0.9 it is the fastest on thin stores; the conditional information centres a few-level
-  factor and diverges more (the spec's "Decided in the build"). Checked against Stan on a fixture under each
+  unit z, or `PartiallyCentered(fitting=)`, each effect at a power of its spread between non-centred and centred,
+  weighted by the share of its precision the data supply, one less its Laplace posterior variance over its prior's at
+  the fit at the mode; both sample the same posterior (`docs/superpowers/specs/2026-11-09-partial-centring.md`, #19).
+  On simulated stores shaped like a consumer's item store, partial centring at 0.95 reached a fit passing
+  the gate on all 16, in a median 91 s against the 0.99 workaround's 205 s, and at 0.9 it is the fastest on thin
+  stores; weights read from the conditional information centre a few-level factor and diverge more, so they were
+  deleted (the spec's "Decided in the build"). Checked against Stan on a fixture under each
   (`tests/data/stan_bradley_terry`, `-m slow`).
 - `declarations.Loading`: a grouped spread whose values may be negative, each group's signed weight on a shared
   factor: the factor-analytic covariance lambda_g lambda_h k between two groups' readings (an error count reads quality

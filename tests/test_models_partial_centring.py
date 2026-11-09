@@ -1,7 +1,7 @@
 """Partial centring (docs/superpowers/specs/2026-11-09-partial-centring.md §5, #19): the density in the partially
-centred coordinates is the non-centred one plus its Jacobian, its gradient is its derivative, the weight rules centre
-what the data pin and leave non-centred what they barely touch, `FromWarmup`'s weights are frozen before the first
-kept draw, and (slow) every parametrization samples the same posterior and is calibrated."""
+centred coordinates is the non-centred one plus its Jacobian, its gradient is its derivative, the weights centre what
+the data pin and leave non-centred what they barely touch, and (slow) every parametrization samples the same posterior
+and is calibrated."""
 from __future__ import annotations
 
 import math
@@ -12,18 +12,14 @@ from scipy.special import expit
 from scipy.stats import chisquare
 
 from epistemetry.models.laplace import LatentModel
-from epistemetry.models.laplace import fit as laplace_fit
 from epistemetry.models.likelihoods import BernoulliContrast
-from epistemetry.models.posterior import (
-    FromWarmup, Marginal, NonCentered, Parametrization, PartiallyCentered, Sampling, Target, WeightRule,
-    conditional_curvature, information_weights, sample,
-)
+from epistemetry.models.posterior import NonCentered, Parametrization, PartiallyCentered, Sampling, Target, sample
 from epistemetry.ratings import pairwise
 from epistemetry.stats.diagnostics import bulk_effective_sample_size
 from tests.bradley_terry_toy import PRIORS as TOY_PRIORS
 from tests.bradley_terry_toy import model_over, toy, treatments
 from tests.pairwise_sim import (
-    FITTING, PARAMETRIZATIONS, PRIORS, RULES, ItemTruth, Levels, item_store, data_of, simulate,
+    FITTING, PARAMETRIZATIONS, PARTIALLY_CENTERED, PRIORS, ItemTruth, Levels, item_store, data_of, simulate,
 )
 
 #: A item store in #19's region: the group's effect pinned (three items a group, each judged about 39 times).
@@ -81,15 +77,6 @@ def test_weights_off_zero_on_a_fixed_column_or_outside_the_unit_interval_are_ref
         Target(model, np.where(model.spread_of >= 0, 1.5, 0.0))
 
 
-def test_a_column_the_data_do_not_read_is_left_non_centred() -> None:
-    """The weight is the data's share of a column's precision, so where the likelihood has no curvature it is exactly
-    0: there partial centring is the non-centred sampler (a store with no data at all is refused by the model's own
-    constructors, so a column's curvature is what is held at 0 here)."""
-    model = model_over(toy(0))
-    w = information_weights(model, curvature=np.zeros(model.n), scale=np.full(model.n, 2.0))
-    assert np.array_equal(w, np.zeros(model.n))
-
-
 @pytest.fixture(scope="module")
 def items() -> pairwise.BradleyTerry:
     data, _ = item_store(2, truth=PINNED, n=756, groups=13, slots=3, models=4, judges=3, judge_slots=7,
@@ -98,11 +85,10 @@ def items() -> pairwise.BradleyTerry:
 
 
 def test_a_column_the_data_pin_is_centred_and_one_they_barely_touch_is_not(items: pairwise.BradleyTerry) -> None:
-    """Under `Marginal`, a group's effect (three items of about 39 judgments each) is mostly centred (0.77 to 0.82);
-    a pair's order effect under one instrument (about one judgment) stays near non-centred; every fixed column is at 0.
-    (`FromWarmup`'s conditional rule centres more: `test_the_conditional_weights_are_above_the_marginal_ones`.)"""
+    """A group's effect (three items of about 39 judgments each) is mostly centred (0.77 to 0.82); a pair's order
+    effect under one instrument (about one judgment) stays near non-centred; every fixed column is at 0."""
     model = items.latent
-    w = RULES["marginal"].settle(model).chain().initial
+    w = PARTIALLY_CENTERED.settle(model).weights
     group = sorted(items.levels["group"].values())
     pair = sorted(items.z.values())
     assert float(np.min(w[group])) > 0.75, w[group]
@@ -111,65 +97,13 @@ def test_a_column_the_data_pin_is_centred_and_one_they_barely_touch_is_not(items
     assert np.all((w >= 0.0) & (w <= 1.0))
 
 
-def test_the_conditional_weights_are_above_the_marginal_ones(items: pairwise.BradleyTerry) -> None:
-    """The conditional curvature ignores what the other columns explain, so it is at least the marginal information:
-    at the mode, `Marginal`'s weight is never above the conditional one `FromWarmup` reads (the spec's "Decided in the
-    build"), and on a item's residual, which the data pin only given its group, it is well below."""
-    model = items.latent
-    lf = laplace_fit(model, newton=FITTING.newton, optimiser=FITTING.optimiser, elimination=FITTING.elimination,
-                     start=model.zeros())
-    conditional = information_weights(model, curvature=conditional_curvature(model, lf.mode.eta),
-                                      scale=model.scale(lf.sigma))
-    marginal = RULES["marginal"].settle(model).chain().initial
-    assert np.all(marginal <= conditional + 1e-9)
-    eps = np.asarray(items.epsilon)
-    assert float(np.mean(conditional[eps] - marginal[eps])) > 0.05
-
-
-def test_warmup_s_weights_at_draws_all_at_the_mode_are_the_mode_s(items: pairwise.BradleyTerry) -> None:
-    """`FromWarmup` averages the curvature and the scale over warmup's draws; at draws that all sit at the mode it
-    reads the conditional information there."""
-    model = items.latent
-    lf = laplace_fit(model, newton=FITTING.newton, optimiser=FITTING.optimiser, elimination=FITTING.elimination,
-                     start=model.zeros())
-    effects = lf.mode.latent * model.scale(lf.sigma)                 # before the centring map
-    at = Target(model, np.zeros(model.n)).position(lf.coordinates, effects)
-    chain = FromWarmup(final_window=10).settle(model).chain()
-    frozen = chain(np.stack([at, at, at]), at)
-    want = information_weights(model, curvature=conditional_curvature(model, lf.mode.eta), scale=model.scale(lf.sigma))
-    assert np.allclose(chain.final(), want, rtol=1e-9, atol=1e-12)
-    assert np.allclose(Target(model, chain.final()).unscaled(frozen.at[None])[0], effects, rtol=1e-10, atol=1e-12)
-    with pytest.raises(ValueError, match="frozen once"):
-        chain(np.stack([at]), at)
-
-
-def test_a_chain_s_weights_are_unknown_until_they_freeze(items: pairwise.BradleyTerry) -> None:
-    with pytest.raises(ValueError, match="not frozen"):
-        FromWarmup(final_window=10).settle(items.latent).chain().final()
-
-
-def test_each_chain_reports_the_weights_it_learned_and_its_draws_read_them() -> None:
-    """Under `FromWarmup` each chain learns its own weights; `Draws` holds one vector per chain, and its effects are
-    each chain's positions read at that chain's own weights."""
-    model = model_over(toy(0))
-    sampling = Sampling(chains=2, warmup=100, draws=10, target_accept=0.8, max_depth=6,
-                        parametrization=PartiallyCentered(weights=FromWarmup(final_window=20)))
-    draws = sample(model, sampling=sampling, seed=np.random.SeedSequence(4), parallel=False)
-    assert draws.weights.shape == (2, model.n)
-    assert not np.array_equal(draws.weights[0], draws.weights[1])
-    assert np.all(draws.weights[:, model.spread_of < 0] == 0.0)
-    want = np.concatenate([Target(model, draws.weights[c]).unscaled(draws.positions[c]) for c in range(2)])
-    assert np.array_equal(draws.effects(), model.centring.apply(want))
-    assert draws.seconds.weights == 0.0
-
-
-def test_a_rule_read_at_the_mode_reports_the_mode_s_time() -> None:
+def test_partial_centring_reports_the_mode_s_time_and_its_weights() -> None:
     model = model_over(toy(0))
     sampling = Sampling(chains=1, warmup=40, draws=6, target_accept=0.8, max_depth=6,
-                        parametrization=PartiallyCentered(weights=Marginal(fitting=FITTING)))
+                        parametrization=PartiallyCentered(fitting=FITTING))
     draws = sample(model, sampling=sampling, seed=np.random.SeedSequence(4), parallel=False)
     assert draws.seconds.weights > 0.0 and draws.seconds.chains > 0.0
-    assert np.array_equal(draws.weights[0], Marginal(fitting=FITTING).settle(model).weights)
+    assert np.array_equal(draws.weights, PartiallyCentered(fitting=FITTING).settle(model).weights)
 
 
 def test_the_parametrization_is_in_the_digest() -> None:
@@ -191,8 +125,8 @@ def _summary(draws: np.ndarray) -> tuple[float, float]:
 @pytest.mark.slow
 def test_every_parametrization_samples_the_same_posterior() -> None:
     """On one store with a pinned factor (twelve items, about 100 judgments each), each spread's and each item's
-    quality's posterior mean under each partially centred rule is within 4 combined Monte Carlo standard errors of the
-    non-centred sampler's (32 quantities a rule; one exceeds by chance with probability 6.3e-5)."""
+    quality's posterior mean partially centred is within 4 combined Monte Carlo standard errors of the non-centred
+    sampler's (32 quantities; one exceeds by chance with probability 6.3e-5)."""
     rng = np.random.default_rng(20261109)
     names: tuple[str, ...] = ("a", "b")
     rows = tuple((t % 4, (t // 4) % 3) for t in range(12))
@@ -214,10 +148,9 @@ def test_every_parametrization_samples_the_same_posterior() -> None:
         return out
 
     ref = {k: _summary(v) for k, v in read(NonCentered()).items()}
-    for name, rule in RULES.items():
-        got = {k: _summary(v) for k, v in read(PartiallyCentered(weights=rule)).items()}
-        gaps = {k: abs(got[k][0] - ref[k][0]) / math.hypot(got[k][1], ref[k][1]) for k in ref}
-        assert max(gaps.values()) <= 4.0, (name, sorted(gaps.items(), key=lambda kv: -kv[1])[:5])
+    got = {k: _summary(v) for k, v in read(PARTIALLY_CENTERED).items()}
+    gaps = {k: abs(got[k][0] - ref[k][0]) / math.hypot(got[k][1], ref[k][1]) for k in ref}
+    assert max(gaps.values()) <= 4.0, sorted(gaps.items(), key=lambda kv: -kv[1])[:5]
 
 
 #: Simulation-based calibration's store: the toy's seven items, three topics and three instruments, judged 120 times,
@@ -240,15 +173,15 @@ def _dense_toy(seed: int) -> pairwise.ComparisonData[str, str]:
         instrument_decomposition=pairwise.InstrumentDecomposition.independent(3))
 
 
-def calibration_counts(rule: WeightRule, seed: int) -> np.ndarray:
-    """Simulation-based calibration (Talts et al., 2018) under `rule`: the spreads and effects drawn from the prior,
+def calibration_counts(parametrization: Parametrization, seed: int) -> np.ndarray:
+    """Simulation-based calibration (Talts et al., 2018) under `parametrization`: the spreads and effects drawn from the prior,
     the verdicts from them, and the posterior sampled; each of three quantities' rank among its draws, binned in ten,
     over `SBC_REPS` replications. Rows: an item's quality, the residual spread, the total."""
     model = model_over(_dense_toy(0))
     target = Target(model, np.zeros(model.n))
     rng = np.random.default_rng(seed)
     sampling = Sampling(chains=2, warmup=200, draws=100, target_accept=0.9, max_depth=8,
-                        parametrization=PartiallyCentered(weights=rule))
+                        parametrization=parametrization)
     ranks = np.zeros((SBC_REPS, 3), dtype=np.int64)
     residual = model.spreads.index("residual")
     first_item = model.design.fixed.x.shape[1]                     # epsilon's first level
@@ -271,8 +204,7 @@ def calibration_counts(rule: WeightRule, seed: int) -> np.ndarray:
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("rule", sorted(RULES))
-def test_simulation_based_calibration_under_each_rule(rule: str) -> None:
+def test_simulation_based_calibration_partially_centered() -> None:
     """Each quantity's ranks are uniform by a chi-square test over ten bins at the 0.001 level."""
-    for k, counts in enumerate(calibration_counts(RULES[rule], 20261109)):
+    for k, counts in enumerate(calibration_counts(PARTIALLY_CENTERED, 20261109)):
         assert chisquare(counts).pvalue > 0.001, (k, counts)

@@ -285,7 +285,7 @@ class Fitting(Recordable, namespace="epistemetry"):
     """How the fit at the mode is found: Newton's tolerance for the latent mode, L-BFGS-B's for the spreads, and what
     the curvature eliminates. Each but the elimination moves a fit within its tolerance, so the caller states them; the
     elimination changes it only by rounding. Recordable, since a sampler that reads the mode
-    (`models.posterior.Marginal`) carries it in its `Sampling`, and so in a fit's digest."""
+    (`models.posterior.PartiallyCentered`) carries it in its `Sampling`, and so in a fit's digest."""
 
     newton: Newton
     optimiser: Optimiser

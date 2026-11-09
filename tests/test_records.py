@@ -135,10 +135,9 @@ EXAMPLES: tuple[Recordable, ...] = (
     panel_fit.ScoreScale(lower=-25.0, upper=0.0, resolution=1.0),
     Newton(tolerance=1e-20, max_iterations=100), Optimiser(max_iterations=500, ftol=1e-12, gtol=1e-6), Dense(),
     EliminateSmallBlocks(max_block=4), FITTING,
-    posterior.NonCentered(), posterior.Marginal(fitting=FITTING),
-    posterior.FromWarmup(final_window=100), posterior.PartiallyCentered(weights=posterior.FromWarmup(final_window=100)),
+    posterior.NonCentered(), posterior.PartiallyCentered(fitting=FITTING),
     posterior.Sampling(chains=4, warmup=1000, draws=1000, target_accept=0.9, max_depth=10,
-                       parametrization=posterior.PartiallyCentered(weights=posterior.Marginal(fitting=FITTING))),
+                       parametrization=posterior.PartiallyCentered(fitting=FITTING)),
 )
 
 
@@ -317,8 +316,7 @@ DATA |= {pairwise.Decomposition, pairwise.QualityFactor, pairwise.ComparisonData
 LIVE |= {pairwise.BradleyTerry, pairwise.CentredCurvature, pairwise.PairwiseFit, pairwise.KeptTerm,
          pairwise.AtSd, pairwise.AtSpread, pairwise.Coordinates}
 # A compiled latent model, its curvature and its fit at the mode; the weights a parametrization settled over one model.
-LIVE |= {laplace.Curvature, laplace.Centring, laplace.LatentModel, laplace.LaplaceFit, posterior.Settled,
-         posterior.Learned}
+LIVE |= {laplace.Curvature, laplace.Centring, laplace.LatentModel, laplace.LaplaceFit, posterior.Settled}
 
 
 def _dataclasses(module: ModuleType) -> set[type]:

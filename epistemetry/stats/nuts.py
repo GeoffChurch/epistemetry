@@ -28,7 +28,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import NamedTuple, Protocol
+from typing import NamedTuple
 
 import numpy as np
 
@@ -187,45 +187,10 @@ class _Sampler:
         return eps
 
 
-class Frozen(NamedTuple):
-    """What a `Freeze` hands back: the density in its new coordinates, and the chain's position and warmup's middle
-    draws mapped into them."""
-    logp_grad: LogpGrad
-    at: np.ndarray               #: the chain's position
-    draws: np.ndarray            #: (k, dim): the middle windows' draws, in the order given
-
-
-class Freeze(Protocol):
-    """A change of the target's coordinates, made once in warmup and frozen before the first kept draw.
-
-    `run_chain` calls it at the end of warmup's last slow window, with every draw of the slow ("middle") windows, and
-    samples the density it returns from then on. Since the mass matrix and the step size were adapted to the old
-    coordinates, they adapt again: the inverse mass from the last slow window's draws mapped into the new coordinates,
-    then a final slow window of `window` iterations in them (its draws added to those), then the terminal buffer's
-    step-size adaptation. So warmup runs `window` iterations longer than `warmup`. Every kept draw is of the frozen
-    density, a fixed kernel whose stationary distribution is the target, so what warmup chose is only which valid
-    kernel runs (docs/superpowers/specs/2026-11-09-partial-centring.md §2)."""
-
-    @property
-    def window(self) -> int:
-        """The final slow window's length, after the change."""
-        ...
-
-    def __call__(self, draws: np.ndarray, at: np.ndarray) -> Frozen: ...
-
-
-def _inverse_mass(var: np.ndarray, cnt: int) -> np.ndarray:
-    """Stan's regularised estimate of the diagonal inverse mass from `cnt` draws' variances."""
-    return (cnt / (cnt + 5.0)) * var + 1e-3 * (5.0 / (cnt + 5.0))
-
-
 def run_chain(logp_grad: LogpGrad, start: np.ndarray, *, warmup: int, draws: int,
-              seed: int | np.random.SeedSequence, target_accept: float, max_depth: int,
-              freeze: Freeze | None) -> ChainResult:
+              seed: int | np.random.SeedSequence, target_accept: float, max_depth: int) -> ChainResult:
     """One chain: `warmup` iterations adapting the step size and the diagonal mass matrix, then
-    `draws` kept. Deterministic given `seed`. With a `freeze`, the coordinates change once at the end of the last slow
-    window and warmup runs `freeze.window` iterations more (`Freeze`); without one, the run is as it was before
-    `Freeze` existed, draw for draw."""
+    `draws` kept. Deterministic given `seed`."""
     if warmup < 20:
         raise ValueError(f"windowed adaptation needs at least 20 warmup iterations, got {warmup}")
     if draws < 1:
@@ -242,13 +207,7 @@ def run_chain(logp_grad: LogpGrad, start: np.ndarray, *, warmup: int, draws: int
     if init_buf + base + term_buf > warmup:              # Stan's rule for a short warmup
         init_buf, term_buf = int(0.15 * warmup), int(0.1 * warmup)
         base = warmup - init_buf - term_buf
-    if freeze is not None and freeze.window < 1:
-        raise ValueError(f"the final window after a freeze needs at least one iteration, got {freeze.window}")
-    slow_end = warmup - term_buf                         # where the slow windows end, as without a freeze
-    total = warmup + (0 if freeze is None else freeze.window)
     win_size, win_end = base, init_buf + base - 1
-    win_start = init_buf
-    middle: list[np.ndarray] = []
     mean, m2, cnt = np.zeros(len(q)), np.zeros(len(q)), 0
     mu = math.log(10.0 * s.find_step(at))
     h_bar, log_eps_bar, m = 0.0, 0.0, 0
@@ -256,11 +215,11 @@ def run_chain(logp_grad: LogpGrad, start: np.ndarray, *, warmup: int, draws: int
     depths: list[int] = []
     leaps: list[int] = []
     divergences = 0
-    for it in range(total + draws):
+    for it in range(warmup + draws):
         t = s.transition(at)
         at = t.point
-        if it >= total:
-            kept[it - total] = at.q
+        if it >= warmup:
+            kept[it - warmup] = at.q
             depths.append(t.depth)
             leaps.append(t.leapfrogs)
             divergences += int(t.divergent)
@@ -272,45 +231,22 @@ def run_chain(logp_grad: LogpGrad, start: np.ndarray, *, warmup: int, draws: int
         eta = m ** -_KAPPA
         log_eps_bar = eta * log_eps + (1.0 - eta) * log_eps_bar
         s.eps = math.exp(log_eps)
-        if init_buf <= it < total - term_buf:
+        if init_buf <= it < warmup - term_buf:
             cnt += 1
             delta = at.q - mean
             mean += delta / cnt
             m2 += delta * (at.q - mean)
-            if freeze is not None and it < slow_end:
-                middle.append(at.q)
-        if freeze is not None and it == slow_end - 1:
-            frozen = freeze(np.array(middle), at.q)
-            s.lg = frozen.logp_grad
-            lp, g = s._grad(np.array(frozen.at, dtype=float))
-            if not (math.isfinite(lp) and bool(np.all(np.isfinite(g)))):
-                raise ValueError("the frozen coordinates give the chain's position a non-finite log density or "
-                                 "gradient")
-            at = _Point(q=np.array(frozen.at, dtype=float), logp=lp, grad=g)
-            last = frozen.draws[win_start - init_buf:]
-            cnt = len(last)
-            mean = last.mean(axis=0)
-            m2 = ((last - mean) ** 2).sum(axis=0)
-            s.inv_mass = _inverse_mass(m2 / (cnt - 1), cnt)
-            mu = math.log(10.0 * s.find_step(at))
-            h_bar, log_eps_bar, m = 0.0, 0.0, 0
-        elif freeze is not None and it == total - term_buf - 1:
-            s.inv_mass = _inverse_mass(m2 / (cnt - 1), cnt)
-            mean[:], m2[:], cnt = 0.0, 0.0, 0
-            mu = math.log(10.0 * s.find_step(at))
-            h_bar, log_eps_bar, m = 0.0, 0.0, 0
-        elif it == win_end and it < slow_end and cnt > 1:
+        if it == win_end and it < warmup - term_buf and cnt > 1:
             var = m2 / (cnt - 1)
-            s.inv_mass = _inverse_mass(var, cnt)
+            s.inv_mass = (cnt / (cnt + 5.0)) * var + 1e-3 * (5.0 / (cnt + 5.0))
             mean[:], m2[:], cnt = 0.0, 0.0, 0
-            win_start = it + 1
             win_size *= 2
             win_end = it + win_size
             if (warmup - term_buf - 1) < win_end + 2 * win_size:
                 win_end = warmup - term_buf - 1
             mu = math.log(10.0 * s.find_step(at))
             h_bar, log_eps_bar, m = 0.0, 0.0, 0
-        if it == total - 1:
+        if it == warmup - 1:
             s.eps = math.exp(log_eps_bar)
     return ChainResult(draws=kept, step_size=s.eps, inv_mass=s.inv_mass,
                        divergences=divergences, mean_depth=float(np.mean(depths)),
