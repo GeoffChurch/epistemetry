@@ -1,7 +1,7 @@
 """Partial centring (docs/superpowers/specs/2026-11-09-partial-centring.md §5, #19): the density in the partially
 centred coordinates is the non-centred one plus its Jacobian, its gradient is its derivative, the weight rules centre
 what the data pin and leave non-centred what they barely touch, `FromWarmup`'s weights are frozen before the first
-kept draw, and (slow) every parametrisation samples the same posterior and is calibrated."""
+kept draw, and (slow) every parametrization samples the same posterior and is calibrated."""
 from __future__ import annotations
 
 import math
@@ -14,7 +14,7 @@ from scipy.stats import chisquare
 from epistemetry.models.laplace import LatentModel
 from epistemetry.models.likelihoods import BernoulliContrast
 from epistemetry.models.posterior import (
-    FromMode, FromWarmup, NonCentred, Parametrisation, PartiallyCentred, Sampling, Target, WeightRule,
+    FromMode, FromWarmup, NonCentered, Parametrization, PartiallyCentered, Sampling, Target, WeightRule,
     conditional_curvature, information_weights, sample,
 )
 from epistemetry.ratings import pairwise
@@ -22,7 +22,7 @@ from epistemetry.stats.diagnostics import bulk_effective_sample_size
 from tests.bradley_terry_toy import PRIORS as TOY_PRIORS
 from tests.bradley_terry_toy import model_over, toy, treatments
 from tests.pairwise_sim import (
-    FITTING, PARAMETRISATIONS, PRIORS, RULES, ItemTruth, Levels, item_store, data_of, simulate,
+    FITTING, PARAMETRIZATIONS, PRIORS, RULES, ItemTruth, Levels, item_store, data_of, simulate,
 )
 
 #: A item store in #19's region: the group's effect pinned (three items a group, each judged about 39 times).
@@ -150,7 +150,7 @@ def test_each_chain_reports_the_weights_it_learned_and_its_draws_read_them() -> 
     each chain's positions read at that chain's own weights."""
     model = model_over(toy(0))
     sampling = Sampling(chains=2, warmup=100, draws=10, target_accept=0.8, max_depth=6,
-                        parametrisation=PartiallyCentred(weights=FromWarmup(final_window=20)))
+                        parametrization=PartiallyCentered(weights=FromWarmup(final_window=20)))
     draws = sample(model, sampling=sampling, seed=np.random.SeedSequence(4), parallel=False)
     assert draws.weights.shape == (2, model.n)
     assert not np.array_equal(draws.weights[0], draws.weights[1])
@@ -163,18 +163,18 @@ def test_each_chain_reports_the_weights_it_learned_and_its_draws_read_them() -> 
 def test_a_rule_read_at_the_mode_reports_the_mode_s_time() -> None:
     model = model_over(toy(0))
     sampling = Sampling(chains=1, warmup=40, draws=6, target_accept=0.8, max_depth=6,
-                        parametrisation=PartiallyCentred(weights=FromMode(fitting=FITTING)))
+                        parametrization=PartiallyCentered(weights=FromMode(fitting=FITTING)))
     draws = sample(model, sampling=sampling, seed=np.random.SeedSequence(4), parallel=False)
     assert draws.seconds.weights > 0.0 and draws.seconds.chains > 0.0
     assert np.array_equal(draws.weights[0], FromMode(fitting=FITTING).settle(model).weights)
 
 
-def test_the_parametrisation_is_in_the_digest() -> None:
+def test_the_parametrization_is_in_the_digest() -> None:
     from epistemetry.ratings.posterior import input_digest
     data = toy(0)
     digests = {input_digest(data, Sampling(chains=1, warmup=40, draws=6, target_accept=0.8, max_depth=6,
-                                           parametrisation=p), TOY_PRIORS) for p in PARAMETRISATIONS.values()}
-    assert len(digests) == len(PARAMETRISATIONS)
+                                           parametrization=p), TOY_PRIORS) for p in PARAMETRIZATIONS.values()}
+    assert len(digests) == len(PARAMETRIZATIONS)
 
 
 # ---- the same posterior (slow) -------------------------------------------------------------------------------------
@@ -186,7 +186,7 @@ def _summary(draws: np.ndarray) -> tuple[float, float]:
 
 
 @pytest.mark.slow
-def test_every_parametrisation_samples_the_same_posterior() -> None:
+def test_every_parametrization_samples_the_same_posterior() -> None:
     """On one store with a pinned factor (twelve items, about 100 judgments each), each spread's and each item's
     quality's posterior mean under each partially centred rule is within 4 combined Monte Carlo standard errors of the
     non-centred sampler's (32 quantities a rule; one exceeds by chance with probability 6.3e-5)."""
@@ -201,8 +201,8 @@ def test_every_parametrisation_samples_the_same_posterior() -> None:
     model = bt.latent
     quality = [bt.quality_columns(t) for t in range(len(data.items))]
 
-    def read(p: Parametrisation) -> dict[str, np.ndarray]:
-        s = Sampling(chains=4, warmup=1000, draws=1000, target_accept=0.9, max_depth=10, parametrisation=p)
+    def read(p: Parametrization) -> dict[str, np.ndarray]:
+        s = Sampling(chains=4, warmup=1000, draws=1000, target_accept=0.9, max_depth=10, parametrization=p)
         d = sample(model, sampling=s, seed=np.random.SeedSequence(20261109), parallel=True)
         shape = (s.chains, s.draws)
         sp_, eff = d.spreads().reshape(*shape, -1), d.effects().reshape(*shape, -1)
@@ -210,9 +210,9 @@ def test_every_parametrisation_samples_the_same_posterior() -> None:
         out |= {f"quality[{t}]": np.sum([eff[..., c] for c in cols], axis=0) for t, cols in enumerate(quality)}
         return out
 
-    ref = {k: _summary(v) for k, v in read(NonCentred()).items()}
+    ref = {k: _summary(v) for k, v in read(NonCentered()).items()}
     for name, rule in RULES.items():
-        got = {k: _summary(v) for k, v in read(PartiallyCentred(weights=rule)).items()}
+        got = {k: _summary(v) for k, v in read(PartiallyCentered(weights=rule)).items()}
         gaps = {k: abs(got[k][0] - ref[k][0]) / math.hypot(got[k][1], ref[k][1]) for k in ref}
         assert max(gaps.values()) <= 4.0, (name, sorted(gaps.items(), key=lambda kv: -kv[1])[:5])
 
@@ -245,7 +245,7 @@ def calibration_counts(rule: WeightRule, seed: int) -> np.ndarray:
     target = Target(model, np.zeros(model.n))
     rng = np.random.default_rng(seed)
     sampling = Sampling(chains=2, warmup=200, draws=100, target_accept=0.9, max_depth=8,
-                        parametrisation=PartiallyCentred(weights=rule))
+                        parametrization=PartiallyCentered(weights=rule))
     ranks = np.zeros((SBC_REPS, 3), dtype=np.int64)
     residual = model.spreads.index("residual")
     first_item = model.design.fixed.x.shape[1]                     # epsilon's first level

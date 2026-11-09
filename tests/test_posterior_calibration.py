@@ -14,7 +14,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from epistemetry.models.posterior import NonCentred, Sampling
+from epistemetry.models.posterior import NonCentered, Sampling
 from tests.pairwise_sim import (
     PENALIZED_COMPLEXITY,
     data_of,
@@ -37,7 +37,7 @@ def test_percentile_intervals_are_calibrated_over_stores_drawn_from_the_prior() 
         comparisons, truth = simulate_from_prior(rng, N_ITEM, N_INST, N_COMPARISONS, spreads=PENALIZED_COMPLEXITY)
         post = sampled(data_of(comparisons, N_ITEM, N_INST), Sampling(chains=2, warmup=300, draws=300,
                                                                       target_accept=0.9, max_depth=10,
-                                                                          parametrisation=NonCentred()))
+                                                                          parametrization=NonCentered()))
         for s in range(N_INST):
             if len(post.rated(s)) < 2:
                 continue
@@ -64,7 +64,7 @@ def test_factor_contrasts_are_calibrated_over_stores_drawn_from_the_prior() -> N
         data, truth = simulate_factors_from_prior(rng, F_ITEM, F_INST, F_COMPARISONS, F_LEVELS,
                                                   spreads=PENALIZED_COMPLEXITY)
         post = sampled(data, Sampling(chains=2, warmup=300, draws=300, target_accept=0.9, max_depth=10,
-                                      parametrisation=NonCentred()))
+                                      parametrization=NonCentered()))
         _, e = post.effect_draws(tuple(f.name for f in data.decomposition.factors)[0])
         lo, hi = np.percentile(e[:, 0] - e[:, 1], [2.5, 97.5])
         hits += int(lo <= truth.beta[0][0] - truth.beta[0][1] <= hi)

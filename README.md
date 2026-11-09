@@ -276,8 +276,8 @@ instance with inference of its own, the fitted panel model (`panel_fit`).
   plus their log prior with its exact gradient, block elimination a Strategy (`EliminateSmallBlocks`, `Dense`). Built
   for identity kernels and normal fixed effects; anything else is refused by name.
 - `posterior`: `sample(model, sampling=, seed=)` draws the latent field and the spreads together by NUTS
-  (`stats.nuts`), in the coordinates `Sampling.parametrisation` states: `NonCentred()`, each effect its spread times a
-  unit z, or `PartiallyCentred(weights=)`, each effect at a power of its spread between non-centred and centred,
+  (`stats.nuts`), in the coordinates `Sampling.parametrization` states: `NonCentered()`, each effect its spread times a
+  unit z, or `PartiallyCentered(weights=)`, each effect at a power of its spread between non-centred and centred,
   weighted by the share of its precision the data supply, read at the fit at the mode (`FromMode(fitting=)`), over
   warmup's draws and frozen before sampling (`FromWarmup(final_window=)`), or from the Laplace posterior variance
   (`Marginal(fitting=)`, a control); every one samples the same posterior
@@ -397,11 +397,11 @@ draws), **divergences** (the sampler did not fall off a cliff in the geometry), 
 near 0.95 means the data did not move it). `Gate` holds the first three to thresholds.
 
 ```python
-from epistemetry.models.posterior import NonCentred, Sampling
+from epistemetry.models.posterior import NonCentered, Sampling
 from epistemetry.ratings.posterior import Posterior, sample_gated
 from epistemetry.stats.diagnostics import Gate
 
-sampling = Sampling(chains=4, warmup=1000, draws=1000, target_accept=0.9, max_depth=10, parametrisation=NonCentred())
+sampling = Sampling(chains=4, warmup=1000, draws=1000, target_accept=0.9, max_depth=10, parametrization=NonCentered())
 gate = Gate(r_hat_max=1.05, ess_min=100.0, max_divergences=0)   # every setting stated: each changes a fit
 post = sample_gated(data, sampling=sampling, priors=priors, gate=gate,
                     check=Posterior.diagnostics)        # retried once at twice the length, else NotMixed

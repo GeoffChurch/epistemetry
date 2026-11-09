@@ -7,7 +7,7 @@ import pytest
 from epistemetry.models.declarations import AbsentLevel, Categorical, Nesting, Orthogonal, Part, Raw
 from epistemetry.models.kernels import Identity
 from epistemetry.models.lgm import LEVEL_JOIN
-from epistemetry.models.posterior import NonCentred, Sampling
+from epistemetry.models.posterior import NonCentered, Sampling
 from epistemetry.ratings.main_effects import EachCell, RatedItems
 from epistemetry.ratings.pairwise import (
     PER_ITEM, BradleyTerry, Comparison, ComparisonData, Decomposition, InstrumentDecomposition, QualityFactor,
@@ -16,7 +16,7 @@ from epistemetry.ratings.posterior import Posterior
 from tests.pairwise_sim import PRIORS
 
 DRAWS = 8
-SAMPLING = Sampling(chains=1, warmup=20, draws=DRAWS, target_accept=0.8, max_depth=5, parametrisation=NonCentred())
+SAMPLING = Sampling(chains=1, warmup=20, draws=DRAWS, target_accept=0.8, max_depth=5, parametrization=NonCentered())
 #: A 3 x 3 grid with two cells empty; items 9 to 14 repeat cells, so the rated items weigh the cells unequally.
 CELLS = [(0, 0), (0, 1), (1, 0), (1, 1), (1, 2), (2, 0), (2, 2), (0, 0), (0, 0), (1, 2), (2, 2), (0, 1), (2, 0)]
 

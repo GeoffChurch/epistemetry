@@ -7,9 +7,9 @@ y for the posterior. Here every effect and every spread is sampled together, so 
 uncertainty about the spreads too.
 
 The model is `pairwise.BradleyTerry`'s latent model, exactly, sampled by `epistemetry.models.posterior`: NUTS over
-the treatments' coordinates and the latent field in the coordinates `Sampling.parametrisation` states: at unit scale
-(`NonCentred`, the right geometry where the data are weak: there a centred effect and its spread form a funnel), or each
-effect partially centred by how much the data determine it (`PartiallyCentred`, the right geometry where they pin it,
+the treatments' coordinates and the latent field in the coordinates `Sampling.parametrization` states: at unit scale
+(`NonCentered`, the right geometry where the data are weak: there a centred effect and its spread form a funnel), or each
+effect partially centred by how much the data determine it (`PartiallyCentered`, the right geometry where they pin it,
 docs/superpowers/specs/2026-11-09-partial-centring.md). The draws of the effects and the spreads do not depend on
 which. `Posterior` reads every estimand off those draws by label, through the model's columns. The Stan reference fixture (`tests/data/stan_bradley_terry/`) and simulation-based
 calibration check the sampler; `tests/data/pairwise_reference/` records the old hand-built sampler's log density,
@@ -72,7 +72,7 @@ _CELLS = 4_000_000
 
 def input_digest(data: ComparisonData[Item, Instrument], sampling: Sampling, priors: Priors) -> str:
     """A digest of everything a fit is a function of: the comparisons and their labels, the
-    items' and the instruments' decompositions, the sampler's settings (its record, so the parametrisation's type and
+    items' and the instruments' decompositions, the sampler's settings (its record, so the parametrization's type and
     fields), the priors, and `SAMPLER_VERSION`. Its first 16
     hex digits seed the chains, so one machine reproduces a fit; another agrees statistically,
     not to the last digit (a vectorized `exp` can differ by CPU)."""

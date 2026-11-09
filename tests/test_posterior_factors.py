@@ -9,17 +9,17 @@ import pytest
 from scipy.special import expit
 
 import epistemetry.ratings.posterior as posterior
-from epistemetry.models.posterior import NonCentred, Sampling
+from epistemetry.models.posterior import NonCentered, Sampling
 from epistemetry.ratings.pairwise import RESIDUAL, Decomposition, InstrumentDecomposition, factor_spread
 from epistemetry.ratings.posterior import Posterior, input_digest, sample_gated
 from epistemetry.stats.diagnostics import Diagnostics, diagnose
 from tests.pairwise_sim import GATE, PRIORS, factor_store, sampled
 
-SMALL = Sampling(chains=2, warmup=400, draws=400, target_accept=0.9, max_depth=10, parametrisation=NonCentred())
+SMALL = Sampling(chains=2, warmup=400, draws=400, target_accept=0.9, max_depth=10, parametrization=NonCentered())
 
 
 #: For an identity over draws: 20 draws after 50 warm-up steps move.
-FEW = Sampling(chains=1, warmup=50, draws=20, target_accept=0.9, max_depth=10, parametrisation=NonCentred())
+FEW = Sampling(chains=1, warmup=50, draws=20, target_accept=0.9, max_depth=10, parametrization=NonCentered())
 
 
 @pytest.fixture(scope="module", params=[False, True], ids=["two factors", "three factors"])
@@ -168,7 +168,7 @@ def test_the_digest_covers_the_factors() -> None:
 def test_an_unknown_factor_is_named() -> None:
     data, _ = factor_store(n=100)
     post = sampled(data, Sampling(chains=1, warmup=50, draws=20, target_accept=0.9, max_depth=10,
-                                  parametrisation=NonCentred()))
+                                  parametrization=NonCentered()))
     with pytest.raises(ValueError, match="nope"):
         post.effect_draws("nope")
 
@@ -180,7 +180,7 @@ def test_the_diagnostics_read_the_shares_and_the_effects(monkeypatch: pytest.Mon
     it read one divergence on one sampler seed in twelve, and passed with the shares left out."""
     data, _ = factor_store()
     post = sampled(data, Sampling(chains=1, warmup=20, draws=8, target_accept=0.9, max_depth=10,
-                                  parametrisation=NonCentred()))
+                                  parametrization=NonCentered()))
     read: list[set[str]] = []
 
     def spy(quantities: Mapping[str, np.ndarray], divergences: int) -> Diagnostics:

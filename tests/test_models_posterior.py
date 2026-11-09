@@ -12,7 +12,7 @@ from scipy.stats import chisquare
 
 from epistemetry.models.laplace import LatentModel
 from epistemetry.models.likelihoods import BernoulliContrast
-from epistemetry.models.posterior import NonCentred, Sampling, Target, sample
+from epistemetry.models.posterior import NonCentered, Sampling, Target, sample
 from tests.bradley_terry_toy import CONSTANTS, model_over, new_to_old, old_layout, recorded, store, toy, treatments
 
 
@@ -56,7 +56,7 @@ def test_the_gradient_is_the_log_density_s_derivative() -> None:
 def test_a_short_run_reads_its_draws() -> None:
     model = model_over(toy(0))
     draws = sample(model, sampling=Sampling(chains=2, warmup=40, draws=20, target_accept=0.8, max_depth=6,
-                                            parametrisation=NonCentred()),
+                                            parametrization=NonCentered()),
                    seed=np.random.SeedSequence(1), parallel=False)
     assert draws.positions.shape == (2, 20, len(model.treatments.coordinates) + model.n)
     assert draws.spreads().shape == (40, len(model.spreads))
@@ -73,7 +73,7 @@ def test_simulation_based_calibration_on_small_designs() -> None:
     model = model_over(data)
     target = Target(model, np.zeros(model.n))
     rng = np.random.default_rng(20261104)
-    sampling = Sampling(chains=2, warmup=200, draws=100, target_accept=0.9, max_depth=8, parametrisation=NonCentred())
+    sampling = Sampling(chains=2, warmup=200, draws=100, target_accept=0.9, max_depth=8, parametrization=NonCentered())
     reps = 150
     ranks = np.zeros((reps, 3), dtype=np.int64)
     residual = model.spreads.index("residual")

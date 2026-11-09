@@ -8,7 +8,7 @@ import math
 import numpy as np
 import pytest
 
-from epistemetry.models.posterior import NonCentred, Sampling
+from epistemetry.models.posterior import NonCentered, Sampling
 from epistemetry.ratings.posterior import sample
 from epistemetry.ratings.pairwise import InstrumentDecomposition
 from tests.pairwise_sim import PENALIZED_COMPLEXITY, POOLED, data_of, instrument_spreads_from_prior, priors_with, \
@@ -49,7 +49,7 @@ def test_pooling_pulls_a_data_poor_instruments_offset_spread_toward_the_populati
                      400, su=1.2)
     poor = [c for c in cs if c.instrument == 5][:12]
     data = data_of([c for c in cs if c.instrument != 5] + poor, 8, 6)
-    s = Sampling(chains=2, warmup=200, draws=200, target_accept=0.9, max_depth=10, parametrisation=NonCentred())
+    s = Sampling(chains=2, warmup=200, draws=200, target_accept=0.9, max_depth=10, parametrization=NonCentered())
     pc = sampled(data, s).terms(5).spreads.quality_offset
     pooled = sample(data, sampling=s, priors=priors_with(POOLED), seed=None).terms(5).spreads.quality_offset
     assert pc is not None and pooled is not None     # six instruments: the offsets are in the model

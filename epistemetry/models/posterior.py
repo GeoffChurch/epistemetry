@@ -3,7 +3,7 @@ together, sampled by `epistemetry.stats.nuts`.
 
 **Partially centred.** The position is [the treatments' coordinates | phi]. Each latent column j holds its effect at a
 power of its scale s_j (a factor level's spread, a fixed effect's prior sd), between the non-centred and the centred
-parametrisations (Papaspiliopoulos, Roberts and Sköld, 2007; Gorinova, Moore and Hoffman, 2020):
+parametrizations (Papaspiliopoulos, Roberts and Sköld, 2007; Gorinova, Moore and Hoffman, 2020):
 
     u_j = s_j^(1 - w_j) phi_j,    phi_j ~ N(0, s_j^(2 w_j)),
 
@@ -16,9 +16,9 @@ gradient in the treatments' coordinates is the treatments' own with the likeliho
 log spread pulled back, so a new factor costs a bincount. A fixed effect's scale is a constant, so its weight would
 only rescale its coordinate, which the mass matrix already does: fixed columns stay at w = 0.
 
-**Which weights** is a Strategy, `Parametrisation`, stated in `Sampling` (docs/superpowers/specs/2026-11-09-partial-
-centring.md, #19): `NonCentred` puts every w at 0, the sampler as it was; `PartiallyCentred` takes its weights from a
-`WeightRule`. For a Gaussian effect the parametrisation that decorrelates it from its spread is w = d s^2 / (1 + d s^2),
+**Which weights** is a Strategy, `Parametrization`, stated in `Sampling` (docs/superpowers/specs/2026-11-09-partial-
+centring.md, #19): `NonCentered` puts every w at 0, the sampler as it was; `PartiallyCentered` takes its weights from a
+`WeightRule`. For a Gaussian effect the parametrization that decorrelates it from its spread is w = d s^2 / (1 + d s^2),
 d the likelihood's curvature on the column given every other (the diagonal of J^T W J): the fraction of the effect's
 precision the data supply. `FromMode` reads d and s at the fit at the mode (`models.laplace.fit`), `FromWarmup` averages
 them over warmup's middle windows and freezes them there (`stats.nuts.Freeze`), and `Marginal`, the control, is one less
@@ -65,7 +65,7 @@ class ChainWeights(Protocol):
 
 
 class Weights(Protocol):
-    """A parametrisation's weights over one model: the seconds spent settling them before the chains (the fit at the
+    """A parametrization's weights over one model: the seconds spent settling them before the chains (the fit at the
     mode's), and each chain's own."""
 
     @property
@@ -74,14 +74,14 @@ class Weights(Protocol):
     def chain(self) -> ChainWeights: ...
 
 
-class Parametrisation(Protocol):
+class Parametrization(Protocol):
     """The coordinates NUTS moves in (module docstring): a weight per latent column, settled from the model."""
 
     def settle(self, model: LatentModel) -> Weights: ...
 
 
 class WeightRule(Protocol):
-    """How `PartiallyCentred` chooses its weights."""
+    """How `PartiallyCentered` chooses its weights."""
 
     def settle(self, model: LatentModel) -> Weights: ...
 
@@ -138,7 +138,7 @@ def _mode(model: LatentModel, fitting: Fitting) -> tuple[LaplaceFit, float]:
 
 
 @dataclass(frozen=True, kw_only=True)
-class NonCentred(Recordable, namespace="epistemetry"):
+class NonCentered(Recordable, namespace="epistemetry"):
     """Every w at 0: each effect its scale times a unit z, the right geometry where the data say little about it."""
 
     def settle(self, model: LatentModel) -> Settled:
@@ -244,7 +244,7 @@ class FromWarmup(Recordable, namespace="epistemetry"):
 
 
 @dataclass(frozen=True, kw_only=True)
-class PartiallyCentred(Recordable, namespace="epistemetry"):
+class PartiallyCentered(Recordable, namespace="epistemetry"):
     """Each factor column at its own weight between non-centred and centred, chosen by `weights`."""
 
     weights: WeightRule
@@ -265,7 +265,7 @@ class Sampling(Recordable, namespace="epistemetry"):
     draws: int
     target_accept: float
     max_depth: int
-    parametrisation: Parametrisation
+    parametrization: Parametrization
 
     def __post_init__(self) -> None:
         if self.chains < 1:
@@ -420,8 +420,8 @@ def _run_one(job: _Job) -> tuple[ChainResult, np.ndarray]:
 def sample(model: LatentModel, *, sampling: Sampling, seed: np.random.SeedSequence, parallel: bool) -> Draws:
     """The posterior's draws: `sampling.chains` chains, each started from its own jittered start and seeded from its
     own child of `seed`, run in forked processes when `parallel` and there is more than one (a result is the same
-    whichever process runs a chain). The parametrisation's weights are settled first (`Seconds.weights`)."""
-    weights = sampling.parametrisation.settle(model)
+    whichever process runs a chain). The parametrization's weights are settled first (`Seconds.weights`)."""
+    weights = sampling.parametrization.settle(model)
     jobs = [_Job(model=model, weights=weights.chain(), seed=c, sampling=sampling) for c in seed.spawn(sampling.chains)]
     t0 = time.perf_counter()
     if parallel and sampling.chains > 1:

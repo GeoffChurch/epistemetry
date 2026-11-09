@@ -14,7 +14,7 @@ from scipy.special import expit, ndtr
 
 from epistemetry.ratings.pairwise import Z95, BradleyTerry, Comparison, ComparisonData, PairwiseFit
 from epistemetry.ratings.pairwise import fit as fit_pairwise
-from epistemetry.models.posterior import NonCentred, Sampling
+from epistemetry.models.posterior import NonCentered, Sampling
 from epistemetry.ratings.posterior import Posterior
 from epistemetry.ratings.selection import (
     Candidate,
@@ -222,7 +222,7 @@ def test_choose_refuses_a_batch_of_nothing_and_returns_nothing_from_no_candidate
 
 
 #: For a test whose claim holds for any draws (a refusal of an unrated item): the sampler only has to run.
-TINY = Sampling(chains=1, warmup=20, draws=8, target_accept=0.9, max_depth=10, parametrisation=NonCentred())
+TINY = Sampling(chains=1, warmup=20, draws=8, target_accept=0.9, max_depth=10, parametrization=NonCentered())
 Rich = tuple[ComparisonData[str, str], Posterior[str, str]]
 
 
@@ -234,7 +234,7 @@ def rich() -> Rich:
     cs, _ = simulate(np.random.default_rng(11), 8, ((0.3, 0.0, 9),), 400, sq=0.4)
     data = data_of(cs, 8, 1)
     return data, sampled(data, Sampling(chains=2, warmup=300, draws=300, target_accept=0.9, max_depth=10,
-                                        parametrisation=NonCentred()))
+                                        parametrization=NonCentered()))
 
 
 def test_the_percentile_level_is_the_mean_half_width_of_the_draws(rich: Rich) -> None:
@@ -395,7 +395,7 @@ def test_a_contrast_level_is_the_weighted_half_width_of_the_draws() -> None:
     `factor_store` seeds (0, 200-223), and half-widths averaged without the factors' weights failed 25 of 25."""
     data, _ = factor_store(n=100)
     post = sampled(data, Sampling(chains=1, warmup=50, draws=20, target_accept=0.9, max_depth=10,
-                                  parametrisation=NonCentred()))
+                                  parametrization=NonCentered()))
     target = ContrastVariance(instrument=INST, items=data.items, contrasts=CONTRASTS)
     x = target.loss_draws(post)
     assert x.shape == (post.n_draws, 4)
@@ -413,6 +413,6 @@ def test_a_contrast_target_needs_a_contrast_and_names_an_unknown_level() -> None
                          contrasts=(Contrast("a", "a0", "a1"), Contrast("a", "a1", "a0")))
     data, _ = factor_store(n=100)
     post = sampled(data, Sampling(chains=1, warmup=50, draws=20, target_accept=0.9, max_depth=10,
-                                  parametrisation=NonCentred()))
+                                  parametrization=NonCentered()))
     with pytest.raises(ValueError, match="a9"):
         ContrastVariance(instrument=INST, items=data.items, contrasts=(Contrast("a", "a0", "a9"),)).loss_draws(post)
