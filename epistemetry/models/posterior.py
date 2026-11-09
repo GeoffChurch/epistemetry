@@ -133,7 +133,7 @@ class Draws:
 def _run_one(job: tuple[Target, np.ndarray, np.random.SeedSequence, Sampling]) -> ChainResult:
     target, start, seed, s = job
     return run_chain(target.logp_grad, start, warmup=s.warmup, draws=s.draws, seed=seed,
-                     target_accept=s.target_accept, max_depth=s.max_depth)
+                     target_accept=s.target_accept, max_depth=s.max_depth, freeze=None)
 
 
 def sample(model: LatentModel, *, sampling: Sampling, seed: np.random.SeedSequence, parallel: bool) -> Draws:

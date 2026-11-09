@@ -89,7 +89,8 @@ def test_a_chain_s_statistics_agree_with_the_numpy_sampler_s() -> None:
         return float(-0.5 * x @ g), -g
 
     ours = [_run(gaussian, PREC, 5, warmup=300, draws=300, seed=s) for s in range(6)]
-    theirs = [numpy_chain(numpy_gaussian, np.zeros(5), warmup=300, draws=300, seed=s) for s in range(6)]
+    theirs = [numpy_chain(numpy_gaussian, np.zeros(5), warmup=300, draws=300, seed=s, target_accept=0.9, max_depth=10,
+                          freeze=None) for s in range(6)]
     for stat in ("step_size", "mean_depth", "mean_leapfrogs"):
         a, b = (np.array([getattr(r, stat) for r in rs]) for rs in (ours, theirs))
         assert abs(a.mean() - b.mean()) < 3 * np.sqrt(a.var() / 6 + b.var() / 6) + 0.05 * b.mean(), (stat, a, b)
