@@ -251,8 +251,8 @@ def test_the_approximate_forecasts_agree_with_refitting_every_prefix(new: bool) 
     """On a store where every prefix fit passes the gate (`NotMixed` would raise), `AboveKHat(0.7)` against `Always`,
     call by call. Two exact fits of one prefix would differ by Monte Carlo error alone, about 0.01 in p at 2,000 draws;
     a weighted forecast at k-hat near 0.7 rests on fifty to a hundred effective draws, several times that. The bounds
-    are about twice what experiments/psis_lfo.py measured over four seeds of each shape (the spec's "Decided in the
-    build")."""
+    are two to three times what experiments/psis_lfo.py measured at 4,000 draws over four seeds of each shape (largest
+    gap 0.056, mean 0.009, log-loss within 0.006 a call; the spec's "Decided in the build")."""
     t = _store(0, new=new, held=20)
     fit = Fits(MIXED, GATE)
     exact = forecasts(t.data, t.held_out, fit=fit, refit=Always())
@@ -262,5 +262,5 @@ def test_the_approximate_forecasts_agree_with_refitting_every_prefix(new: bool) 
     assert 1 <= refits <= len(exact) // 2
     assert [a.p for a, e in zip(approximate, exact, strict=True) if a.refitted] == [
         e.p for a, e in zip(approximate, exact, strict=True) if a.refitted]
-    assert float(gaps.max()) < 0.15 and float(gaps.mean()) < 0.04
-    assert abs(_log_loss(approximate) - _log_loss(exact)) < 0.05 * len(exact)
+    assert float(gaps.max()) < 0.12 and float(gaps.mean()) < 0.03
+    assert abs(_log_loss(approximate) - _log_loss(exact)) < 0.02 * len(exact)

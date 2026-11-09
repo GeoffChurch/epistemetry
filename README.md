@@ -448,6 +448,36 @@ matrix, so a pool of every ordered pair of 136 items (18,360 candidates) scores 
 call at each look-ahead horizon (`Lookahead`, `Horizon`), and `target_diagnostics` checks R-hat, effective sample
 size and divergences over exactly the draws the target reads.
 
+### Forecasting a sequence one step ahead
+
+`ratings.lfo.forecasts(data, held_out, fit=, refit=)` forecasts each call of a held-out sequence (a tournament) from
+the comparisons before it, without a fit per call: approximate leave-future-out cross-validation (Bürkner, Gabry and
+Vehtari 2020; `docs/superpowers/specs/2026-11-09-psis-lfo.md`). A call is forecast from the last fit's draws, weighted
+by the likelihood of the verdicts recorded since and Pareto-smoothed (`stats.psis`); where the weights' k-hat exceeds
+the threshold, the rule refits on the base and the calls so far and the sequence continues from that fit. Effects the
+fit never saw, a new instrument's among them (declared from `data`'s own instrument decomposition), are drawn once for
+the sequence and weighted with the draws. `refit` is a Strategy, `AboveKHat(threshold=)` (the paper's 0.7) or
+`Always()`, which is the exact refit-every-call procedure, `fit` on each prefix then `predict`, bit for bit. `fit` is
+the caller's, so gating and caching are too. Each `Forecast` carries its `k_hat`, its weights' `effective_draws` and
+whether it was `refitted`.
+
+```python
+from functools import partial
+from epistemetry.ratings.lfo import AboveKHat, forecasts
+
+fit = partial(sample_gated, sampling=sampling, priors=priors, gate=gate, check=Posterior.diagnostics)
+made = forecasts(data, tournament_calls, fit=fit, refit=AboveKHat(threshold=0.7))   # the calls in the order made
+log_loss = -sum(math.log(f.p if f.comparison.first_won == 1.0 else 1.0 - f.p) for f in made)
+```
+
+Against `Always()` on simulated stores of six 30-call tournaments (four seeds of each shape, every prefix fit passing
+the gate; `experiments/psis_lfo.py`):
+
+| held-out tournament | refitted | largest gap in p | mean gap in p | log-loss gap per call | wall time |
+|---|---|---|---|---|---|
+| instruments the base has seen | 11 of 120 calls | 0.056 | 0.0085 | +0.0004 | 90 s against 1,169 s |
+| a new instrument (a new slot of a known judge) | 9 of 120 calls | 0.048 | 0.0088 | -0.0007 | 72 s against 1,141 s |
+
 ---
 
 ## design: what to measure next, and when to stop
@@ -769,6 +799,7 @@ epistemetry plot --figure grid --source consumer.figures:verdicts --reading resi
 | `shares` | the joint prior on how a variance divides among factors (Fuglstad et al., arXiv:1902.00242) | `divide`, `spreads`, `log_prior`, `sample` |
 | `checks` | is the model telling the truth? | `calibration`, `log_score`, `stable_across_starts`, `pit`, `pit_shares`, `held_out_folds`; `BoundOnZ`, `DriftOfZ` (a rule that reads standardized errors) |
 | `nuts` | a no-U-turn sampler in numpy, with Stan's windowed adaptation | `run_chain` |
+| `psis` | Pareto-smoothed importance sampling (Vehtari et al. 2024): the weights' upper tail replaced by a fitted generalized Pareto's order statistics, and its shape k-hat, which says whether the weights can be trusted | `smooth`, `Smoothed`, `tail_size` |
 | `diagnostics` | did the chains mix? rank-normalized split R-hat, bulk and tail ESS, and a gate | `r_hat`, `effective_sample_size`, `diagnose`, `Gate` |
 | `belief` | the protocol every belief the decision layer reads meets, and its Gaussian core, dense and factored | `Belief`, `Revision`, `LinearGaussian`, `FactoredGaussian`, `Representation`, `GaussianRevision` |
 | `urn` | a finite population's arm means under the Bayesian bootstrap: no parametric form, exact once every unit is seen | `FinitePopulation`, `UrnRevision` |
