@@ -26,6 +26,8 @@ from epistemetry.design.schedule import (STATEMENT_VERSION, Action, Admission, A
                                          FixedModel, Launch, Plan, Quote, Refusal, StartForecast, Statement,
                                          Underway, Use, Valued)
 from epistemetry.models import panel_fit
+from epistemetry.models import laplace, posterior
+from epistemetry.models.laplace import Dense, EliminateSmallBlocks, Fitting, Newton, Optimiser
 from epistemetry.models import spread_priors
 from epistemetry.models.spread_priors import JointDivision, PenalizedComplexity, Pooled, SpreadGroup, Treatments
 from epistemetry.ratings import pairwise
@@ -64,6 +66,9 @@ STATEMENT = Statement(source="c", version=STATEMENT_VERSION, at=100.0, horizon=N
 VALUED = Valued(action="a", value=0.01, se=0.001, cost=48.5, arrival=106.0)
 CHOSEN = Chosen(source="c", action="a", launches=(LAUNCH,), quotes=({"gpu": Quote(fits=True, price=0.5, start=100.0)},),
                 price=0.5, start=100.0, arrival=106.0, value=0.01, se=0.001, cost=48.5)
+
+FITTING = Fitting(newton=Newton(tolerance=1e-20, max_iterations=100),
+                  optimiser=Optimiser(max_iterations=500, ftol=1e-12, gtol=1e-6), elimination=Dense())
 
 #: One instance of every recordable configuration class, nested ones included.
 EXAMPLES: tuple[Recordable, ...] = (
@@ -128,6 +133,12 @@ EXAMPLES: tuple[Recordable, ...] = (
     panel_fit.HeldOutItems(folds=5, seed=0), panel_fit.InformationCriterion(),
     panel_fit.CleanSupport(clean_share=0.1), panel_fit.DataStart(), panel_fit.UndeclaredStart(),
     panel_fit.ScoreScale(lower=-25.0, upper=0.0, resolution=1.0),
+    Newton(tolerance=1e-20, max_iterations=100), Optimiser(max_iterations=500, ftol=1e-12, gtol=1e-6), Dense(),
+    EliminateSmallBlocks(max_block=4), FITTING,
+    posterior.NonCentred(), posterior.FromMode(fitting=FITTING), posterior.Marginal(fitting=FITTING),
+    posterior.FromWarmup(final_window=100), posterior.PartiallyCentred(weights=posterior.FromWarmup(final_window=100)),
+    posterior.Sampling(chains=4, warmup=1000, draws=1000, target_accept=0.9, max_depth=10,
+                       parametrisation=posterior.PartiallyCentred(weights=posterior.FromMode(fitting=FITTING))),
 )
 
 
@@ -299,13 +310,15 @@ DATA = {decide.Value, decide.Action, decide.Valuation, decide.Pick, decide.Evide
 # and passed down, never recorded; a round's record is what they state and choose.
 LIVE = {schedule.Composition, schedule.Decomposed}
 DATA |= {schedule.Quoted, schedule._Offer}
-# The ratings' data, and what holds a fit's arrays; `Fitting` holds the Newton, optimiser and elimination settings,
-# which move a fit only within its tolerances and are stated by the caller, not stored with a rating.
+# The ratings' data, and what holds a fit's arrays.
 DATA |= {pairwise.Decomposition, pairwise.QualityFactor, pairwise.ComparisonData, pairwise.InstrumentDecomposition,
          pairwise.InstrumentTerm, pairwise.Fixed, pairwise.Learned, pairwise._Order, pairwise._Affine}
 # A compiled model's instrument terms, and a posterior's coordinates, are read off a fit.
-LIVE |= {pairwise.BradleyTerry, pairwise.CentredCurvature, pairwise.PairwiseFit, pairwise.Fitting, pairwise.KeptTerm,
+LIVE |= {pairwise.BradleyTerry, pairwise.CentredCurvature, pairwise.PairwiseFit, pairwise.KeptTerm,
          pairwise.AtSd, pairwise.AtSpread, pairwise.Coordinates}
+# A compiled latent model, its curvature and its fit at the mode; the weights a parametrisation settled over one model.
+LIVE |= {laplace.Curvature, laplace.Centring, laplace.LatentModel, laplace.LaplaceFit, posterior.Settled,
+         posterior.Learned}
 
 
 def _dataclasses(module: ModuleType) -> set[type]:
@@ -313,7 +326,8 @@ def _dataclasses(module: ModuleType) -> set[type]:
             if c.__module__ == module.__name__ and dataclasses.is_dataclass(c)}
 
 
-@pytest.mark.parametrize("module", [decide, escalate, replay, schedule, screen, spread_priors, pairwise],
+@pytest.mark.parametrize("module", [decide, escalate, replay, schedule, screen, spread_priors, pairwise, laplace,
+                                    posterior],
                          ids=lambda m: m.__name__)
 def test_every_configuration_class_is_recordable_with_an_example(module: ModuleType) -> None:
     """Each dataclass is classed here, so a new one is a decision: configuration (recordable, with an example above),

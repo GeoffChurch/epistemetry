@@ -48,6 +48,7 @@ from epistemetry.models.kernels import Identity
 from epistemetry.models.lgm import Design, Unscaled, Unshifted
 from epistemetry.models.likelihoods import Likelihood
 from epistemetry.models.spread_priors import Treatment, Treatments, mode_log_prior
+from epistemetry.stats.records import Recordable
 
 
 # -- elimination ------------------------------------------------------------------------------------------------------
@@ -68,7 +69,7 @@ class Elimination(Protocol):
 
 
 @dataclass(frozen=True, kw_only=True)
-class Dense:
+class Dense(Recordable, namespace="epistemetry"):
     """Eliminate nothing: the whole Hessian factorised densely."""
 
     def blocks(self, pattern: sp.csc_matrix) -> Blocks:
@@ -76,7 +77,7 @@ class Dense:
 
 
 @dataclass(frozen=True, kw_only=True)
-class EliminateSmallBlocks:
+class EliminateSmallBlocks(Recordable, namespace="epistemetry"):
     """Columns read by exactly the same observations form a block (a pair's intransitivity and order effects); blocks
     of at most `max_block` columns are taken, fewest observations first and larger blocks first among equals, each
     when it shares no observation with a block already taken, so the taken blocks are uncoupled and their part of the
@@ -255,7 +256,7 @@ class Centring:
 
 
 @dataclass(frozen=True, kw_only=True)
-class Newton:
+class Newton(Recordable, namespace="epistemetry"):
     """The inner fit: Newton with backtracking, stopped when half the squared Newton decrement (the objective's
     distance to its minimum, to second order, and invariant to a linear reparameterisation) is below `tolerance`;
     `max_iterations` without that is refused."""
@@ -271,12 +272,24 @@ class Newton:
 
 
 @dataclass(frozen=True, kw_only=True)
-class Optimiser:
+class Optimiser(Recordable, namespace="epistemetry"):
     """The outer fit: L-BFGS-B over the treatments' coordinates, scipy's `maxiter`, `ftol` and `gtol`."""
 
     max_iterations: int
     ftol: float
     gtol: float
+
+
+@dataclass(frozen=True, kw_only=True)
+class Fitting(Recordable, namespace="epistemetry"):
+    """How the fit at the mode is found: Newton's tolerance for the latent mode, L-BFGS-B's for the spreads, and what
+    the curvature eliminates. Each but the elimination moves a fit within its tolerance, so the caller states them; the
+    elimination changes it only by rounding. Recordable, since a sampler that reads the mode
+    (`models.posterior.FromMode`) carries it in its `Sampling`, and so in a fit's digest."""
+
+    newton: Newton
+    optimiser: Optimiser
+    elimination: Elimination
 
 
 class Mode(NamedTuple):

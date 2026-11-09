@@ -89,7 +89,7 @@ from epistemetry.models.declarations import (
 )
 from epistemetry.models.declarations import Spread as SpreadName
 from epistemetry.models.kernels import Identity
-from epistemetry.models.laplace import Centring, Curvature, Elimination, LatentModel, Mode, Newton, Optimiser
+from epistemetry.models.laplace import Centring, Curvature, Fitting, LatentModel, Mode
 from epistemetry.models.laplace import fit as laplace_fit
 from epistemetry.models.lgm import LEVEL_JOIN, Aliasing, Design, Structure
 from epistemetry.models.likelihoods import BernoulliContrast
@@ -879,17 +879,6 @@ class Priors(Recordable, namespace="epistemetry"):
     instruments: InstrumentPriors
     quality: QualityPrior
     spreads: InstrumentSpreads
-
-
-@dataclass(frozen=True, kw_only=True)
-class Fitting:
-    """How the fit at the mode is found: Newton's tolerance for the latent mode, L-BFGS-B's for the spreads, and what
-    the curvature eliminates (`models.laplace`). Each but the elimination moves a fit within its tolerance, so the
-    caller states them; the elimination changes it only by rounding."""
-
-    newton: Newton
-    optimiser: Optimiser
-    elimination: Elimination
 
 
 # -- the model over one store -----------------------------------------------------------------------------------------

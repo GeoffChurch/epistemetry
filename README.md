@@ -276,7 +276,13 @@ instance with inference of its own, the fitted panel model (`panel_fit`).
   plus their log prior with its exact gradient, block elimination a Strategy (`EliminateSmallBlocks`, `Dense`). Built
   for identity kernels and normal fixed effects; anything else is refused by name.
 - `posterior`: `sample(model, sampling=, seed=)` draws the latent field and the spreads together by NUTS
-  (`stats.nuts`), non-centred. Checked against Stan on a fixture (`tests/data/stan_bradley_terry`, `-m slow`).
+  (`stats.nuts`), in the coordinates `Sampling.parametrisation` states: `NonCentred()`, each effect its spread times a
+  unit z, or `PartiallyCentred(weights=)`, each effect at a power of its spread between non-centred and centred,
+  weighted by the share of its precision the data supply, read at the fit at the mode (`FromMode(fitting=)`), over
+  warmup's draws and frozen before sampling (`FromWarmup(final_window=)`), or from the Laplace posterior variance
+  (`Marginal(fitting=)`, a control); every one samples the same posterior
+  (`docs/superpowers/specs/2026-11-09-partial-centring.md`, #19). Checked against Stan on a fixture under each
+  (`tests/data/stan_bradley_terry`, `-m slow`).
 - `declarations.Loading`: a grouped spread whose values may be negative, each group's signed weight on a shared
   factor: the factor-analytic covariance lambda_g lambda_h k between two groups' readings (an error count reads quality
   with a negative weight). With every value positive it is the `GroupedSpread`, bit for bit.
@@ -365,7 +371,7 @@ instrument on its own, and `pooled_by("judge", levels)` is each judge's fixed te
 deviation from it, so a judge's instruments borrow from each other as far as they agree. Every prior is stated in
 `Priors(instruments, quality, spreads)`, the instrument terms' in `InstrumentPriors`, the judges' spreads an
 `InstrumentSpreads` Strategy (`PenalizedComplexitySpreads`, or `PooledSpreads` with one population per term and each
-level of its `by` attributes), and every optimiser setting in `Fitting`. `fit(data,
+level of its `by` attributes), and every optimiser setting in `models.laplace.Fitting`. `fit(data,
 priors=, fitting=)` is the mode, by Laplace over the latent model (`models.laplace`), always from cold: it ranks and
 chooses and states no interval. In between cold fits refit only the effects with `refit_parameters(data, held,
 fitting=)`, which holds `held`'s spreads and is exact given them.
@@ -391,11 +397,11 @@ draws), **divergences** (the sampler did not fall off a cliff in the geometry), 
 near 0.95 means the data did not move it). `Gate` holds the first three to thresholds.
 
 ```python
-from epistemetry.models.posterior import Sampling
+from epistemetry.models.posterior import NonCentred, Sampling
 from epistemetry.ratings.posterior import Posterior, sample_gated
 from epistemetry.stats.diagnostics import Gate
 
-sampling = Sampling(chains=4, warmup=1000, draws=1000, target_accept=0.9, max_depth=10)
+sampling = Sampling(chains=4, warmup=1000, draws=1000, target_accept=0.9, max_depth=10, parametrisation=NonCentred())
 gate = Gate(r_hat_max=1.05, ess_min=100.0, max_divergences=0)   # every setting stated: each changes a fit
 post = sample_gated(data, sampling=sampling, priors=priors, gate=gate,
                     check=Posterior.diagnostics)        # retried once at twice the length, else NotMixed

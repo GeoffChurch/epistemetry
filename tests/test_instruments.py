@@ -22,7 +22,7 @@ from epistemetry.models.declarations import (
 from epistemetry.models.declarations import Spread as SpreadName
 from epistemetry.models.kernels import Identity
 from epistemetry.models.lgm import Design
-from epistemetry.models.posterior import Sampling
+from epistemetry.models.posterior import NonCentred, Sampling
 from epistemetry.models.spread_priors import Pooled
 from epistemetry.ratings import pairwise
 from epistemetry.ratings.candidate import Candidate
@@ -40,9 +40,9 @@ from tests.pairwise_sim import (
 )
 
 #: For a claim that holds for any draws (an identity, a lookup, a refusal): the sampler only has to run.
-TINY = Sampling(chains=1, warmup=20, draws=8, target_accept=0.9, max_depth=10)
-FEW = Sampling(chains=1, warmup=50, draws=20, target_accept=0.9, max_depth=10)
-SMALL = Sampling(chains=2, warmup=300, draws=300, target_accept=0.9, max_depth=10)
+TINY = Sampling(chains=1, warmup=20, draws=8, target_accept=0.9, max_depth=10, parametrisation=NonCentred())
+FEW = Sampling(chains=1, warmup=50, draws=20, target_accept=0.9, max_depth=10, parametrisation=NonCentred())
+SMALL = Sampling(chains=2, warmup=300, draws=300, target_accept=0.9, max_depth=10, parametrisation=NonCentred())
 #: Three judges with three slots each, the shape of a consumer's item instruments.
 JUDGES = ("j0", "j0", "j0", "j1", "j1", "j1", "j2", "j2", "j2")
 

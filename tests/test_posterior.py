@@ -9,7 +9,7 @@ import pytest
 from scipy.special import expit
 
 from epistemetry.ratings.candidate import Candidate
-from epistemetry.models.posterior import Sampling
+from epistemetry.models.posterior import NonCentred, Sampling
 from epistemetry.ratings.pairwise import (
     TERMS, Comparison, ComparisonData, Estimate, Decomposition, InstrumentDecomposition, fit, instrument_spread,
 )
@@ -18,12 +18,12 @@ from epistemetry.ratings.selection import PercentileVariance, Space
 from epistemetry.stats.diagnostics import Diagnostics, Gate
 from tests.pairwise_sim import FITTING, GATE, PRIORS, data_of, sampled, simulate, true_percentiles
 
-SMALL = Sampling(chains=2, warmup=300, draws=300, target_accept=0.9, max_depth=10)
+SMALL = Sampling(chains=2, warmup=300, draws=300, target_accept=0.9, max_depth=10, parametrisation=NonCentred())
 #: For a test whose claim holds for any draws (an identity, a lookup, a refusal): the sampler only has to run.
-TINY = Sampling(chains=1, warmup=20, draws=8, target_accept=0.9, max_depth=10)
+TINY = Sampling(chains=1, warmup=20, draws=8, target_accept=0.9, max_depth=10, parametrisation=NonCentred())
 #: For an identity over draws that must differ from one another (an interval's ends): 20 draws after 50 warm-up steps
 #: move, where TINY's 8 can all be the first.
-FEW = Sampling(chains=1, warmup=50, draws=20, target_accept=0.9, max_depth=10)
+FEW = Sampling(chains=1, warmup=50, draws=20, target_accept=0.9, max_depth=10, parametrisation=NonCentred())
 
 
 @pytest.fixture(scope="module")
@@ -105,7 +105,8 @@ def rich() -> tuple[ComparisonData[str, str], Posterior[str, str]]:
     rng = np.random.default_rng(3)
     cs, _ = simulate(rng, 10, ((0.4, 0.0, 9), (0.0, 0.0, 9)), 2000, su=0.3, sv=0.2)
     data = data_of(cs, 10, 2)
-    return data, sampled(data, Sampling(chains=2, warmup=400, draws=400, target_accept=0.9, max_depth=10))
+    return data, sampled(data, Sampling(chains=2, warmup=400, draws=400, target_accept=0.9, max_depth=10,
+                                        parametrisation=NonCentred()))
 
 
 def test_a_fit_is_a_function_of_its_inputs() -> None:
@@ -113,11 +114,12 @@ def test_a_fit_is_a_function_of_its_inputs() -> None:
     a digest that ignores `draws` fails the inequality (both fault-injected 2026-11-05)."""
     cs, _ = simulate(np.random.default_rng(0), 6, ((0.3, 0.0, 9),), 60)
     data = data_of(cs, 6, 1)
-    short = Sampling(chains=2, warmup=20, draws=8, target_accept=0.9, max_depth=10)
+    short = Sampling(chains=2, warmup=20, draws=8, target_accept=0.9, max_depth=10, parametrisation=NonCentred())
     a, b = sampled(data, short), sampled(data, short)
     assert a.digest == b.digest
     assert np.array_equal(a.percentile_draws(0)[1], b.percentile_draws(0)[1])
-    c = sampled(data, Sampling(chains=2, warmup=20, draws=9, target_accept=0.9, max_depth=10))
+    c = sampled(data, Sampling(chains=2, warmup=20, draws=9, target_accept=0.9, max_depth=10,
+                               parametrisation=NonCentred()))
     assert c.digest != a.digest and c.sampling.draws == 9
 
 
@@ -223,7 +225,8 @@ def test_predict_names_an_instrument_not_in_the_data(every_term) -> None:  # typ
 def test_the_gate_refuses_an_under_run_chain(every_term) -> None:  # type: ignore[no-untyped-def]
     """Two chains of 8 draws: no effective sample size reaches the gate's 100. A gate that passes everything fails it
     (2026-11-06)."""
-    short = sampled(every_term.data, Sampling(chains=2, warmup=20, draws=8, target_accept=0.9, max_depth=10))
+    short = sampled(every_term.data, Sampling(chains=2, warmup=20, draws=8, target_accept=0.9, max_depth=10,
+                                              parametrisation=NonCentred()))
     assert GATE.violations(short.diagnostics())
 
 
@@ -232,7 +235,8 @@ def test_the_gate_passes_an_adequate_chain(rich) -> None:  # type: ignore[no-unt
     """Adequate is 2 chains of 300 warmup and 500 draws on the rich store: the default gate passed it on 25 of 25
     redrawn stores of 2,000 and of 1,500, 23 of 25 of 2,500 (2026-11-06)."""
     data, _ = rich
-    adequate = sampled(data, Sampling(chains=2, warmup=300, draws=500, target_accept=0.9, max_depth=10))
+    adequate = sampled(data, Sampling(chains=2, warmup=300, draws=500, target_accept=0.9, max_depth=10,
+                                      parametrisation=NonCentred()))
     assert GATE.violations(adequate.diagnostics()) == []
 
 
@@ -294,7 +298,8 @@ def test_removing_the_affinity_bonus_moves_percentiles_as_simulated() -> None:
     rng = np.random.default_rng(6)
     grp = np.array([0] * 20 + [1] * 20)
     cs, truth = simulate(rng, 40, ((0.0, 1.5, 0), (0.0, 0.0, 1), (0.0, 0.0, 2)), 2500, group=grp)
-    post = sampled(data_of(cs, 40, 3), Sampling(chains=2, warmup=200, draws=200, target_accept=0.9, max_depth=10))
+    post = sampled(data_of(cs, 40, 3), Sampling(chains=2, warmup=200, draws=200, target_accept=0.9, max_depth=10,
+                                                parametrisation=NonCentred()))
     bonus = post.terms(0).affinity_bonus
     assert bonus is not None and abs(bonus.value - 1.5) < 0.5
     est = {post.data.items.index(t): e.value for t, e in post.percentiles(0).items()}

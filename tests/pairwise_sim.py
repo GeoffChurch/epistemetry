@@ -11,10 +11,12 @@ from typing import NamedTuple
 import numpy as np
 from scipy.special import expit
 
-from epistemetry.models.laplace import EliminateSmallBlocks, Newton, Optimiser
-from epistemetry.models.posterior import Sampling
+from epistemetry.models.laplace import EliminateSmallBlocks, Fitting, Newton, Optimiser
+from epistemetry.models.posterior import (
+    FromMode, FromWarmup, Marginal, NonCentred, Parametrisation, PartiallyCentred, Sampling, WeightRule,
+)
 from epistemetry.ratings.pairwise import (
-    TERMS, Comparison, ComparisonData, Fitting, InstrumentDecomposition, InstrumentPriors, InstrumentSpreads,
+    TERMS, Comparison, ComparisonData, InstrumentDecomposition, InstrumentPriors, InstrumentSpreads,
     Decomposition, PenalizedComplexitySpreads, PooledSpreads, Priors, QualityPrior, instrument_spread,
 )
 from epistemetry.ratings.posterior import Posterior, sample
@@ -245,6 +247,51 @@ def factor_store(seed: int = 0, n: int = 1500, *, noise: bool = False
     cs, truth = simulate(rng, 12, ((0.2, 0.0, 9),), n, sq=0.3, factors=design, beta=beta)
     return data_of(cs, 12, 1, factors=design), truth
 
+
+class ItemTruth(NamedTuple):
+    """A item store's quality decomposition: each factor's spread and the residual's (#19's region is a high
+    total, a low residual share and a high `group` share)."""
+
+    group: float
+    model: float
+    slot: float
+    residual: float
+
+
+def item_store(seed: int, *, truth: ItemTruth, n: int, groups: int, slots: int, models: int, judges: int,
+                  judge_slots: int, instrument_spread: float, bias_sd: float, within_slot: bool
+                  ) -> tuple[ComparisonData[str, str], Truth]:
+    """A store shaped like a consumer's item store (#19): `groups` groups of `slots` items each, one per
+    slot, so the item factor `group` holds `slots` items per level, crossed with `slot` and with `model` (group b written
+    by model `b % models`); `judges` judges of `judge_slots` instrument slots each, every instrument its own terms
+    (`InstrumentDecomposition.independent`), affine to its judge's model's items, its offset, sensitivity and pair
+    terms at `instrument_spread` and its order advantage and affinity bonus N(0, bias_sd^2); `n` judgments of uniformly
+    drawn pairs, of items in one slot when `within_slot` (a tournament per slot). At 13 groups of 3 slots and 756
+    judgments, each of the 39 items appears about 39 times."""
+    rng = np.random.default_rng(seed)
+    n_item = groups * slots
+    rows = tuple((b, b % models, s) for b in range(groups) for s in range(slots))
+    design = Levels(names=("group", "model", "slot"),
+                    labels=(tuple(f"group{b}" for b in range(groups)), tuple(f"model{m}" for m in range(models)),
+                            tuple(f"slot{s}" for s in range(slots))), level_of=rows)
+    beta = [rng.normal(0.0, truth.group, groups), rng.normal(0.0, truth.model, models),
+            rng.normal(0.0, truth.slot, slots)]
+    instruments = tuple((float(rng.normal(0.0, bias_sd)), float(rng.normal(0.0, bias_sd)), j)
+                        for j in range(judges) for _ in range(judge_slots))
+    s = instrument_spread
+    pairs = ([(a, b) for a in range(n_item) for b in range(a + 1, n_item) if rows[a][2] == rows[b][2]] if within_slot
+             else None)
+    cs, sim = simulate(rng, n_item, instruments, n, sq=truth.residual, su=s, sv=s, sw=s, sz=s, pairs=pairs,
+                       group=np.array([r[1] for r in rows]), factors=design, beta=beta)
+    return data_of(cs, n_item, len(instruments), factors=design), sim
+
+
+#: Each partial centring weight rule (`models.posterior`), at the settings the tests sample with.
+RULES: dict[str, WeightRule] = {"from_mode": FromMode(fitting=FITTING), "from_warmup": FromWarmup(final_window=50),
+                                "marginal": Marginal(fitting=FITTING)}
+#: Every parametrisation.
+PARAMETRISATIONS: dict[str, Parametrisation] = {"non_centred": NonCentred(),
+                                                **{k: PartiallyCentred(weights=r) for k, r in RULES.items()}}
 
 #: The gate a stored rating must pass (a consumer's): what these tests mean by a fit that mixed.
 GATE = Gate(r_hat_max=1.05, ess_min=100.0, max_divergences=0)

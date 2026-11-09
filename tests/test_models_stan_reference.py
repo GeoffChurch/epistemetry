@@ -1,7 +1,8 @@
 """epistemetry's NUTS Strategy over the general model against CmdStan's posterior of the same Bradley-Terry model,
 stated independently in `tests/data/stan_bradley_terry/model.stan` and sampled offline by its `make.py` (step 3's plan,
 D9): every quantity's posterior mean within 4 combined Monte Carlo standard errors of Stan's. At 4 SE, two-sided, a
-quantity exceeds by chance with probability 6.3e-5, and there are 28."""
+quantity exceeds by chance with probability 6.3e-5, and there are 28. Under every parametrisation
+(docs/superpowers/specs/2026-11-09-partial-centring.md §5): each samples the same posterior."""
 from __future__ import annotations
 
 import json
@@ -11,10 +12,11 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from epistemetry.models.posterior import Sampling, sample
+from epistemetry.models.posterior import Parametrisation, Sampling, sample
 from epistemetry.ratings import pairwise
 from epistemetry.stats.diagnostics import bulk_effective_sample_size
 from tests.bradley_terry_toy import PRIORS, model_over
+from tests.pairwise_sim import PARAMETRISATIONS
 
 HERE = Path(__file__).parent / "data" / "stan_bradley_terry"
 MAX_GAP_SES = 4.0
@@ -36,10 +38,12 @@ def _summary(draws: np.ndarray) -> tuple[float, float]:
 
 
 @pytest.mark.slow
-def test_nuts_agrees_with_stan() -> None:
+@pytest.mark.parametrize("parametrisation", sorted(PARAMETRISATIONS))
+def test_nuts_agrees_with_stan(parametrisation: str) -> None:
     data = _store()
     model = model_over(data)
-    sampling = Sampling(chains=4, warmup=1000, draws=2000, target_accept=0.95, max_depth=10)
+    p: Parametrisation = PARAMETRISATIONS[parametrisation]
+    sampling = Sampling(chains=4, warmup=1000, draws=2000, target_accept=0.95, max_depth=10, parametrisation=p)
     draws = sample(model, sampling=sampling, seed=np.random.SeedSequence(20261104), parallel=True)
     assert draws.divergences == 0
     shape = (sampling.chains, sampling.draws)

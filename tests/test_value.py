@@ -10,7 +10,7 @@ import pytest
 
 from epistemetry.ratings.candidate import Candidate
 from epistemetry.ratings.pairwise import Comparison, ComparisonData
-from epistemetry.models.posterior import Sampling
+from epistemetry.models.posterior import NonCentred, Sampling
 from epistemetry.ratings.posterior import Posterior
 from epistemetry.ratings.selection import (
     COLLAPSE,
@@ -26,11 +26,11 @@ from epistemetry.ratings.selection import (
 )
 from tests.pairwise_sim import data_of, factor_store, sampled, simulate
 
-S = Sampling(chains=2, warmup=300, draws=1000, target_accept=0.9, max_depth=10)
+S = Sampling(chains=2, warmup=300, draws=1000, target_accept=0.9, max_depth=10, parametrisation=NonCentred())
 #: For a claim that holds at any posterior (an identity, the picks' bookkeeping). Twenty draws is the floor (a value's
 #: error is over ten blocks of two); one chain of 20 passed every such test on 25 of 25 stores and failed it under its
 #: fault on 25 of 25, while 20 warm-up steps did not (enumeration: 20 to 23 of 25). This is a step above.
-SMALL = Sampling(chains=1, warmup=50, draws=50, target_accept=0.9, max_depth=10)
+SMALL = Sampling(chains=1, warmup=50, draws=50, target_accept=0.9, max_depth=10, parametrisation=NonCentred())
 
 
 #: Every pair of six items but (0, 5), which the store never compares.
@@ -122,7 +122,8 @@ def test_the_reweighted_value_agrees_with_large_refits(which: str) -> None:
     touched. Measured at 16 x 4,000 draws: excluding the new pair's effects moves the refit
     value from 0.000449 to 0.000421, about 6%. TopKMisorder reads no pair effects; it gets the
     same allowance for one test body, and measured 0.068065 vs 0.067771 there."""
-    _refit_agreement(which, Sampling(chains=8, warmup=500, draws=4000, target_accept=0.9, max_depth=10), 0.10)
+    _refit_agreement(which, Sampling(chains=8, warmup=500, draws=4000, target_accept=0.9, max_depth=10,
+                                     parametrisation=NonCentred()), 0.10)
 
 
 def _seen(cs: list[Comparison], items: tuple[str, ...]) -> list[Candidate[str, str]]:
@@ -172,7 +173,8 @@ def test_the_picks_are_not_valued_on_the_patterns_that_chose_them() -> None:
     at one chain of 100, and 22/25 over two seeds rather than four. It passed 25/25 throughout."""
     cs, data = _store()
     target = _target("top3", data.items)
-    post = sampled(data, Sampling(chains=2, warmup=300, draws=300, target_accept=0.9, max_depth=10))
+    post = sampled(data, Sampling(chains=2, warmup=300, draws=300, target_accept=0.9, max_depth=10,
+                                  parametrisation=NonCentred()))
     x = target.loss_draws(post)
     D = x.shape[0]
     fresh_n = 1000
@@ -281,7 +283,8 @@ def test_a_horizon_whose_weights_collapse_reports_an_infinite_error() -> None:
     leaves an item uncompared), 23 of 25 at one chain of 100. One chain of 300 is the step above."""
     cs, _ = simulate(np.random.default_rng(21), 6, ((0.3, 0.0, 9),), 12, sq=0.8)
     data = data_of(cs, 6, 1)
-    post = sampled(data, Sampling(chains=1, warmup=300, draws=300, target_accept=0.9, max_depth=10))
+    post = sampled(data, Sampling(chains=1, warmup=300, draws=300, target_accept=0.9, max_depth=10,
+                                  parametrisation=NonCentred()))
     target = PercentileVariance(instrument="instrument0", items=data.items)
     cands = [Candidate(instrument="instrument0", first=a, second=b, first_affine=0.0,
                        second_affine=0.0) for a in data.items for b in data.items if a != b]

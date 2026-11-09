@@ -19,7 +19,7 @@ from epistemetry.models.kernels import Identity, Log2, SquaredExponential
 from epistemetry.models.laplace import EliminateSmallBlocks, LatentModel, Newton
 from epistemetry.models.lgm import CarryAll, CompiledFactor, Design, ExactGaussian
 from epistemetry.models.likelihoods import KnownVariance
-from epistemetry.models.posterior import Sampling
+from epistemetry.models.posterior import NonCentred, Sampling
 from epistemetry.models.posterior import sample as sample_latent
 from epistemetry.ratings.pairwise import (
     PER_ITEM, BradleyTerry, Comparison, ComparisonData, Decomposition, InstrumentDecomposition, QualityFactor, fit,
@@ -269,7 +269,7 @@ def test_the_posterior_s_draws_average_to_zero_draw_by_draw() -> None:
     data = comparisons_data(1)
     model = BradleyTerry.of(data, PRIORS)
     draws = sample_latent(model.latent, sampling=Sampling(chains=1, warmup=20, draws=6, target_accept=0.8,
-                                                          max_depth=5),
+                                                          max_depth=5, parametrisation=NonCentred()),
                           seed=np.random.SeedSequence(0), parallel=False)
     cols, bw = item_constraints(model, data)
     effects = draws.effects()

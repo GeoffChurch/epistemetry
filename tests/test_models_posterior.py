@@ -12,7 +12,7 @@ from scipy.stats import chisquare
 
 from epistemetry.models.laplace import LatentModel
 from epistemetry.models.likelihoods import BernoulliContrast
-from epistemetry.models.posterior import Sampling, Target, sample
+from epistemetry.models.posterior import NonCentred, Sampling, Target, sample
 from tests.bradley_terry_toy import CONSTANTS, model_over, new_to_old, old_layout, recorded, store, toy, treatments
 
 
@@ -24,7 +24,7 @@ def test_the_log_density_is_the_ratings_model_s_at_mapped_positions(seed: int) -
     data = store(seed)
     model = model_over(data)
     assert len(model.spreads) == 1 + 1 + 4 * len(data.instruments)     # every instrument's terms are read
-    target = Target(model)
+    target = Target(model, np.zeros(model.n))
     old = old_layout(seed)
     cols = new_to_old(model.design, old)
     rec = recorded(seed)["posterior"]
@@ -42,7 +42,8 @@ def test_the_log_density_is_the_ratings_model_s_at_mapped_positions(seed: int) -
 
 
 def test_the_gradient_is_the_log_density_s_derivative() -> None:
-    target = Target(model_over(toy(2)))
+    model = model_over(toy(2))
+    target = Target(model, np.zeros(model.n))
     rng = np.random.default_rng(5)
     phi = 0.3 * rng.standard_normal(target.dim)
     _, grad = target.logp_grad(phi)
@@ -54,7 +55,8 @@ def test_the_gradient_is_the_log_density_s_derivative() -> None:
 
 def test_a_short_run_reads_its_draws() -> None:
     model = model_over(toy(0))
-    draws = sample(model, sampling=Sampling(chains=2, warmup=40, draws=20, target_accept=0.8, max_depth=6),
+    draws = sample(model, sampling=Sampling(chains=2, warmup=40, draws=20, target_accept=0.8, max_depth=6,
+                                            parametrisation=NonCentred()),
                    seed=np.random.SeedSequence(1), parallel=False)
     assert draws.positions.shape == (2, 20, len(model.treatments.coordinates) + model.n)
     assert draws.spreads().shape == (40, len(model.spreads))
@@ -69,9 +71,9 @@ def test_simulation_based_calibration_on_small_designs() -> None:
     residual spread and the total, by a chi-square test over 10 bins at the 0.001 level."""
     data = toy(0)
     model = model_over(data)
-    target = Target(model)
+    target = Target(model, np.zeros(model.n))
     rng = np.random.default_rng(20261104)
-    sampling = Sampling(chains=2, warmup=200, draws=100, target_accept=0.9, max_depth=8)
+    sampling = Sampling(chains=2, warmup=200, draws=100, target_accept=0.9, max_depth=8, parametrisation=NonCentred())
     reps = 150
     ranks = np.zeros((reps, 3), dtype=np.int64)
     residual = model.spreads.index("residual")

@@ -7,9 +7,11 @@ y for the posterior. Here every effect and every spread is sampled together, so 
 uncertainty about the spreads too.
 
 The model is `pairwise.BradleyTerry`'s latent model, exactly, sampled by `epistemetry.models.posterior`: NUTS over
-the treatments' coordinates and the latent field at unit scale (non-centred, the right geometry exactly where the data
-are weak: there a centred effect and its spread form a funnel). `Posterior` reads every estimand off those draws by
-label, through the model's columns. The Stan reference fixture (`tests/data/stan_bradley_terry/`) and simulation-based
+the treatments' coordinates and the latent field in the coordinates `Sampling.parametrisation` states: at unit scale
+(`NonCentred`, the right geometry where the data are weak: there a centred effect and its spread form a funnel), or each
+effect partially centred by how much the data determine it (`PartiallyCentred`, the right geometry where they pin it,
+docs/superpowers/specs/2026-11-09-partial-centring.md). The draws of the effects and the spreads do not depend on
+which. `Posterior` reads every estimand off those draws by label, through the model's columns. The Stan reference fixture (`tests/data/stan_bradley_terry/`) and simulation-based
 calibration check the sampler; `tests/data/pairwise_reference/` records the old hand-built sampler's log density,
 which the general one equals at mapped positions.
 
@@ -22,7 +24,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Callable, Hashable, Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from typing import Generic, NamedTuple
 
 import numpy as np
@@ -70,11 +72,12 @@ _CELLS = 4_000_000
 
 def input_digest(data: ComparisonData[Item, Instrument], sampling: Sampling, priors: Priors) -> str:
     """A digest of everything a fit is a function of: the comparisons and their labels, the
-    items' and the instruments' decompositions, the sampler's settings, the priors, and `SAMPLER_VERSION`. Its first 16
+    items' and the instruments' decompositions, the sampler's settings (its record, so the parametrisation's type and
+    fields), the priors, and `SAMPLER_VERSION`. Its first 16
     hex digits seed the chains, so one machine reproduces a fit; another agrees statistically,
     not to the last digit (a vectorized `exp` can differ by CPU)."""
     text = repr((SAMPLER_VERSION, data.items, data.instruments, data.comparisons, data.decomposition.canonical(),
-                 data.instrument_decomposition.canonical(), asdict(sampling), priors.record()))
+                 data.instrument_decomposition.canonical(), sampling.record(), priors.record()))
     return hashlib.sha256(text.encode()).hexdigest()
 
 
@@ -144,7 +147,7 @@ def sample_gated(data: ComparisonData[Item, Instrument], *, sampling: Sampling, 
     diagnostics the use reads: `Posterior.diagnostics` for everything a stored rating reads,
     `selection.target_diagnostics` for what one decision reads.
 
-    A statistic read off chains that did not mix is chain noise. Where the data are rich, the non-centered geometry
+    A statistic read off chains that did not mix is chain noise. Where the data are rich, the non-centred geometry
     (module docstring) mixes a spread slowly: at 2 chains of 300 draws, a store with large offsets judged 700 times
     failed the default gate for 165 of 200 seeds, and an interval read off those fits wandered with the seed
     (tests/test_posterior.py, `test_the_prior_mass_marks_a_spread_the_data_did_not_move`)."""
