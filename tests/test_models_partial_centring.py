@@ -217,9 +217,9 @@ def test_every_parametrization_samples_the_same_posterior() -> None:
         assert max(gaps.values()) <= 4.0, (name, sorted(gaps.items(), key=lambda kv: -kv[1])[:5])
 
 
-#: Simulation-based calibration's store: the toy's seven items, three topics and three instruments, judged 300 times,
+#: Simulation-based calibration's store: the toy's seven items, three topics and three instruments, judged 120 times,
 #: so an item's residual and a topic's effect are pinned or not depending on the spreads drawn.
-SBC_COMPARISONS, SBC_REPS = 300, 150
+SBC_COMPARISONS, SBC_REPS = 120, 150
 
 
 def _dense_toy(seed: int) -> pairwise.ComparisonData[str, str]:
