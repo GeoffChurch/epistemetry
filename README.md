@@ -280,9 +280,12 @@ instance with inference of its own, the fitted panel model (`panel_fit`).
   unit z, or `PartiallyCentered(weights=)`, each effect at a power of its spread between non-centred and centred,
   weighted by the share of its precision the data supply, read at the fit at the mode (`FromMode(fitting=)`), over
   warmup's draws and frozen before sampling (`FromWarmup(final_window=)`), or from the Laplace posterior variance
-  (`Marginal(fitting=)`, a control); every one samples the same posterior
-  (`docs/superpowers/specs/2026-11-09-partial-centring.md`, #19). Checked against Stan on a fixture under each
-  (`tests/data/stan_bradley_terry`, `-m slow`).
+  (`Marginal(fitting=)`); every one samples the same posterior
+  (`docs/superpowers/specs/2026-11-09-partial-centring.md`, #19). On simulated stores shaped like a consumer's
+  item store, `Marginal` at 0.9 cut `NonCentered`'s divergences from 41 to 7 in 16 fits at 2.5 times the 0.99
+  workaround's effective draws per second, and the rules read from the conditional information diverged more (the
+  spec's "Decided in the build"). Checked against Stan on a fixture under each (`tests/data/stan_bradley_terry`,
+  `-m slow`).
 - `declarations.Loading`: a grouped spread whose values may be negative, each group's signed weight on a shared
   factor: the factor-analytic covariance lambda_g lambda_h k between two groups' readings (an error count reads quality
   with a negative weight). With every value positive it is the `GroupedSpread`, bit for bit.
