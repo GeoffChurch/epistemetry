@@ -888,8 +888,9 @@ def _level_components(f: CompiledFactor, reference: Mapping[str, float]) -> Int[
 def _blocks(factors: Sequence[CompiledFactor], observed: Int[np.ndarray, "m"],
             components: Mapping[str, np.ndarray]) -> tuple[Int[np.ndarray, "_"], ...]:
     """The groups of observed positions (indices into `observed`) that `factors`, folded into the noise, correlate:
-    the connected components of observations linked through a related pair of levels. Singletons are left out (their
-    noise is diagonal)."""
+    the connected components of observations linked through a related pair of levels. An observation that reads no
+    folded factor is left out (its noise is the diagonal's alone); one that reads a folded factor alone is a block of
+    one, since the factor's variance is still part of its noise."""
     from scipy.sparse import csr_matrix
     from scipy.sparse.csgraph import connected_components
 
@@ -912,7 +913,9 @@ def _blocks(factors: Sequence[CompiledFactor], observed: Int[np.ndarray, "m"],
     obs = label[:m]
     order = np.argsort(obs, kind="stable")
     cut = np.flatnonzero(np.diff(obs[order])) + 1
-    return tuple(np.sort(g) for g in np.split(order, cut) if len(g) > 1)
+    reads = np.zeros(m, dtype=bool)
+    reads[r] = True
+    return tuple(np.sort(g) for g in np.split(order, cut) if reads[g].any())
 
 
 def _fold_cost(fold: frozenset[str], *, factors: tuple[CompiledFactor, ...], observed: Int[np.ndarray, "m"],

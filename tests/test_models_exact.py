@@ -555,3 +555,26 @@ def test_the_unique_rows_are_numpy_s_row_unique_in_its_order(seed: int) -> None:
     got_first, got_inverse = _unique_rows(key)
     np.testing.assert_array_equal(got_first, first)
     np.testing.assert_array_equal(got_inverse, np.asarray(inverse).reshape(-1))
+
+
+def test_an_observation_alone_under_a_folded_factor_keeps_the_factors_variance() -> None:
+    """One observation at a seed of its own reads the folded draw alone: a block of one, whose noise still holds the
+    draw's variance. Left out of the blocks, the restricted log-likelihood read -179.006 where carrying the draw and
+    the dense formula both give -178.709 (found on a consumer's fit, 184 of whose 6,175 observations are
+    such)."""
+    rows = [*OBSERVED_ROWS, {"arm": "a", "venue": "v1", "size": "2", "seed": "9"}]
+    design = Design.of(_declarations(draw=True, normal=False), _units(rows, normal=False))
+    observed = np.arange(len(rows))
+    y = np.random.default_rng(3).normal(0.4, 0.2, len(observed))
+    noise = KnownVariance(values=np.full(len(observed), 0.002))
+    carried = ExactGaussian.of(design=design, observed=observed, y=y, noise=noise, folding=CarryAll())
+    folded = ExactGaussian.of(design=design, observed=observed, y=y, noise=noise, folding=_FoldTheDraw())
+    theta = THETAS[True]
+    assert sorted(len(b) for b in folded.blocks)[0] == 1
+    assert sum(len(b) for b in folded.blocks) == len(observed)
+    assert folded.restricted(theta) == pytest.approx(_dense_reml(folded, theta)[0], abs=1e-9)
+    assert folded.restricted(theta) == pytest.approx(carried.restricted(theta), abs=1e-9)
+    ours, theirs = folded.restricted_gradient(theta).gradient, carried.restricted_gradient(theta).gradient
+    assert ours.keys() == theirs.keys()
+    for name in ours:
+        assert ours[name] == pytest.approx(theirs[name], abs=1e-7)
