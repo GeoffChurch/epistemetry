@@ -121,7 +121,8 @@ class Case:
         self.observed = np.arange(m)
         self.targets = np.arange(m, len(units))
         noise = VarianceFunction(hyperparameters=(RESIDUAL,), covariates={"one": np.ones(m)},
-                                 function=lambda th, cov: th[RESIDUAL] ** 2 * cov["one"])
+                                 function=lambda th, cov: th[RESIDUAL] ** 2 * cov["one"],
+                                 jacobian=lambda th, cov: {RESIDUAL: 2 * th[RESIDUAL] * cov["one"]})
         self.model = ExactGaussian.of(design=design, observed=self.observed,
                                       y=np.array([float(r["y"]) for r in rows]), noise=noise, folding=folding)
 

@@ -356,7 +356,7 @@ def test_the_cells_covariance_is_each_carried_factor_s_whole_cross_bit_for_bit()
 
 
 def test_a_model_pickles_to_one_that_computes_the_same_numbers() -> None:
-    """How `fit_reml`'s workers receive it: the offsets' read-only mapping carried as a dict and restored."""
+    """How a consumer saves or ships it: the offsets' read-only mapping carried as a dict and restored."""
     model, _ = _model(draw=True, normal=True, folding=FoldCheapest())
     again = pickle.loads(pickle.dumps(model))
     assert type(again.offsets) is type(model.offsets) and type(again.design.offsets) is type(model.design.offsets)
@@ -398,13 +398,23 @@ def test_with_the_draw_at_zero_spread_the_block_likelihood_is_the_collapsed_one(
     assert model.restricted(theta) == pytest.approx(_collapsed_reml(model, WIDE_ROWS, theta), rel=1e-12)
 
 
+def _bump(level: np.ndarray) -> np.ndarray:
+    return np.exp(-(level - 0.4) ** 2 / 0.02)
+
+
+def _bump_noise() -> VarianceFunction:
+    """consumer's seed noise in small: floor^2 + peak^2 bump(level), each observation's level a covariate."""
+    level = np.random.default_rng(11).uniform(0.0, 0.8, len(OBSERVED_ROWS))
+    return VarianceFunction(hyperparameters=("floor", "peak"), covariates={"level": level},
+                            function=lambda t, c: t["floor"] ** 2 + t["peak"] ** 2 * _bump(c["level"]),
+                            jacobian=lambda t, c: {"floor": np.full(len(c["level"]), 2 * t["floor"]),
+                                                   "peak": 2 * t["peak"] * _bump(c["level"])})
+
+
 def test_a_variance_function_is_fitted_with_the_spreads() -> None:
     """The noise variance as a function of hyperparameters and covariates (consumer's seed noise): its hyperparameters
     join the model's, and the likelihood reads them."""
-    level = np.random.default_rng(11).uniform(0.0, 0.8, len(OBSERVED_ROWS))
-    noise = VarianceFunction(hyperparameters=("floor", "peak"), covariates={"level": level},
-                             function=lambda t, c: t["floor"] ** 2 + t["peak"] ** 2 * np.exp(-(c["level"] - 0.4) ** 2
-                                                                                             / 0.02))
+    noise = _bump_noise()
     model, _ = _model(draw=False, normal=False, folding=FoldCheapest(), noise=noise)
     assert model.hyperparameters == tuple(sorted([*THETA, "floor", "peak"]))
     theta = {**THETA, "floor": 0.01, "peak": 0.06}
@@ -423,7 +433,8 @@ def test_theta_must_name_exactly_the_hyperparameters() -> None:
 
 def test_the_noise_may_not_reuse_a_design_hyperparameter() -> None:
     noise = VarianceFunction(hyperparameters=("venue_sd",), covariates={"z": np.zeros(len(OBSERVED_ROWS))},
-                             function=lambda t, c: np.full(len(c["z"]), t["venue_sd"] ** 2))
+                             function=lambda t, c: np.full(len(c["z"]), t["venue_sd"] ** 2),
+                             jacobian=lambda t, c: {"venue_sd": np.full(len(c["z"]), 2 * t["venue_sd"])})
     with pytest.raises(ValueError, match="names hyperparameters the design declares"):
         _model(draw=False, normal=False, folding=FoldCheapest(), noise=noise)
 
@@ -483,22 +494,6 @@ def test_the_reml_fit_climbs_past_the_truth_and_stays_in_bounds() -> None:
     assert np.allclose(fit.beta, model.gls(fit.theta))
 
 
-def test_parallel_finite_differences_change_nothing() -> None:
-    """Worker processes evaluating each finite-difference gradient's points: the same fit bit for bit, its count of
-    evaluations and the optimizer's message included."""
-    model, _ = _simulated()
-    start = {"arm_sd": 0.1, "venue_sd": 0.1, "interaction_sd": 0.1, "size_length": 1.0}
-    lower = {"arm_sd": 1e-3, "venue_sd": 1e-3, "interaction_sd": 1e-4, "size_length": 0.3}
-    upper = {"arm_sd": 2.0, "venue_sd": 2.0, "interaction_sd": 2.0, "size_length": 10.0}
-    fits = [fit_reml(model, start=start, lower=lower, upper=upper, log_scale=frozenset({"arm_sd", "venue_sd"}),
-                     max_iterations=200, workers=w) for w in (1, 3)]
-    one, three = fits
-    assert dict(one.theta) == dict(three.theta) and one.reml == three.reml and one.log_prior == three.log_prior
-    assert np.array_equal(one.beta, three.beta)
-    assert (one.evaluations, one.converged, one.message) == (three.evaluations, three.converged, three.message)
-    assert one.evaluations > 2 * len(start)
-
-
 @dataclasses.dataclass(kw_only=True)
 class _Told:
     """A progress that keeps what it is told."""
@@ -509,17 +504,15 @@ class _Told:
         self.steps.append((iteration, objective, elapsed))
 
 
-@pytest.mark.parametrize("workers", [1, 3])
-def test_a_progress_is_told_every_iteration_and_changes_nothing(workers: int) -> None:
-    """Told each iteration, in order, its objective and the time so far: the same fit bit for bit as the quiet one,
-    serial or with the finite differences in worker processes."""
+def test_a_progress_is_told_every_iteration_and_changes_nothing() -> None:
+    """Told each iteration, in order, its objective and the time so far: the same fit bit for bit as the quiet one."""
     model, _ = _simulated()
     start = {"arm_sd": 0.1, "venue_sd": 0.1, "interaction_sd": 0.1, "size_length": 1.0}
     lower = {"arm_sd": 1e-3, "venue_sd": 1e-3, "interaction_sd": 1e-4, "size_length": 0.3}
     upper = {"arm_sd": 2.0, "venue_sd": 2.0, "interaction_sd": 2.0, "size_length": 10.0}
     told = _Told()
     quiet, heard = (fit_reml(model, start=start, lower=lower, upper=upper, log_scale=frozenset({"arm_sd", "venue_sd"}),
-                             max_iterations=200, workers=workers, **kw) for kw in ({}, {"progress": told}))
+                             max_iterations=200, **kw) for kw in ({}, {"progress": told}))
     assert dict(quiet.theta) == dict(heard.theta) and quiet.reml == heard.reml and quiet.log_prior == heard.log_prior
     assert np.array_equal(quiet.beta, heard.beta)
     assert (quiet.evaluations, quiet.converged, quiet.message) == (heard.evaluations, heard.converged, heard.message)
@@ -549,8 +542,6 @@ def test_the_reml_fit_needs_every_bound_and_positive_log_scale_bounds() -> None:
                  max_iterations=5)
     with pytest.raises(ValueError, match="log scale names"):
         fit_reml(model, start=truth, lower=lower, upper=upper, log_scale=frozenset({"nope"}), max_iterations=5)
-    with pytest.raises(ValueError, match="workers"):
-        fit_reml(model, start=truth, lower=lower, upper=upper, log_scale=frozenset(), max_iterations=5, workers=0)
 
 
 @pytest.mark.parametrize("seed", [0, 1, 2])

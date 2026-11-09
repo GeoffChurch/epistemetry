@@ -36,12 +36,39 @@ def _location_mixture(theta: Mapping[str, float], cov: Mapping[str, np.ndarray])
                       variance=np.column_stack([theta["s"] ** 2 * cov["scale"], np.full(m, theta["w"] ** 2)]))
 
 
+def _location_jacobian(theta: Mapping[str, float], cov: Mapping[str, np.ndarray]) -> dict[str, Components]:
+    """`_location_mixture`'s derivatives; the failing component's log probability has none where an observation lacks
+    it (`mixed` 0), which nothing reads."""
+    m = len(cov["scale"])
+    mixed = cov["mixed"] > 0
+    zero = np.zeros((m, 2))
+    first, second = np.column_stack([np.ones(m), np.zeros(m)]), np.column_stack([np.zeros(m), np.ones(m)])
+    return {"at": Components(log_weight=zero, location=second, variance=zero),
+            "p": Components(log_weight=np.column_stack([np.where(mixed, -1 / (1 - theta["p"]), 0.0),
+                                                        np.where(mixed, 1 / theta["p"], np.nan)]),
+                            location=zero, variance=zero),
+            "s": Components(log_weight=zero, location=zero, variance=first * (2 * theta["s"] * cov["scale"])[:, None]),
+            "w": Components(log_weight=zero, location=zero, variance=second * 2 * theta["w"])}
+
+
 def _scale_mixture(theta: Mapping[str, float], cov: Mapping[str, np.ndarray]) -> Components:
     """Both components tied: N(eta, s^2) with probability 1 - e, N(eta, k^2 s^2) with probability e."""
     m = len(cov["scale"])
     v = theta["s"] ** 2 * cov["scale"]
     return Components(log_weight=np.log(np.tile([1 - theta["e"], theta["e"]], (m, 1))),
                       location=np.full((m, 2), np.nan), variance=np.column_stack([v, theta["k"] ** 2 * v]))
+
+
+def _scale_jacobian(theta: Mapping[str, float], cov: Mapping[str, np.ndarray]) -> dict[str, Components]:
+    m = len(cov["scale"])
+    zero = np.zeros((m, 2))
+    v = theta["s"] ** 2 * cov["scale"]
+    return {"e": Components(log_weight=np.tile([-1 / (1 - theta["e"]), 1 / theta["e"]], (m, 1)), location=zero,
+                            variance=zero),
+            "k": Components(log_weight=zero, location=zero, variance=np.column_stack([np.zeros(m),
+                                                                                      2 * theta["k"] * v])),
+            "s": Components(log_weight=zero, location=zero,
+                            variance=np.column_stack([2 * v / theta["s"], 2 * theta["k"] ** 2 * v / theta["s"]]))}
 
 
 NOISE_THETA = {"p": 0.15, "at": 0.1, "w": 0.05, "s": 0.04, "e": 0.2, "k": 3.0}
@@ -62,9 +89,10 @@ def _mixture(kind: str, *, m: int = M, seed: int = 11) -> GaussianMixture:
     cov = _covariates(m, seed=seed)
     if kind == "location":
         return GaussianMixture(hyperparameters=("at", "p", "s", "w"), tied=(True, False), covariates=cov,
-                               function=_location_mixture,
+                               function=_location_mixture, jacobian=_location_jacobian,
                                responsibilities=_responsibilities(m, seed=seed + 1, mixed=cov["mixed"]))
     return GaussianMixture(hyperparameters=("e", "k", "s"), tied=(True, True), covariates=cov, function=_scale_mixture,
+                           jacobian=_scale_jacobian,
                            responsibilities=_responsibilities(m, seed=seed + 1, mixed=np.ones(m)))
 
 
@@ -146,10 +174,15 @@ def test_a_one_component_mixture_is_its_gaussian() -> None:
         return Components(log_weight=np.zeros((len(c["scale"]), 1)), location=np.full((len(c["scale"]), 1), np.nan),
                           variance=(theta["s"] ** 2 * c["scale"])[:, None])
 
-    mixture = GaussianMixture(hyperparameters=("s",), tied=(True,), covariates=cov, function=one,
+    def slope(theta: Mapping[str, float], c: Mapping[str, np.ndarray]) -> dict[str, Components]:
+        zero = np.zeros((len(c["scale"]), 1))
+        return {"s": Components(log_weight=zero, location=zero, variance=(2 * theta["s"] * c["scale"])[:, None])}
+
+    mixture = GaussianMixture(hyperparameters=("s",), tied=(True,), covariates=cov, function=one, jacobian=slope,
                               responsibilities=np.ones((M, 1)))
     gaussian = VarianceFunction(hyperparameters=("s",), covariates=cov,
-                                function=lambda theta, c: theta["s"] ** 2 * c["scale"])
+                                function=lambda theta, c: theta["s"] ** 2 * c["scale"],
+                                jacobian=lambda theta, c: {"s": 2 * theta["s"] * c["scale"]})
     a, _ = _exact(mixture, folding=FoldCheapest())
     b, _ = _exact(gaussian, folding=FoldCheapest())
     theta = {**THETA, "draw_sd": 0.05, "draw_length": 2.0, "s": 0.04}
@@ -274,7 +307,8 @@ def test_the_predictive_density_integrates_the_components_exactly(kind: str) -> 
 def test_a_gaussian_noise_s_predictive_density_and_mean_cdf_are_the_normal_s() -> None:
     cov_ = {"scale": np.array([1.0, 2.0, 0.5])}
     noise = VarianceFunction(hyperparameters=("s",), covariates=cov_,
-                             function=lambda theta, c: theta["s"] ** 2 * c["scale"])
+                             function=lambda theta, c: theta["s"] ** 2 * c["scale"],
+                             jacobian=lambda theta, c: {"s": 2 * theta["s"] * c["scale"]})
     y, mean = np.array([0.30, 0.36, 0.33]), np.array([0.31, 0.33, 0.35])
     cov = 0.002 * np.ones((3, 3)) + 0.001 * np.eye(3)
     total = cov + np.diag(noise.variance({"s": 0.04}))
@@ -321,12 +355,15 @@ def test_a_mixture_refuses_responsibilities_that_are_not_a_distribution_over_its
         refusal, why = ValueError, "one row per observation"
     with pytest.raises(refusal, match=why):
         GaussianMixture(hyperparameters=("p",), tied=(True, False), covariates=cov, function=_location_mixture,
+                        jacobian=_location_jacobian,
                         responsibilities=ok[:3])
     with pytest.raises(ValueError, match="sums to 1"):
         GaussianMixture(hyperparameters=("p",), tied=(True, False), covariates=cov, function=_location_mixture,
+                        jacobian=_location_jacobian,
                         responsibilities=np.tile([0.7, 0.4], (4, 1)))
     with pytest.raises(ValueError, match="tied"):
         GaussianMixture(hyperparameters=("p",), tied=(False, False), covariates=cov, function=_location_mixture,
+                        jacobian=_location_jacobian,
                         responsibilities=ok)
 
 
@@ -334,7 +371,8 @@ def test_a_mixture_refuses_responsibility_on_a_component_an_observation_lacks() 
     noise = _mixture("location", m=6, seed=2)
     nt = {h: NOISE_THETA[h] for h in noise.hyperparameters}
     bad = GaussianMixture(hyperparameters=noise.hyperparameters, tied=noise.tied, covariates=noise.covariates,
-                          function=noise.function, responsibilities=np.tile([0.5, 0.5], (6, 1)))
+                          function=noise.function, jacobian=noise.jacobian,
+                          responsibilities=np.tile([0.5, 0.5], (6, 1)))
     with pytest.raises(ValueError, match="lacks"):
         bad.variance(nt)
 
@@ -352,6 +390,7 @@ def test_a_mixture_s_components_must_be_a_distribution_with_positive_variances()
 
     for function, match in ((unnormalized, "sum to 1"), (negative, "positive and finite")):
         noise = GaussianMixture(hyperparameters=(), tied=(True, True), covariates=cov, function=function,
+                                jacobian=lambda theta, c: {},
                                 responsibilities=np.tile([0.5, 0.5], (3, 1)))
         with pytest.raises(ValueError, match=match):
             noise.variance({})

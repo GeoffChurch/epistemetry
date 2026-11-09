@@ -72,6 +72,15 @@ class NoiseVariance(Protocol):
         Gaussian noise, and for a mixture the evidence lower bound's remainder at its responsibilities."""
         ...
 
+    def variance_gradient(self, theta: Mapping[str, float]) -> Mapping[str, Float[np.ndarray, "m"]]:
+        """`variance`'s derivative per observation, in each of its hyperparameters."""
+        ...
+
+    def bound_gradient(self, theta: Mapping[str, float], *, y: Float[np.ndarray, "m"]) -> Mapping[str, float]:
+        """`bound`'s derivative in each of its hyperparameters (a mixture's at its held responsibilities, as it is
+        evaluated)."""
+        ...
+
     def log_predictive(self, theta: Mapping[str, float], *, y: Float[np.ndarray, "m"], mean: Float[np.ndarray, "m"],
                        cov: Float[np.ndarray, "m m"]) -> float:
         """log p(y) when the observations' latent predictor is N(mean, cov), the noise integrated exactly."""
@@ -141,6 +150,12 @@ class KnownVariance:
     def bound(self, theta: Mapping[str, float], *, y: Float[np.ndarray, "m"]) -> float:
         return 0.0
 
+    def variance_gradient(self, theta: Mapping[str, float]) -> Mapping[str, Float[np.ndarray, "m"]]:
+        return {}
+
+    def bound_gradient(self, theta: Mapping[str, float], *, y: Float[np.ndarray, "m"]) -> Mapping[str, float]:
+        return {}
+
     def log_predictive(self, theta: Mapping[str, float], *, y: Float[np.ndarray, "m"], mean: Float[np.ndarray, "m"],
                        cov: Float[np.ndarray, "m m"]) -> float:
         return _gaussian_log_predictive(self.values, *_checked_block(y, mean, cov, size=self.size))
@@ -164,15 +179,23 @@ def _own(hyperparameters: tuple[str, ...], theta: Mapping[str, float]) -> dict[s
     return {h: float(theta[h]) for h in hyperparameters}
 
 
+def _names(given: Mapping[str, object], hyperparameters: tuple[str, ...], *, what: str) -> None:
+    if set(given) != set(hyperparameters):
+        raise ValueError(f"{what} names exactly its hyperparameters {hyperparameters}, got {sorted(given)}")
+
+
 @dataclass(frozen=True, eq=False, kw_only=True)
 class VarianceFunction:
     """A declared function of `hyperparameters` and per-observation `covariates` (each one array, one value per
     observation). `function` receives only its own hyperparameters, so the variance cannot read a spread by accident.
-    Not comparable with `==`: it holds arrays and a callable."""
+    `jacobian` is its derivative, declared with it: each hyperparameter's, per observation, from the same arguments
+    (the REML fit's exact gradient reads it; `models.lgm.ExactGaussian.restricted_gradient`).
+    Not comparable with `==`: it holds arrays and callables."""
 
     hyperparameters: tuple[str, ...]
     covariates: Mapping[str, Float[np.ndarray, "m"]]
     function: Callable[[Mapping[str, float], Mapping[str, np.ndarray]], np.ndarray]
+    jacobian: Callable[[Mapping[str, float], Mapping[str, np.ndarray]], Mapping[str, np.ndarray]]
 
     def __post_init__(self) -> None:
         if len(set(self.hyperparameters)) != len(self.hyperparameters):
@@ -189,6 +212,19 @@ class VarianceFunction:
 
     def bound(self, theta: Mapping[str, float], *, y: Float[np.ndarray, "m"]) -> float:
         return 0.0
+
+    def variance_gradient(self, theta: Mapping[str, float]) -> Mapping[str, Float[np.ndarray, "m"]]:
+        given = self.jacobian(_own(self.hyperparameters, theta), self.covariates)
+        _names(given, self.hyperparameters, what="a variance function's jacobian")
+        out = {h: np.asarray(given[h], dtype=np.float64) for h in self.hyperparameters}
+        bad = {h: d.shape for h, d in out.items() if d.shape != (self.size,) or not np.all(np.isfinite(d))}
+        if bad:
+            raise ValueError(f"a variance function's jacobian is one finite derivative per observation, {self.size}, "
+                             f"for each hyperparameter; got shapes {bad}")
+        return out
+
+    def bound_gradient(self, theta: Mapping[str, float], *, y: Float[np.ndarray, "m"]) -> Mapping[str, float]:
+        return {h: 0.0 for h in self.hyperparameters}
 
     def log_predictive(self, theta: Mapping[str, float], *, y: Float[np.ndarray, "m"], mean: Float[np.ndarray, "m"],
                        cov: Float[np.ndarray, "m m"]) -> float:
@@ -219,12 +255,16 @@ class GaussianMixture:
     hyperparameters). `responsibilities` is the variational distribution over each observation's component, q(z):
     given it, the exact path reads the effective variance 1 / sum_{tied j} r_j / v_j and adds `bound`, and the sum is
     the evidence lower bound at the Gaussian q(eta) that variance gives (variational EM; an E-step is `updated`).
-    Not comparable with `==`: it holds arrays and a callable."""
+    `jacobian` is `function`'s derivative, declared with it: for each hyperparameter, the derivative of every
+    component's log probability, location and variance, from the same arguments (read only where the observation
+    holds responsibility on the component, and a location's only for an untied one).
+    Not comparable with `==`: it holds arrays and callables."""
 
     hyperparameters: tuple[str, ...]
     tied: tuple[bool, ...]
     covariates: Mapping[str, Float[np.ndarray, "m"]]
     function: Callable[[Mapping[str, float], Mapping[str, np.ndarray]], Components]
+    jacobian: Callable[[Mapping[str, float], Mapping[str, np.ndarray]], Mapping[str, Components]]
     responsibilities: Float[np.ndarray, "m k"]
 
     def __post_init__(self) -> None:
@@ -299,6 +339,56 @@ class GaussianMixture:
             total += float((r[rows, cols] * (-0.5 * np.log(2 * math.pi * v)
                                              - (y[rows] - c.location[rows, cols]) ** 2 / (2 * v))).sum())
         return float(total)
+
+    def _derivatives(self, theta: Mapping[str, float]) -> dict[str, Components]:
+        """The components' derivatives in each hyperparameter, checked for names and shape."""
+        given = self.jacobian(_own(self.hyperparameters, theta), self.covariates)
+        _names(given, self.hyperparameters, what="a mixture's jacobian")
+        shape = (self.size, len(self.tied))
+        out = {}
+        for h in self.hyperparameters:
+            lw, loc, var = (np.asarray(a, dtype=np.float64)
+                            for a in (given[h].log_weight, given[h].location, given[h].variance))
+            if lw.shape != shape or loc.shape != shape or var.shape != shape:
+                raise ValueError(f"the jacobian's components need shape {shape} for {h!r}; got {lw.shape}, "
+                                 f"{loc.shape}, {var.shape}")
+            out[h] = Components(log_weight=lw, location=loc, variance=var)
+        return out
+
+    def variance_gradient(self, theta: Mapping[str, float]) -> Mapping[str, Float[np.ndarray, "m"]]:
+        """d(1 / P) = sum_{tied j} r_j dv_j / v_j^2 / P^2, P the effective precision, the responsibilities held."""
+        c = self.components(theta)
+        held = (self.responsibilities > 0) & np.array(self.tied)[None, :]
+        precision = self._precision(c)
+        with np.errstate(invalid="ignore"):                 # an unread entry may be anything: it is masked out
+            return {h: np.where(held, self.responsibilities * d.variance / c.variance ** 2, 0.0).sum(axis=1)
+                    / precision ** 2 for h, d in self._derivatives(theta).items()}
+
+    def bound_gradient(self, theta: Mapping[str, float], *, y: Float[np.ndarray, "m"]) -> Mapping[str, float]:
+        """`bound`'s terms differentiated one by one, the responsibilities held: -dP / (2 P) per observation,
+        -r dv / (2 v) per tied component, r dlog w per component, and per untied one
+        r [-dv / (2 v) + (y - mu) dmu / v + (y - mu)^2 dv / (2 v^2)]."""
+        c = self.components(theta)
+        y = np.asarray(y, dtype=np.float64)
+        if y.shape != (self.size,):
+            raise ValueError(f"y covers the noise's {self.size} observations, got shape {y.shape}")
+        r = self.responsibilities
+        on = r > 0
+        tied = on & np.array(self.tied)[None, :]
+        untied = on & ~np.array(self.tied)[None, :]
+        precision = self._precision(c)
+        gap = y[:, None] - c.location
+        out = {}
+        with np.errstate(invalid="ignore"):                 # an unread entry may be anything: it is masked out
+            for h, d in self._derivatives(theta).items():
+                d_precision = -np.where(tied, r * d.variance / c.variance ** 2, 0.0).sum(axis=1)
+                total = -0.5 * (d_precision / precision).sum()
+                total -= 0.5 * np.where(tied, r * d.variance / c.variance, 0.0).sum()
+                total += np.where(on, r * d.log_weight, 0.0).sum()
+                total += np.where(untied, r * (-d.variance / (2 * c.variance) + gap * d.location / c.variance
+                                               + gap ** 2 * d.variance / (2 * c.variance ** 2)), 0.0).sum()
+                out[h] = float(total)
+        return out
 
     def updated(self, theta: Mapping[str, float], *, y: Float[np.ndarray, "m"], mean: Float[np.ndarray, "m"],
                 var: Float[np.ndarray, "m"]) -> GaussianMixture:

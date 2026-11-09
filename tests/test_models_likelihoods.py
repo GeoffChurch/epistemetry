@@ -30,11 +30,20 @@ def _bump(theta: Mapping[str, float], cov: Mapping[str, np.ndarray]) -> np.ndarr
             + cov["extra"])
 
 
+def _bump_jacobian(theta: Mapping[str, float], cov: Mapping[str, np.ndarray]) -> dict[str, np.ndarray]:
+    shared = np.isnan(cov["peak"])
+    peak = np.where(shared, theta["shared_peak"], cov["peak"])
+    past = cov["level"] - theta["at"]
+    bump = peak ** 2 * np.exp(-past ** 2 / (2 * theta["width"] ** 2))
+    return {"at": bump * past / theta["width"] ** 2, "floor": np.full(len(past), 2 * theta["floor"]),
+            "shared_peak": np.where(shared, 2 * bump / peak, 0.0), "width": bump * past ** 2 / theta["width"] ** 3}
+
+
 def _function() -> VarianceFunction:
     return VarianceFunction(hyperparameters=("at", "floor", "shared_peak", "width"),
                             covariates={"level": np.array([0.1, 0.4, 0.9]), "peak": np.array([0.03, np.nan, 0.1]),
                                         "extra": np.array([0.0, 0.0, 0.002])},
-                            function=_bump)
+                            function=_bump, jacobian=_bump_jacobian)
 
 
 def test_a_variance_function_reads_its_hyperparameters_and_covariates() -> None:
@@ -54,21 +63,23 @@ def test_a_variance_function_sees_only_its_own_hyperparameters() -> None:
         seen.append(set(theta))
         return np.full(2, theta["s"] ** 2)
 
-    v = VarianceFunction(hyperparameters=("s",), covariates={"x": np.zeros(2)}, function=record)
+    v = VarianceFunction(hyperparameters=("s",), covariates={"x": np.zeros(2)}, function=record,
+                         jacobian=lambda theta, cov: {"s": np.full(2, 2 * theta["s"])})
     v.variance({"s": 0.5, "a_spread": 1.0})
     assert seen == [{"s"}]
 
 
 def test_a_variance_function_refuses_a_variance_that_is_not_positive_and_finite() -> None:
     v = VarianceFunction(hyperparameters=("s",), covariates={"x": np.zeros(2)},
-                         function=lambda theta, cov: np.array([theta["s"], -1.0]))
+                         function=lambda theta, cov: np.array([theta["s"], -1.0]),
+                         jacobian=lambda theta, cov: {"s": np.array([1.0, 0.0])})
     with pytest.raises(ValueError, match="positive and finite"):
         v.variance({"s": 1.0})
 
 
 def test_a_variance_function_refuses_the_wrong_shape() -> None:
     v = VarianceFunction(hyperparameters=("s",), covariates={"x": np.zeros(2)},
-                         function=lambda theta, cov: np.ones(3))
+                         function=lambda theta, cov: np.ones(3), jacobian=lambda theta, cov: {"s": np.zeros(3)})
     with pytest.raises(ValueError, match="one variance per observation"):
         v.variance({"s": 1.0})
 
@@ -76,12 +87,13 @@ def test_a_variance_function_refuses_the_wrong_shape() -> None:
 def test_a_variance_function_needs_covariates_of_one_length() -> None:
     with pytest.raises(ValueError, match="one length"):
         VarianceFunction(hyperparameters=("s",), covariates={"a": np.zeros(2), "b": np.zeros(3)},
-                         function=lambda theta, cov: np.ones(2))
+                         function=lambda theta, cov: np.ones(2), jacobian=lambda theta, cov: {"s": np.zeros(2)})
     with pytest.raises(ValueError, match="at least one covariate"):
-        VarianceFunction(hyperparameters=("s",), covariates={}, function=lambda theta, cov: np.ones(2))
+        VarianceFunction(hyperparameters=("s",), covariates={}, function=lambda theta, cov: np.ones(2),
+                         jacobian=lambda theta, cov: {"s": np.zeros(2)})
     with pytest.raises(ValueError, match="twice"):
         VarianceFunction(hyperparameters=("s", "s"), covariates={"a": np.zeros(2)},
-                         function=lambda theta, cov: np.ones(2))
+                         function=lambda theta, cov: np.ones(2), jacobian=lambda theta, cov: {"s": np.zeros(2)})
 
 
 # -- the Bernoulli contrast (step 3, D2) -------------------------------------------------------------------------------

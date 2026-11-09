@@ -401,6 +401,11 @@ class Scale(Protocol):
         """The weight at each coordinate in `values` (none NaN: a scale reads recorded levels only)."""
         ...
 
+    def weight_gradient(self, values: Float[np.ndarray, "k"], *,
+                        theta: Mapping[str, float]) -> Mapping[str, Float[np.ndarray, "k"]]:
+        """`weight`'s derivative at each coordinate, in each of its hyperparameters."""
+        ...
+
 
 @dataclass(frozen=True, kw_only=True)
 class FinitePoolScale:
@@ -432,6 +437,10 @@ class FinitePoolScale:
                              "the pool is left to vary")
         return np.asarray(np.sqrt(1 / z - 1 / self.pool))
 
+    def weight_gradient(self, values: Float[np.ndarray, "k"], *,
+                        theta: Mapping[str, float]) -> Mapping[str, Float[np.ndarray, "k"]]:
+        return {}
+
 
 @dataclass(frozen=True, kw_only=True)
 class PowerScale:
@@ -461,6 +470,11 @@ class PowerScale:
         if not math.isfinite(g):
             raise ValueError(f"exponent {self.exponent!r} must be finite, got {g}")
         return np.asarray(np.exp2(-g * (np.asarray(values, dtype=np.float64) - self.at) / 2))
+
+    def weight_gradient(self, values: Float[np.ndarray, "k"], *,
+                        theta: Mapping[str, float]) -> Mapping[str, Float[np.ndarray, "k"]]:
+        past = np.asarray(values, dtype=np.float64) - self.at
+        return {self.exponent: np.asarray(-math.log(2.0) * past / 2 * self.weight(values, theta=theta))}
 
 
 @dataclass(frozen=True, kw_only=True)

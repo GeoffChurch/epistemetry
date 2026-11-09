@@ -227,7 +227,8 @@ def test_the_mixture_s_bound_is_the_gaussian_mixture_s_through_the_exact_strateg
     r = con.r[f, i]
     mixture = GaussianMixture(hyperparameters=(), tied=(True, False),
                               covariates={"pi": pi, "variance": st.noise[f] * np.exp(st.difficulty.log_d[i])},
-                              function=_components, responsibilities=np.column_stack([1 - r, r]))
+                              function=_components, jacobian=lambda theta, cov: {},
+                              responsibilities=np.column_stack([1 - r, r]))
     model = ExactGaussian.of(design=Design.of(d, units), observed=np.arange(len(units)), y=panel.y[f, i],
                              noise=mixture, folding=CarryAll())
     assert model.restricted(_theta(st.loadings)) == pytest.approx(ours, rel=1e-11)
@@ -281,7 +282,7 @@ def test_where_the_em_is_exact_its_objective_never_falls(residual: int) -> None:
 
 def test_the_em_s_mode_is_fit_reml_s() -> None:
     """The one-factor Gaussian model through the general path: loadings as a signed `Loading`, each instrument's noise
-    sd a hyperparameter of a `VarianceFunction`, maximized by `lgm.fit_reml`'s finite-difference L-BFGS-B from a
+    sd a hyperparameter of a `VarianceFunction`, maximized by `lgm.fit_reml`'s L-BFGS-B from a
     neutral start. The EM reaches the same restricted likelihood, on the instruments' own scales."""
     rng = np.random.default_rng(11)
     y, *_ = _simulate(rng, instruments=4, items=60)
@@ -291,7 +292,9 @@ def test_the_em_s_mode_is_fit_reml_s() -> None:
     d, units, cells = _declared(panel, 0)
     code = cells[:, 0].astype(float)
     noise = VarianceFunction(hyperparameters=tuple(f"s{f}" for f in range(4)), covariates={"instrument": code},
-                             function=lambda th, cov: np.array([th[f"s{int(c)}"] for c in cov["instrument"]]) ** 2)
+                             function=lambda th, cov: np.array([th[f"s{int(c)}"] for c in cov["instrument"]]) ** 2,
+                             jacobian=lambda th, cov: {f"s{f}": 2 * th[f"s{f}"] * (cov["instrument"] == f)
+                                                       for f in range(4)})
     model = ExactGaussian.of(design=Design.of(d, units), observed=np.arange(len(units)),
                              y=panel.scores[cells[:, 0], cells[:, 1]], noise=noise, folding=CarryAll())
     names = model.hyperparameters

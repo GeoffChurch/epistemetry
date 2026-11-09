@@ -16,7 +16,7 @@ import math
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Protocol, runtime_checkable
+from typing import NamedTuple, Protocol, runtime_checkable
 
 import numpy as np
 
@@ -65,6 +65,18 @@ class Table:
         raise ValueError(f"level {level!r} has no coordinate in the table")
 
 
+class KernelGradient(NamedTuple):
+    """A kernel's derivatives at each of some pairs of values: in each of its hyperparameters, and in the pair's first
+    and second value (the coordinates, which a shifted part's offsets move; `models.lgm.Shifted`). Zero wherever the
+    correlation does not vary: at a held-apart level, and for a kernel of codes. At a kernel's kink (two coordinates
+    meeting under `Exponential` or `FinitePoolNesting`) each is the mean of its two one-sided slopes, zero, which is
+    also what two levels moved together read."""
+
+    hyperparameters: Mapping[str, np.ndarray]
+    first: np.ndarray
+    second: np.ndarray
+
+
 @runtime_checkable
 class Kernel(Protocol):
     @property
@@ -88,6 +100,11 @@ class Kernel(Protocol):
         levels never forms the whole matrix."""
         ...
 
+    def pair_gradients(self, a: Float[np.ndarray, "p"], b: Float[np.ndarray, "p"], *,
+                       theta: Mapping[str, float]) -> KernelGradient:
+        """`pairs`' derivatives at each pair: in each hyperparameter, in `a[i]` and in `b[i]`."""
+        ...
+
 
 class _Elementwise(ABC):
     """A kernel that is one formula of each pair of values (`between`, broadcasting), so `matrix` (every pair of `a`
@@ -109,6 +126,17 @@ class _Elementwise(ABC):
             raise ValueError(f"pairs reads two values per pair: shapes {a.shape} and {b.shape}")
         return self.between(a, b, theta=theta)
 
+    @abstractmethod
+    def between_gradients(self, a: np.ndarray, b: np.ndarray, *, theta: Mapping[str, float]) -> KernelGradient:
+        """`between`'s derivatives at each pair of `a` and `b` (broadcast against each other)."""
+
+    def pair_gradients(self, a: Float[np.ndarray, "p"], b: Float[np.ndarray, "p"], *,
+                       theta: Mapping[str, float]) -> KernelGradient:
+        a, b = np.asarray(a, np.float64), np.asarray(b, np.float64)
+        if a.ndim != 1 or a.shape != b.shape:
+            raise ValueError(f"pair_gradients reads two values per pair: shapes {a.shape} and {b.shape}")
+        return self.between_gradients(a, b, theta=theta)
+
 
 @dataclass(frozen=True, kw_only=True)
 class Identity(_Elementwise):
@@ -125,6 +153,10 @@ class Identity(_Elementwise):
     def between(self, a: np.ndarray, b: np.ndarray, *, theta: Mapping[str, float]) -> np.ndarray:
         return (a == b).astype(np.float64)
 
+    def between_gradients(self, a: np.ndarray, b: np.ndarray, *, theta: Mapping[str, float]) -> KernelGradient:
+        zero = np.zeros(np.broadcast_shapes(a.shape, b.shape))      # codes are not coordinates: nothing moves them
+        return KernelGradient(hyperparameters={}, first=zero, second=zero)
+
 
 def _length(name: str, theta: Mapping[str, float]) -> float:
     value = theta[name]
@@ -137,6 +169,11 @@ def _held_apart(k: np.ndarray, a: np.ndarray, b: np.ndarray) -> np.ndarray:
     """`k` with every held-apart level (NaN) related to itself only (`a` and `b` broadcasting against `k`)."""
     na, nb = np.isnan(a), np.isnan(b)
     return np.where(na | nb, (na & nb).astype(np.float64), k)
+
+
+def _related(d: np.ndarray, a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """`d` with zero wherever either level is held apart (NaN): its correlation there is 0 or 1 whatever moves."""
+    return np.where(np.isnan(a) | np.isnan(b), 0.0, d)
 
 
 def _ordered(coordinate: Coordinate | None, kernel: str) -> None:
@@ -161,6 +198,14 @@ class SquaredExponential(_Elementwise):
         d = np.nan_to_num(a - b)
         return _held_apart(np.exp(-d ** 2 / (2 * _length(self.length, theta) ** 2)), a, b)
 
+    def between_gradients(self, a: np.ndarray, b: np.ndarray, *, theta: Mapping[str, float]) -> KernelGradient:
+        length = _length(self.length, theta)
+        d = np.nan_to_num(a - b)
+        k = np.exp(-d ** 2 / (2 * length ** 2))
+        first = _related(-k * d / length ** 2, a, b)
+        return KernelGradient(hyperparameters={self.length: _related(k * d ** 2 / length ** 3, a, b)},
+                              first=first, second=-first)
+
 
 @dataclass(frozen=True, kw_only=True)
 class Exponential(_Elementwise):
@@ -179,6 +224,14 @@ class Exponential(_Elementwise):
     def between(self, a: np.ndarray, b: np.ndarray, *, theta: Mapping[str, float]) -> np.ndarray:
         d = np.nan_to_num(np.abs(a - b))
         return _held_apart(np.exp(-d / _length(self.length, theta)), a, b)
+
+    def between_gradients(self, a: np.ndarray, b: np.ndarray, *, theta: Mapping[str, float]) -> KernelGradient:
+        length = _length(self.length, theta)
+        d = np.nan_to_num(a - b)
+        k = np.exp(-np.abs(d) / length)
+        first = _related(-k * np.sign(d) / length, a, b)             # the kink at d = 0 reads 0 on both sides
+        return KernelGradient(hyperparameters={self.length: _related(k * np.abs(d) / length ** 2, a, b)},
+                              first=first, second=-first)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -212,3 +265,13 @@ class FinitePoolNesting(_Elementwise):
         lo, hi = np.minimum(za, zb), np.maximum(za, zb)
         k = np.sqrt((1 / hi - 1 / self.pool) / (1 / lo - 1 / self.pool))
         return _held_apart(k, a, b)
+
+    def between_gradients(self, a: np.ndarray, b: np.ndarray, *, theta: Mapping[str, float]) -> KernelGradient:
+        """With u(z) = 1/z - 1/Z and z = 2^c, k = sqrt(u(hi) / u(lo)) and d log u / dc = -log 2 / (1 - z/Z): the
+        larger size's coordinate lowers k and the smaller's raises it, and at equal sizes (the kink) both read 0."""
+        k = self.between(a, b, theta=theta)
+        za, zb = np.exp2(np.nan_to_num(a)), np.exp2(np.nan_to_num(b))
+        raises = np.sign(zb - za)                                    # +1 where `a` is the smaller size
+        half = 0.5 * math.log(2.0) * k
+        return KernelGradient(hyperparameters={}, first=_related(raises * half / (1 - za / self.pool), a, b),
+                              second=_related(-raises * half / (1 - zb / self.pool), a, b))
