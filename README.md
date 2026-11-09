@@ -263,8 +263,12 @@ instance with inference of its own, the fitted panel model (`panel_fit`).
   the numbers are the same either way. `fit_reml` maximizes the restricted log-likelihood plus the offsets' log prior
   (`log_prior`, 0 without a shifted part) within bounds, and reports the two apart (`RemlFit.reml`, `.log_prior`);
   under a mixture noise, `restricted` and `log_likelihood` are the evidence lower bound at its responsibilities.
-  `fit_reml(workers=)` evaluates each finite-difference gradient's points in that many spawned processes: the same
-  fit bit for bit, in a fraction of the wall time; `fit_reml(progress=)`, a `Progress` (default `QUIET`), is told each
+  The search reads the exact gradient: `restricted_gradient` gives the value and its derivative in every
+  hyperparameter from the one factorization (about two evaluations' cost whatever their number), and `log_prior`
+  returns a `LogPrior(value, gradient)`, so a subclass adding a prior term states its gradient with it. Every piece
+  with a hyperparameter gives its own derivative beside its value (`Kernel.pair_gradients`, `Scale.weight_gradient`,
+  `NoiseVariance.variance_gradient` and `bound_gradient`; a `VarianceFunction` or `GaussianMixture` is declared with
+  its `jacobian`). `fit_reml(progress=)`, a `Progress` (default `QUIET`), is told each
   L-BFGS-B iteration's objective and the time so far as it completes, the same fit bit for bit. Each carried factor is added to the latent cells' covariance only
   at the cell pairs it can relate (`Kernel.pairs`), the same sum bit for bit.
 
