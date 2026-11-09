@@ -122,6 +122,8 @@ files = [
     "tests/test_viz_grid.py",
     "tests/test_schedule.py",
     "tests/test_scope.py",
+    "tests/test_psis.py",
+    "tests/test_lfo.py",
 ]
 
 [[tool.mypy.overrides]]

@@ -284,6 +284,55 @@ def item_store(seed: int, *, truth: ItemTruth, n: int, groups: int, slots: int, 
     return data_of(cs, n_item, len(instruments), factors=design), sim
 
 
+class Tournaments(NamedTuple):
+    """A store of tournaments, and the last one's calls in the order they were made: a sequence to forecast one step
+    ahead (`ratings.lfo`), the other tournaments its base."""
+
+    data: ComparisonData[str, str]
+    held_out: tuple[Comparison, ...]
+
+
+def tournament_store(seed: int, *, tournaments: int, items: int, calls: int, judges: Sequence[str],
+                     base_instruments: Sequence[int], held_out_instruments: Sequence[int], quality_spread: float,
+                     judge_sd: float, deviation_spread: float, instrument_spread: float) -> Tournaments:
+    """A store shaped like a consumer's sequence of tournaments (GeoffChurch/epistemetry#20): `tournaments`
+    tournaments of `calls` calls each, every one over its own `items` items, a call a uniformly drawn pair in a random
+    order. Instrument s is judge `judges[s]`'s under `pooled_by("judge", judges)`: its order advantage and affinity
+    bonus its judge's N(0, judge_sd^2) plus its own N(0, deviation_spread^2), its offsets, sensitivities and pair terms
+    at `instrument_spread`; it is affine to items of group `s % 2`. Every tournament but the last is judged by
+    `base_instruments`, uniformly, and the last by `held_out_instruments`: one of those the base does not hold is new
+    to every fit of the base. The qualities are N(0, quality_spread^2)."""
+    rng = np.random.default_rng(seed)
+    n_item, S = tournaments * items, len(judges)
+    names = sorted(set(judges))
+    q = rng.normal(0.0, quality_spread, n_item)
+    group = rng.integers(0, 2, n_item)
+    judge_advantage = dict(zip(names, rng.normal(0.0, judge_sd, len(names)), strict=True))
+    judge_bonus = dict(zip(names, rng.normal(0.0, judge_sd, len(names)), strict=True))
+    alpha = np.array([judge_advantage[j] for j in judges]) + rng.normal(0.0, deviation_spread, S)
+    gamma = np.array([judge_bonus[j] for j in judges]) + rng.normal(0.0, deviation_spread, S)
+    u, v = rng.normal(0.0, instrument_spread, (2, n_item, S))
+    w: dict[tuple[int, int, int], float] = {}
+    z: dict[tuple[int, int, int], float] = {}
+    made: list[list[Comparison]] = []
+    for t in range(tournaments):
+        instruments = base_instruments if t < tournaments - 1 else held_out_instruments
+        made.append([])
+        for _ in range(calls):
+            s = int(instruments[int(rng.integers(0, len(instruments)))])
+            a, b = (int(x) + t * items for x in rng.choice(items, 2, replace=False))
+            key = (min(a, b), max(a, b), s)
+            if key not in w:
+                w[key], z[key] = (float(x) for x in rng.normal(0.0, instrument_spread, 2))
+            sa, sb = float(group[a] == s % 2), float(group[b] == s % 2)
+            eta = (q[a] + u[a, s] - q[b] - u[b, s] + alpha[s] + v[a, s] + (1.0 if a < b else -1.0) * w[key] + z[key]
+                   + gamma[s] * (sa - sb))
+            made[-1].append(Comparison(s, a, b, float(rng.random() < expit(eta)), sa, sb))
+    data = data_of([c for cs in made for c in cs], n_item, S,
+                   instruments=InstrumentDecomposition.pooled_by("judge", judges))
+    return Tournaments(data=data, held_out=tuple(made[-1]))
+
+
 #: Partial centering (`models.posterior`) at the fit at the mode the tests use.
 PARTIALLY_CENTERED = PartiallyCentered(fitting=FITTING)
 #: Every parametrization, by the name a test is parametrized with.
