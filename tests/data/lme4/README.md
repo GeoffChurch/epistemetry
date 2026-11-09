@@ -18,13 +18,13 @@ python tests/data/lme4/make_cases.py tests/data/lme4/cases
 ```
 
 - R 4.5.3 (2026-03-11), lme4 2.0.6, Matrix 1.7.5, jsonlite 2.0.0, from conda-forge.
-- The optimiser is bobyqa run to `rhoend = 1e-12`, so the reference optimum is not lme4's default stopping noise; every fit converged with no lme4 warning, and no spread sits near zero.
+- The optimizer is bobyqa run to `rhoend = 1e-12`, so the reference optimum is not lme4's default stopping noise; every fit converged with no lme4 warning, and no spread sits near zero.
 
 ## Conventions
 
 - lme4's `REMLcrit` is −2 times the restricted log-likelihood, −½[(n − p) log 2π + log|Σ| + log|XᵀΣ⁻¹X| + rᵀΣ⁻¹r], with no log|XᵀX| term: exactly `ExactGaussian.restricted`'s.
 - lme4's sds are the spreads epistemetry declares; its `sigma` is the residual spread, fitted as a `VarianceFunction`.
-- A conditional mode of `(1|a:b)` is labelled `a1:b1`, the levels of a and b joined.
+- A conditional mode of `(1|a:b)` is labeled `a1:b1`, the levels of a and b joined.
 
 ## Agreement when recorded
 

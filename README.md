@@ -260,7 +260,7 @@ instance with inference of its own, the fitted panel model (`panel_fit`).
   log-likelihood (`restricted`, the flat-prior columns restricted out), `gls`, `log_likelihood` and the posterior at
   any units (`posterior`) are computed through Woodbury over latent cells, with the factors a `Folding` Strategy picks
   folded into block-diagonal noise (`FoldCheapest`: the cheapest structure, the seed draws in practice; `CarryAll`);
-  the numbers are the same either way. `fit_reml` maximises the restricted log-likelihood plus the offsets' log prior
+  the numbers are the same either way. `fit_reml` maximizes the restricted log-likelihood plus the offsets' log prior
   (`log_prior`, 0 without a shifted part) within bounds, and reports the two apart (`RemlFit.reml`, `.log_prior`);
   under a mixture noise, `restricted` and `log_likelihood` are the evidence lower bound at its responsibilities.
   `fit_reml(workers=)` evaluates each finite-difference gradient's points in that many spawned processes: the same
@@ -271,18 +271,18 @@ instance with inference of its own, the fitted panel model (`panel_fit`).
 - `spread_priors`: the spreads' priors as Strategies over named hyperparameters (`Treatments` of `JointDivision`,
   `PenalizedComplexity`, `Pooled`), each owning the coordinates its spreads are carried in, with its log density, every
   Jacobian and constant included, and its gradient.
-- `laplace`: `LatentModel.of(design, observations, treatments)`, the latent field non-centred (a level's column
+- `laplace`: `LatentModel.of(design, observations, treatments)`, the latent field non-centered (a level's column
   scaled by its spread); `fit_map` is the mode at given spreads by Newton, `fit` the spreads by the Laplace evidence
   plus their log prior with its exact gradient, block elimination a Strategy (`EliminateSmallBlocks`, `Dense`). Built
   for identity kernels and normal fixed effects; anything else is refused by name.
 - `posterior`: `sample(model, sampling=, seed=)` draws the latent field and the spreads together by NUTS
   (`stats.nuts`), in the coordinates `Sampling.parametrization` states: `NonCentered()`, each effect its spread times a
-  unit z, or `PartiallyCentered(fitting=)`, each effect at a power of its spread between non-centred and centred,
+  unit z, or `PartiallyCentered(fitting=)`, each effect at a power of its spread between non-centered and centered,
   weighted by the share of its precision the data supply, one less its Laplace posterior variance over its prior's at
   the fit at the mode; both sample the same posterior (`docs/superpowers/specs/2026-11-09-partial-centring.md`, #19).
-  On simulated stores shaped like a consumer's item store, partial centring at 0.95 reached a fit passing
+  On simulated stores shaped like a consumer's item store, partial centering at 0.95 reached a fit passing
   the gate on all 16, in a median 91 s against the 0.99 workaround's 205 s, and at 0.9 it is the fastest on thin
-  stores; weights read from the conditional information centre a few-level factor and diverge more, so they were
+  stores; weights read from the conditional information center a few-level factor and diverge more, so they were
   deleted (the spec's "Decided in the build"). Checked against Stan on a fixture under each
   (`tests/data/stan_bradley_terry`, `-m slow`).
 - `declarations.Loading`: a grouped spread whose values may be negative, each group's signed weight on a shared
@@ -340,7 +340,7 @@ from epistemetry.models.lgm import Design
 tree = Tree(name="arm", source="arm", parent=(("cap90", "old_kernel"), ("cap99", "cap90")))
 d = Declarations(attributes=(Categorical(name="arm", absent=NotApplicable()),), implications=(tree,), nestings=(),
                  factors=tuple(Factor(name=a, parts=(Part(attribute=a, kernel=Identity()),),
-                                      spread=Spread(name="arm_sd" if k == 0 else "shift_sd"), centring=Raw())
+                                      spread=Spread(name="arm_sd" if k == 0 else "shift_sd"), centering=Raw())
                                for k, a in enumerate(tree.depths)),
                  fixed=(), covariates=())
 units = [Observation(levels={"arm": a}, covariates={}) for a in ("old_kernel", "cap90", "cap99", "shipped")]
@@ -373,7 +373,7 @@ instrument on its own, and `pooled_by("judge", levels)` is each judge's fixed te
 deviation from it, so a judge's instruments borrow from each other as far as they agree. Every prior is stated in
 `Priors(instruments, quality, spreads)`, the instrument terms' in `InstrumentPriors`, the judges' spreads an
 `InstrumentSpreads` Strategy (`PenalizedComplexitySpreads`, or `PooledSpreads` with one population per term and each
-level of its `by` attributes), and every optimiser setting in `models.laplace.Fitting`. `fit(data,
+level of its `by` attributes), and every optimizer setting in `models.laplace.Fitting`. `fit(data,
 priors=, fitting=)` is the mode, by Laplace over the latent model (`models.laplace`), always from cold: it ranks and
 chooses and states no interval. In between cold fits refit only the effects with `refit_parameters(data, held,
 fitting=)`, which holds `held`'s spreads and is exact given them.
@@ -478,7 +478,7 @@ functionals of the units (`docs/superpowers/specs/2026-10-11-decision-layer-desi
   evidence's own target, as every rule reads it; every target's risk
   is the mean of its `regret`), or `Observed(rules)` around any of them.
   `GittinsIndex` screens units by Weitzman's Pandora's-box index of each one's predictive draws.
-- **`calibrate`.** The structural core gives each functional a centre and a scale; its error *shape* comes from
+- **`calibrate`.** The structural core gives each functional a center and a scale; its error *shape* comes from
   data. `ErrorPool` and `RevisionPool` hold standardized errors and revisions from held-out groups, keyed by an
   opaque state with declared fallbacks, and `recalibrated_draws` feeds them to `value`. Its errors come from an
   `ErrorSource`: an `ErrorPool` draws each functional independently, and a `JointErrorPool` draws them coupled from
@@ -503,7 +503,7 @@ functionals of the units (`docs/superpowers/specs/2026-10-11-decision-layer-desi
   where they differ from the `Truth`: the calls made on the whole design, computed once (`Truth.of`) and passed to
   every replay compared on it, so every policy is judged against the same calls. Each `Run` carries its `Order` and
   records its decisions (`Decision`, recordable, so a run's ledger round-trips through JSON: the units seen, each arm's prefix then, the live arms, the step taken, and for
-  each arm a rule judged, the rule and the reading that decided it, from the policy's `Judgement`, so a verdict is
+  each arm a rule judged, the rule and the reading that decided it, from the policy's `Judgment`, so a verdict is
   re-derived from the record alone). Every draw is keyed by the order's seed and the draw's place (`stream`: decision
   k's, the calls'), so policies replayed on the same orders see the same random numbers, and a screen resumed in
   another process draws what it would have. A `DropRule` drops an arm at once on a unit,
@@ -577,7 +577,7 @@ through `value` and every target).
 ## viz: a belief's slice, drawn
 
 A figure is a small spec, not a page written by hand. `viz` cuts a belief over units into a table (each cell's
-posterior centre with an interval, along an x attribute, one line per series level, one panel per facet combination,
+posterior center with an interval, along an x attribute, one line per series level, one panel per facet combination,
 the observations as points) and draws that table as a self-contained HTML page or a vector figure for a paper, writing
 the table's CSV beside it so a write-up can cite the numbers
 (`docs/superpowers/specs/2026-11-01-belief-slices-and-plots.md`).
@@ -598,7 +598,7 @@ that varies) is refused, naming the attribute.
 | `Credible(level=0.95)` | the posterior of the unit's latent, $m \pm z\,s$ | where the cell's value is; it narrows as seeds accumulate |
 | `Predictive(level=0.95)` | the same plus one more draw's noise, $m \pm z\sqrt{s^2 + \sigma^2}$ | where a new seed would land; never narrower than the seed noise |
 | `Observed(level=0.95)` | a t interval over the unit's own observations (none with one, said so in the table) | the honest version of a range over seeds, for a source of data only |
-| `Estimated(level=0.95)` | an estimate $\pm z\,\text{se}$, from a source whose `belief` is `Estimates(centre=, se=)` | a Monte Carlo value's error (a candidate's value of information), not a belief's |
+| `Estimated(level=0.95)` | an estimate $\pm z\,\text{se}$, from a source whose `belief` is `Estimates(center=, se=)` | a Monte Carlo value's error (a candidate's value of information), not a belief's |
 
 Each interval admits only its own reading (`Credible` and `Predictive` a belief, `Estimated` the `Estimates`,
 `Observed` any), and a mismatch is refused naming both.
@@ -606,20 +606,20 @@ Each interval admits only its own reading (`Credible` and `Predictive` a belief,
 A cell with one seed still has a credible interval (what the model borrows for it), and the distance between the
 points and the band shows where the model leans on borrowing. A non-Gaussian belief's interval is its draws'
 quantiles. **The display transform is required too** (`IDENTITY` names none): a `Display(name=, transform=)` carries
-the centre, the ends and the points from the model's scale to the reader's (an arcsine square root's inverse to a
+the center, the ends and the points from the model's scale to the reader's (an arcsine square root's inverse to a
 percent). It must be monotone over the values it carries, or it is refused; the line is then the posterior *median*
 on the display scale, which the table's header says, with the transform's name.
 
 **The x axis** is `Log2` or `Linear` for a number, `Ordinal(attribute=, order=)` for levels in an order (each at its
 place, one apart, a line through them), `Nominal(attribute=, order=)` for levels with none (items, presets: no line
 between them, drawn down the page as a forest, the series side by side), or `Sorted(attribute=, descending=)`, a
-nominal axis in the order of the table's own centres (one panel and one line per level, or refused). `order` is
+nominal axis in the order of the table's own centers (one panel and one line per level, or refused). `order` is
 optional (the levels' natural order when left out), and a level outside a given one is refused; the table's header
 records the order it placed.
 
-Colours follow the series level, never its rank, from one fixed eight-colour palette (light and dark, validated for
-colour-blind separation of adjacent pairs): a level keeps its colour across panels and filters, a ninth series is
-refused (facet or filter), and references (`references=("chance",)`) are drawn grey and dashed outside the palette.
+Colors follow the series level, never its rank, from one fixed eight-color palette (light and dark, validated for
+color-blind separation of adjacent pairs): a level keeps its color across panels and filters, a ninth series is
+refused (facet or filter), and references (`references=("chance",)`) are drawn gray and dashed outside the palette.
 
 **The verb.** One schema per figure, one parser, three spellings; a spec names its figure (`figure: slice` here,
 `calibration` below: required, never defaulted), the output's suffix picks the renderer (`.html` the page, `.pdf` or
@@ -658,7 +658,7 @@ table = viz.plot(source, x=Log2(attribute="size"), series="arm", facets=["venue"
                  interval=Credible(level=0.95), display=percent, out="curves.html")
 ```
 
-What a spelling may leave out is only what changes no number: the series' order (it fixes only which colour a level
+What a spelling may leave out is only what changes no number: the series' order (it fixes only which color a level
 gets), the references, the title and y label, and the facets and filters (leaving one out that mattered makes two units
 share a cell, which is refused). A flag replaces its field of a saved spec, `--where` attribute by attribute. The YAML
 spelling and `.pdf`/`.svg` output need the `viz` extra (`pip install 'epistemetry[viz]'`); the slice, the HTML page and
@@ -730,7 +730,7 @@ On the command line a rule is its record as JSON, `--rule '{"type": "epistemetry
 (repeating), revived by `epistemetry.stats.records.revive`, so the module defining it must be imported (a source
 module that runs the rules has). The table (`viz.CalibrationTable`, written by `viz.write_csv`) holds a row per
 observation (its panel, series, x, order, batch, value, predictive moments, measurement variance, z, PIT interval, the
-view's centre and ends on the display scale, its label and the rules marking it), the running rms per panel with its
+view's center and ends on the display scale, its label and the rules marking it), the running rms per panel with its
 window, the PIT's bins and the reliability groups (each with its edges, count and band), and in its header the view,
 the display, how each predictive was read, and each rule's record.
 
@@ -835,6 +835,6 @@ GeoffChurch/REU_Slum_Optimization is public; a consumer, consumer, a consumer, a
 tooling and notes are not, so a document cited in one of them cannot be followed from here. Every claim
 in this repository states its own numbers, and no code or test here reads anything from those projects.
 
-## Licence
+## License
 
 MIT; see `LICENSE`.
