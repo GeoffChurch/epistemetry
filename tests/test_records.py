@@ -30,7 +30,7 @@ from epistemetry.models import laplace, posterior
 from epistemetry.models.laplace import Dense, EliminateSmallBlocks, Fitting, Newton, Optimizer
 from epistemetry.models import spread_priors
 from epistemetry.models.spread_priors import JointDivision, PenalizedComplexity, Pooled, SpreadGroup, Treatments
-from epistemetry.ratings import pairwise
+from epistemetry.ratings import lfo, pairwise
 from epistemetry._shape import Float
 from epistemetry._values import ByValue
 from epistemetry.stats.belief import FactoredGaussian, LinearGaussian, Representation
@@ -138,6 +138,7 @@ EXAMPLES: tuple[Recordable, ...] = (
     posterior.NonCentered(), posterior.PartiallyCentered(fitting=FITTING),
     posterior.Sampling(chains=4, warmup=1000, draws=1000, target_accept=0.9, max_depth=10,
                        parametrization=posterior.PartiallyCentered(fitting=FITTING)),
+    lfo.AboveKHat(threshold=0.7), lfo.Always(),
 )
 
 
@@ -325,7 +326,7 @@ def _dataclasses(module: ModuleType) -> set[type]:
 
 
 @pytest.mark.parametrize("module", [decide, escalate, replay, schedule, screen, spread_priors, pairwise, laplace,
-                                    posterior],
+                                    posterior, lfo],
                          ids=lambda m: m.__name__)
 def test_every_configuration_class_is_recordable_with_an_example(module: ModuleType) -> None:
     """Each dataclass is classed here, so a new one is a decision: configuration (recordable, with an example above),
