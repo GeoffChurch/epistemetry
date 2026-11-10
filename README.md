@@ -117,11 +117,17 @@ signature.
 
 ### What is measured, and what is not
 
-**Earned.** The REAL/ARTIFACT/SPLIT acceptance battery (three named corruption scenarios with
-pre-registered AUC bands) passed when leave-one-out became the default: REAL 0.9964, ARTIFACT
-0.5164, SPLIT-top 0.9922, each inside its band. It ran on a panel outside this repo, and nothing
-here runs it yet (#31). The conflict axis reads 0.992 on a designed 50/50 split and 0.00 on
-synthetic unanimity.
+**Earned.** A consumer certifies `panel` on its own 14-embedder panel with an injection battery:
+three corruptions in 3% of cells, each a reference vector swapped for another concept's. The
+consensus score detects REAL, made in every embedder (AUC 0.9964, band ≥ 0.990); filters ARTIFACT,
+made in one embedder (0.5164, band 0.50 ± 0.08); and the conflict catches SPLIT, made in half of
+them (0.9922, band ≥ 0.95). Those numbers need that panel. What they rest on is checked here
+(`tests/test_panel_battery.py`): a swapped reference ranks first or second among its frame's cells,
+and on exact panels a lone frame below half the weight cannot move the score, every frame agreeing
+moves it by the full amount, and a panel split in half is conflict while the lower median abstains.
+`experiments/panel_battery.py` runs the battery on simulated panels: ARTIFACT's filtering weakens
+with fewer embedders (AUC 0.51 at 14, up to 0.69 on a bad seed at 6), and conflict also reads REAL
+(0.96), since a unanimous error is not unanimous in size.
 
 **Earned, and stated by the caller: how many instruments a panel really has.** Correlated
 instruments are not independent evidence: on a 14-embedder panel the effective count is **7.35** of
@@ -146,7 +152,8 @@ Opinion reads back corrected.
    large-panel target at Spearman 0.693 against the self-inclusive form's 0.465 at F=5; this one
    is self-inclusive and has not been measured.
 
-The numbers in this section were measured on panels outside this repo (#31).
+The redundancy figures in this section (7.35 of 14, the slopes, the gate) and the held-out
+reliability test were measured on that consumer's panel.
 
 **Prior art.** The panel-discrepancy engine is a re-assembly of RSA noise ceilings, multi-view
 outlier detection's attribute/class taxonomy, Dawid–Skene reliability estimation, and outlier
