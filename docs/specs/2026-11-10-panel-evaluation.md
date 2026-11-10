@@ -1,6 +1,6 @@
 # Evaluating the panel pipeline: which of its choices survive, and as what
 
-Status: in progress; steps 1 and 2 done.
+Status: in progress; steps 1 to 3 done.
 Issues: #29 (the reliability weight), #30 (`coembedding_em`), both answered by this evaluation.
 
 ## Why
@@ -70,12 +70,16 @@ The battery's artifact is made in the most reliable embedder, the hardest case f
 
 ## Decision rule, stated before running
 
-- A variant stays if it is Pareto-optimal on some metric in some regime, with the seeds' 95% interval separating it from every variant that beats it elsewhere.
-- A variant beaten on every metric in every regime, and tied on none, is deleted, and its numbers go to the wiki's dead-end record so it is not proposed again.
-- The plug-in stays beside `panel_fit` if it wins anywhere, cost included; otherwise `panel_fit` replaces it.
+- A variant is kept unless it is significantly worse, both statistically (the seeds' 95% interval) and in effect, and the evaluation errs on the side of keeping: even a bad arm may be salvageable.
+- Parsimony, a method's elegance and simplicity, is an axis of its own that no number measures, so there is no materiality margin, and a simpler arm is never dominated by a more elaborate one on the measured metrics alone.
+- Deleting a variant needs the user; a deleted variant's numbers go to the wiki's dead-end record so it is not proposed again.
+- `frontier` reports the cells where each arm is undominated on the measured metrics: information for that decision, not a deletion rule.
+- The plug-in and `panel_fit` are compared under the same rule; neither replaces the other on the measured metrics alone.
 - Survivors become required Strategies on `consensus_anomaly` and the fiber aggregators, with no library default.
   Presets, one per operating point a user has (for example robust-and-cheap, efficient, model-based), are whole combinations, documented with what each optimizes and gives up.
 - `coembedding_em(iters > 0)` (#30) is one weight arm under the same rule.
+
+This rule replaces the one first stated here (an arm beaten on every metric and tied on none deleted), after step 2 showed what it does; the ruling is the user's.
 
 ## Order of work
 
@@ -119,16 +123,69 @@ Each axis, as the paired difference between two arms that differ only in it, ave
 - **Oracle weights are a ceiling on detection only.**
   Precision weights from the true reliability make the best embedder a dictator, so its artifact leaks (AUC about 0.96) and conflict is zero on small panels; on detection the estimated weights come within about 0.01 of them.
 
-**The decision rule as written keeps almost everything.**
+**The decision rule as first written keeps almost everything.**
 `frontier` implements it (paired by seed, an arm dominated when another is significantly better on some metric and significantly worse on none, cost included): 19 of 24 candidates survive somewhere at 100 seeds.
 More seeds keep more, not fewer: with power, every real difference turns significant, and two arms that differ trade off on one of six metrics.
 Treating differences below a margin δ as ties leaves 17, 16 and 14 of 24 at δ = 0.01, 0.02 and 0.03.
 At every margin, every value of every axis survives somewhere; what is dominated are combinations, chiefly the mean with raw scores and co-embedding with the mean.
 So the rule settles which axes are Strategies (all four) but cannot choose presets: those follow from operating points, below.
+The user has since ruled out a margin: parsimony is an unquantified axis of its own, so no δ can stand for it, and an arm is kept unless it is significantly worse statistically and in effect (the decision rule, above).
+No arm is deleted on these numbers.
+
+## Step 3: `panel_fit`
+
+`experiments/panel_evaluation.py --sizes 3 6 14 --seeds 100 --workers 24`, with one BLAS thread per worker (30 minutes), adds `models.panel_fit` fitted to the relational scorer's per-cell scores: an embedders × cells panel of 480 items, each scenario's panel fitted on its own.
+Its configuration is stated in the experiment: contamination and item difficulty on, the scores declared bounded below at 0 (`two_way_spike` is a positive part, about 60% of its scores exactly 0), one data start, the information criterion for the residual factor, 500 iterations at tolerance 10⁻⁶.
+Three kinds of arm:
+`panel_fit/rank0`, the quality's posterior mean as the score, with no conflict;
+`panel_fit/rank1`, with one residual factor, for conflict;
+and `panel_fit`'s fitted reliability as a plug-in weight, one per embedder for every language (a fit per language would have 40 items), across both scales and locations.
+The step-2 arms' numbers are unchanged, metric for metric, on every panel, and so is their frontier.
+Coverage (metric 6) is not measured: the mode's verdict gives no interval (`NotCalibrated`), and the simulator has no truth on the quality's scale.
+
+What the fits did:
+
+- **None raised**, of 6,000 fits at each rank.
+- **Conflict was never identified.**
+  The information criterion found the residual factor unsupported on every panel, so `panel_fit/rank1` gives no conflict anywhere, and its scores are the rank-0 fit's at twice the cost.
+  Held-out items, tried on a few split panels, called it identified on six embedders with gains of 0.00 to 0.23 nats: 14 split cells in 480 are too few for a persistent axis.
+- **Many fits did not converge** in 500 iterations: of each cell's 500 scenario fits, 79 to 100% on three embedders, 39 to 71% on six, 7 to 54% on fourteen.
+- **On a panel with no common signal the quality factor vanishes.**
+  On artifact-only panels of three and six embedders, and on most three-embedder panels, the loadings shrink toward 0 without limit (reliabilities 10⁻³¹¹ to 10⁻⁵⁵ after 500 iterations), which is why those fits do not converge.
+  The scores shrink with them (spread as small as 10⁻¹⁵⁵) but still rank the cells, along the direction the loadings vanish in; the verdict flags none of it.
+  The plug-in reads such reliabilities as no weight (its floor, a total weight of 10⁻⁹), so the `panel_fit` weight gives no score there: on every three-embedder panel in some scenario, on 58 to 99 of 100 six-embedder panels, and on 0 to 11 of fourteen.
+  Its metrics are over the panels where it gives one, so on three and six embedders they describe the panels where the fit found a factor.
+- Read as exact (no bound declared), every panel tried raised in the posterior's Cholesky (the point mass at 0, as WMT22's MaTESe did), so `UndeclaredStart`, which begins with that fit, was not run.
+
+Cost per scenario panel: the relational scorer 0.02 to 0.10 s; the rank-0 fit 1.8 to 3.7 s, 20 to 150 times as much; the rank-1 fit 3.7 to 8.2 s.
+
+Paired differences, averaged over the cells where both arms give the metric on at least ten panels, with the range over cells (positive: the first is better):
+
+| comparison | detection | worst-case artifact | random artifact | conflict | efficiency |
+|---|---|---|---|---|---|
+| `panel_fit/rank0` vs `r²`/percentile/median | −0.007 [−0.038, +0.007] | +0.031 [−0.082, +0.173] | −0.036 [−0.090, −0.006] | not given | −0.011 [−0.092, +0.037] |
+| `panel_fit/rank0` vs uniform/raw/median | +0.027 [−0.001, +0.064] | −0.113 [−0.209, −0.038] | −0.078 [−0.131, −0.035] | not given | +0.050 [−0.014, +0.123] |
+| `panel_fit` weight vs `r²` weight (percentile, median) | −0.010 [−0.045, +0.001], 11 cells | +0.036 [−0.001, +0.090], 5 cells | +0.002 [−0.023, +0.033], 8 cells | −0.313 [−0.384, −0.233], 8 cells | −0.009 [−0.064, +0.010], 9 cells |
+
+- **`panel_fit/rank0` detects and ranks sizes about as well as the reliability-weighted plug-in**, better than uniform weights, and worse on three embedders (−0.038 detection and −0.092 efficiency against `r²` with one blind among three).
+- **On an artifact in the best embedder it is the better of the two on three embedders of unequal quality** (+0.16 to +0.17 against `r²`/percentile) and with one excellent among six (+0.10), and worse on homogeneous panels (−0.08); worse than uniform weights everywhere.
+  On three embedders that advantage comes from fits whose loadings vanished.
+- **A typical artifact gets through it more than through either plug-in arm**, in every cell (−0.006 to −0.131): contamination does not filter a lone embedder's spike as well as the median.
+- **It gives no conflict** on these panels, at 20 to 150 times the cost.
+- **Its reliability is a weaker weight than `r²`.**
+  It recovers the true ranking of the embedders only on fourteen, and on six with a spread or a blind one (Spearman 0.66 to 0.87, against 0.94 to 0.96 for `r²`), and not at all on three.
+  As a weight it is within 0.01 of `r²` on detection on average (−0.045 with one excellent among three), filters a worst-case artifact better on fourteen embedders of unequal quality (+0.04 to +0.09), and reads conflict worse wherever both give it (−0.23 to −0.38 on the percentile scale).
+  It is fitted to each scenario's panel, the cell being judged included; on a split panel that plausibly makes the flagged half the quality and concentrates the weight on it, a reading not checked here.
+- **The frontier:** `panel_fit/rank0` is undominated in 3 cells (one excellent among six, one blind among three and among six), `panel_fit/rank1` in none (rank 0's scores at half the cost), and the `panel_fit` weight in 1 to 3 cells per scale and location, all on fourteen embedders.
+  Under the decision rule none is deleted.
+
+Found in `panel_fit`, reported and not fixed in this step:
+
+- a quality factor that vanishes is not reported as such: the reliabilities go to 0 and the scores to 10⁻¹⁵⁵ with no `NotIdentified`, and the EM runs to its cap;
+- scores with a point mass, read as exact, raise in the posterior's Cholesky rather than being refused or flagged, and `UndeclaredStart` passes the raise on, so a fit with both starts fails on any zero-inflated panel even where the data start alone succeeds.
 
 ## Questions step 2 leaves for step 5
 
-- **A materiality margin.** Whether the frontier rule should treat differences below some δ as ties, and which δ; it changes which combinations are offered, not which axes exist.
 - **One dial or named weights.** Uniform, `r²` and precision are three points on one axis of how far the panel trusts its best instrument; a single concentration parameter may describe it better than three Strategies.
 - **Presets, as operating points:** one that reads conflict as disagreement and uses the reliable instruments (`r²`, percentile, median); one that survives its best instrument failing (uniform, raw, median, or co-embedding on small panels); whether an efficiency-first preset earns a place once `panel_fit` is in the table.
 

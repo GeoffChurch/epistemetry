@@ -1,5 +1,5 @@
 """The panel pipeline's choices as arms on simulated panels with known quality (docs/specs/2026-11-10-panel-evaluation.md,
-step 2: the plug-in's arms, prototyped here so a dominated arm never reaches the library).
+steps 2 and 3: the plug-in's arms, prototyped here so a dominated arm never reaches the library, and `models.panel_fit`).
 
 Panels are `tests.panel_sim`'s, one per (regime, panel size, seed). Four corruptions are made on each, every one into
 `frac` of the cells, each re-scored from scratch:
@@ -17,8 +17,30 @@ of the scaled scores. Scorers: `relational` (`anomaly_from_stack`, today's) and 
 `--em-iters` iterations and the geometry's rank, #30). Weights, per (embedder, language): `uniform`; `plugin`, today's
 `(1 - nf)^2`; `precision`, the factor model's `r / (1 - r^2)` with `r = 1 - nf` clipped to [0, 0.99] (a weight of at most 50); and two oracles from the true
 reliability `t`, `oracle_r2` (`t^2`) and `oracle_precision` (`t / (1 - t^2)`), ceilings rather than candidates.
+A further weight, `panel_fit`, is each embedder's fitted reliability (`PanelVerdict.reliability`, its R^2 against the
+quality) from the rank-0 `panel_fit` of the relational scores, the same for every language (a per-language fit would
+have 40 items); an instrument the fit's `CleanSupport` finds not identified gets weight 0. It is run with the
+relational scorer only, whose scores it is fitted to.
 Every combination of the four is an arm. Scales: `raw` (each embedder's robust z) and `percentile` (each score's rank among its embedder's cells). Locations:
 `median` (the weighted lower median, today's) and `mean`.
+
+The model arms, `panel_fit/rank0` and `panel_fit/rank1`, fit `models.panel_fit` to the relational scorer's per-cell
+scores, an embedders x cells panel (items are the L x C cells), each scenario's panel on its own: the score is the
+verdict's posterior mean of the quality, the conflict (rank 1 only) its weight on the residual factor, `None` where the
+rule (`IDENTIFICATION`) finds the factor unsupported. Its configuration is `FIT`, below: contamination and item
+difficulty both on (an artifact is a contaminated cell; a concept every embedder finds hard is a difficult item), the
+scores declared bounded below at 0 (`two_way_spike` is a positive part, and about 60% of its scores are exactly 0), the
+residual factor judged by the information criterion (no refits; held-out items cost ten more fits a panel). Each fit
+that raises is counted in its row (`failed`) and its metrics are `None`; each that stops at its iteration cap without
+meeting its tolerance is counted (`unconverged`), its verdict used as it stands. Coverage (the spec's metric 6) is not
+measured: the mode's verdict gives no interval (`NotCalibrated`), and the simulator has no truth on the quality's scale.
+Read as exact (no bound declared), every panel tried raised in the posterior's Cholesky (the point mass at 0), so
+`UndeclaredStart`, which begins with that fit, is not run either.
+
+A score with no variation over the cells (a fit collapsed to zero loadings, or a weight that vanishes for every frame)
+ranks nothing: its AUCs and efficiency are `None`, and the scenarios it happened on are listed in its row
+(`degenerate`), for every arm alike; so is a conflict NaN on every cell (no weight anywhere), and a recovery from
+weights that do not vary.
 
 Metrics, each per panel:
 
@@ -26,17 +48,18 @@ Metrics, each per panel:
 - `detection`: AUC of the score on `real`'s cells;
 - `artifact`, `artifact_random`: AUC of the score on that corruption's cells (0.5 is filtered);
 - `conflict`: AUC of the conflict separating `split`'s cells from `real`'s (high is disagreement, not size);
-- `seconds`: the scorer's wall time per panel (each worker scores one panel at a time, so workers contend only for
-  memory bandwidth); the reductions' cost is negligible beside it;
+- `seconds`: the arm's wall time per scenario panel, the scorer's plus, for a model arm or the `panel_fit` weight,
+  the fit's (each worker runs one panel at a time; run with one BLAS thread per worker, as below, so the workers do
+  not oversubscribe the cores); the reductions' cost is negligible beside it;
 - `efficiency`: Spearman correlation of the score with the true size over `graded`'s corrupted cells (detection already
   separates them from the clean ones).
 
 The arm `relational/plugin/raw/median` is checked against `consensus_anomaly` exactly on every panel. Results go to
 `--out` as one JSON row per (regime, size, seed, arm). Printed: each metric's mean and 95% interval over seeds, then
-`frontier`'s verdict, each candidate arm's undominated cells.
+`frontier`'s report, each candidate arm's undominated cells.
 
-    PYTHONPATH=. .venv/bin/python experiments/panel_evaluation.py --sizes 3 6 14 --seeds 100 --workers 24 \\
-        --out panel_evaluation.json
+    OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 PYTHONPATH=. .venv/bin/python \\
+        experiments/panel_evaluation.py --sizes 3 6 14 --seeds 100 --workers 24 --out panel_evaluation.json
 """
 from __future__ import annotations
 
@@ -46,7 +69,7 @@ import json
 import time
 from collections.abc import Callable, Sequence
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 
 import numpy as np
 from scipy.stats import rankdata, spearmanr
@@ -62,7 +85,19 @@ from epistemetry.panel import (
     frame_reliability,
     weighted_quantile,
 )
-from tests.panel_sim import Blind, Geometry, Homogeneous, OneExcellent, Panel, Regime, Spread, corrupt, draw
+import epistemetry.models.panel_fit as pf
+from tests.panel_sim import (
+    Blind,
+    Corrupted,
+    Geometry,
+    Homogeneous,
+    OneExcellent,
+    Panel,
+    Regime,
+    Spread,
+    corrupt,
+    draw,
+)
 
 GEOMETRY = Geometry(languages=12, concepts=40, dim=16, rank=8, language_noise=0.3)
 #: The spec's regimes, each embedder's noise and so its true reliability (noise 0.2 is 0.98, 0.7 is 0.80, 1.0 is 0.64,
@@ -74,13 +109,17 @@ REGIMES: dict[str, Callable[[int], Regime]] = {
     "blind": lambda F: Blind(count=1 if F <= 3 else 2, low=0.2, high=1.0, blind=50.0),
 }
 WEIGHTS = ("uniform", "plugin", "precision", "oracle_r2", "oracle_precision")
+#: The weights the relational scorer alone is run with: `panel_fit` is fitted to its scores.
+RELATIONAL_WEIGHTS = ("panel_fit",)
 SCALES = ("raw", "percentile")
 LOCATIONS = ("median", "mean")
 SCENARIOS = ("real", "artifact", "split", "graded", "artifact_random")
 
 
 @dataclass(frozen=True, kw_only=True)
-class Arm:
+class Reduction:
+    """A plug-in arm: a scorer's per-frame scores, weighted, scaled and reduced across frames."""
+
     scorer: str
     weight: str
     scale: str
@@ -90,13 +129,51 @@ class Arm:
     def name(self) -> str:
         return f"{self.scorer}/{self.weight}/{self.scale}/{self.location}"
 
+    @property
+    def oracle(self) -> bool:
+        return self.weight.startswith("oracle")
 
+
+@dataclass(frozen=True, kw_only=True)
+class Fitted:
+    """A model arm: `panel_fit` of residual rank `rank` on the relational scorer's per-cell scores."""
+
+    rank: int
+
+    @property
+    def name(self) -> str:
+        return f"panel_fit/rank{self.rank}"
+
+    @property
+    def oracle(self) -> bool:
+        return False
+
+
+Arm = Reduction | Fitted
 SCORERS = ("relational", "coembedding")
+TODAY = Reduction(scorer="relational", weight="plugin", scale="raw", location="median")
+
+#: The model arms' configuration, the experiment's edge: every result-changing setting of `panel_fit` stated here.
+#: Contamination and difficulty at `tests/test_panel_fit.py`'s starts; one deterministic start (the scores' lower
+#: bound makes the undeclared start a second, costlier one, not run here); the tests' clean-support share.
+NO_FAMILIES = pf.Families(members=())
+NOISE = pf.TwoWayContamination(start_rate=0.05, start_spread=1.0)
+DIFFICULTY = pf.ItemDifficulty(start_spread=0.5)
+SCALE = pf.ScoreScale(lower=0.0, upper=None, resolution=0.0)
+IDENTIFICATION = pf.InformationCriterion()
+STARTS = (pf.DataStart(),)
+SUPPORT = pf.CleanSupport(clean_share=0.05)
+MAX_ITERATIONS = 500
+TOLERANCE = 1e-6
+LEVEL = 0.9          # recorded with the verdict; the mode gives no interval, so it changes nothing read here
 
 
 def arms() -> list[Arm]:
-    return [Arm(scorer=sc, weight=w, scale=s, location=loc)
-            for sc, w, s, loc in itertools.product(SCORERS, WEIGHTS, SCALES, LOCATIONS)]
+    plug_in: list[Arm] = [Reduction(scorer=sc, weight=w, scale=s, location=loc)
+                          for sc, w, s, loc in itertools.product(SCORERS, WEIGHTS, SCALES, LOCATIONS)]
+    fitted_weight: list[Arm] = [Reduction(scorer="relational", weight=w, scale=s, location=loc)
+                                for w, s, loc in itertools.product(RELATIONAL_WEIGHTS, SCALES, LOCATIONS)]
+    return plug_in + fitted_weight + [Fitted(rank=0), Fitted(rank=1)]
 
 
 def _auc(score: np.ndarray, positive: np.ndarray, negative: np.ndarray) -> float:
@@ -115,9 +192,13 @@ def _scored(embeddings: Sequence[np.ndarray], scorer: str, em_iters: int) -> lis
                            rank=GEOMETRY.rank, iters=em_iters, scope=AUDITING) for G in embeddings]
 
 
-def _weights(kind: str, results: list[AnomalyResult], panel: Panel) -> np.ndarray:
+def _weights(kind: str, results: list[AnomalyResult], panel: Panel, fitted: _Fit | None) -> np.ndarray:
     """(F, L) the weight of each embedder's scores for each language."""
     nf = np.stack([r.noise_floor for r in results])
+    if kind == "panel_fit":
+        if fitted is None:
+            raise ValueError("the panel_fit weight needs the scenario's rank-0 fit")
+        return np.broadcast_to(np.nan_to_num(fitted.reliability, nan=0.0)[:, None], nf.shape).copy()
     if kind == "uniform":
         return np.ones_like(nf)
     if kind == "plugin":
@@ -158,6 +239,66 @@ def _reduced(location: str, S: np.ndarray, W: np.ndarray) -> tuple[np.ndarray, n
     return np.where(keep, score, np.nan), np.where(keep, conflict, np.nan)
 
 
+@dataclass(frozen=True, kw_only=True, eq=False)
+class _Fit:
+    """One scenario's `panel_fit` readouts, each (L, C) on the cells, or the reason it failed."""
+
+    score: np.ndarray
+    conflict: np.ndarray | None      # None: rank 0, or the residual factor not identified
+    reliability: np.ndarray          # (F,), NaN for an instrument not identified
+    seconds: float
+    converged: bool
+
+
+def _fit(results: list[AnomalyResult], rank: int) -> _Fit | str:
+    """`panel_fit` of rank `rank` on the relational scores, and its rank-0 nested fit; or why it raised."""
+    S = np.stack([r.score.ravel() for r in results])
+    shape = results[0].score.shape
+    start = time.perf_counter()
+    try:
+        panel = pf.Panel.of(scores=S, covariates=np.zeros((S.shape[1], 0)), scales=(SCALE,) * len(S))
+        model = pf.Model(residual=rank, families=NO_FAMILIES, noise=NOISE, difficulty=DIFFICULTY)
+        fitted = pf.fit(panel, model=model, orientation=pf.LoadingsSumPositive(), identification=IDENTIFICATION,
+                        starts=STARTS, support=SUPPORT, max_iterations=MAX_ITERATIONS, tolerance=TOLERANCE)
+        v = fitted.verdict(level=LEVEL)
+    except (np.linalg.LinAlgError, ValueError, FloatingPointError) as e:
+        return f"{type(e).__name__}: {e}"
+    conflict = None if isinstance(v.conflict, pf.NotIdentified) else v.conflict.reshape(shape)
+    return _Fit(score=v.score.reshape(shape), conflict=conflict, reliability=v.reliability,
+                seconds=time.perf_counter() - start, converged=fitted.selected.record.converged)
+
+
+def _constant(score: np.ndarray) -> bool:
+    """A score with no variation over the cells (or none at all, every cell NaN) ranks nothing: its AUCs are undefined,
+    not 0.5, which the artifact metric would read as perfect filtering."""
+    finite = score[~np.isnan(score)]
+    return len(finite) == 0 or bool(np.ptp(finite) == 0)
+
+
+def _metrics(out: dict[str, dict[str, np.ndarray | None]], bad: dict[str, Corrupted]) -> dict[str, float | None]:
+    real, split = bad["real"].mask, bad["split"].mask
+    sc = {s: out[s]["score"] for s in SCENARIOS}
+    cr, cs = out["real"]["conflict"], out["split"]["conflict"]
+    graded = bad["graded"].mask
+
+    def auc(s: str) -> float | None:
+        x = sc[s]
+        return None if x is None or _constant(x) else _auc(x, bad[s].mask, ~bad[s].mask)
+
+    g = sc["graded"]
+    return {
+        "detection": auc("real"),
+        "artifact": auc("artifact"),
+        "artifact_random": auc("artifact_random"),
+        "conflict": (None if cr is None or cs is None or np.isnan(cr).all() or np.isnan(cs).all() else
+                     _auc(np.concatenate([cs[split], cr[real]]),
+                          np.r_[np.ones(split.sum(), bool), np.zeros(real.sum(), bool)],
+                          np.r_[np.zeros(split.sum(), bool), np.ones(real.sum(), bool)])),
+        "efficiency": (None if g is None or _constant(g) else
+                       float(spearmanr(np.nan_to_num(g, nan=-np.inf)[graded], bad["graded"].size[graded]).statistic)),
+    }
+
+
 def _one(job: tuple[str, int, int, float, int]) -> list[dict[str, object]]:
     regime, F, seed, frac, em_iters = job
     rng = np.random.default_rng([seed, F, list(REGIMES).index(regime)])
@@ -170,40 +311,68 @@ def _one(job: tuple[str, int, int, float, int]) -> list[dict[str, object]]:
     rows: list[dict[str, object]] = []
     by_scorer: dict[str, dict[str, list[AnomalyResult]]] = {}
     seconds: dict[str, float] = {}
-    for arm in arms():
-        if arm.scorer not in by_scorer:
+    fits: dict[int, dict[str, _Fit | str]] = {}
+
+    def scored(scorer: str) -> dict[str, list[AnomalyResult]]:
+        if scorer not in by_scorer:
             start = time.perf_counter()
-            by_scorer[arm.scorer] = {s: _scored(bad[s].embeddings, arm.scorer, em_iters) for s in SCENARIOS}
-            seconds[arm.scorer] = (time.perf_counter() - start) / len(SCENARIOS)
-        out: dict[str, dict[str, np.ndarray]] = {}
+            by_scorer[scorer] = {s: _scored(bad[s].embeddings, scorer, em_iters) for s in SCENARIOS}
+            seconds[scorer] = (time.perf_counter() - start) / len(SCENARIOS)
+        return by_scorer[scorer]
+
+    def fitted(rank: int) -> dict[str, _Fit | str]:
+        if rank not in fits:
+            fits[rank] = {s: _fit(scored("relational")[s], rank) for s in SCENARIOS}
+        return fits[rank]
+
+    for arm in arms():
+        out: dict[str, dict[str, np.ndarray | None]] = {}
+        failures: list[str] = []
+        fit_seconds: list[float] = []
+        unconverged = 0
         recovery = []
-        for s in SCENARIOS:
-            results = by_scorer[arm.scorer][s]
-            W = _weights(arm.weight, results, panel)
-            S = _scaled(arm.scale, np.stack([r.score for r in results]))
-            score, conflict = _reduced(arm.location, S, W)
-            out[s] = {"score": score, "conflict": conflict}
-            if arm.weight != "uniform":
-                recovery.append(spearmanr(W.ravel(), panel.true_reliability.ravel()).statistic)
-            if arm == Arm(scorer="relational", weight="plugin", scale="raw", location="median"):
-                v = consensus_anomaly([r.score for r in results], np.stack([r.noise_floor for r in results]),
-                                      counting=IndependentFrames())
-                assert np.array_equal(v.score, score, equal_nan=True), "the plug-in arm must be consensus_anomaly"
-                assert np.array_equal(v.conflict, conflict, equal_nan=True)
-        real, split = bad["real"].mask, bad["split"].mask
+        if isinstance(arm, Fitted):
+            for s, f in fitted(arm.rank).items():
+                if isinstance(f, str):
+                    failures.append(f"{s}: {f}")
+                    out[s] = {"score": None, "conflict": None}
+                    continue
+                fit_seconds.append(f.seconds)
+                unconverged += not f.converged
+                out[s] = {"score": f.score, "conflict": f.conflict}
+            scorer = "relational"
+        else:
+            scorer = arm.scorer
+            for s in SCENARIOS:
+                results = scored(arm.scorer)[s]
+                f0: _Fit | None = None
+                if arm.weight == "panel_fit":
+                    got = fitted(0)[s]
+                    if isinstance(got, str):
+                        failures.append(f"{s}: {got}")
+                        out[s] = {"score": None, "conflict": None}
+                        continue
+                    f0 = got
+                    fit_seconds.append(got.seconds)
+                    unconverged += not got.converged
+                W = _weights(arm.weight, results, panel, f0)
+                S = _scaled(arm.scale, np.stack([r.score for r in results]))
+                score, conflict = _reduced(arm.location, S, W)
+                out[s] = {"score": score, "conflict": conflict}
+                if arm.weight != "uniform" and np.ptp(W) > 0:
+                    recovery.append(spearmanr(W.ravel(), panel.true_reliability.ravel()).statistic)
+                if arm == TODAY:
+                    v = consensus_anomaly([r.score for r in results], np.stack([r.noise_floor for r in results]),
+                                          counting=IndependentFrames())
+                    assert np.array_equal(v.score, score, equal_nan=True), "the plug-in arm must be consensus_anomaly"
+                    assert np.array_equal(v.conflict, conflict, equal_nan=True)
         rows.append({
-            "regime": regime, "size": F, "seed": seed, "arm": arm.name, **asdict(arm),
-            "seconds": seconds[arm.scorer],
+            "regime": regime, "size": F, "seed": seed, "arm": arm.name, "scorer": scorer,
+            "seconds": seconds[scorer] + (float(np.mean(fit_seconds)) if fit_seconds else 0.0),
+            "failed": failures, "unconverged": unconverged,
+            "degenerate": [s for s in SCENARIOS if (x := out[s]["score"]) is not None and _constant(x)],
             "recovery": float(np.mean(recovery)) if recovery else None,
-            "detection": _auc(out["real"]["score"], real, ~real),
-            "artifact": _auc(out["artifact"]["score"], bad["artifact"].mask, ~bad["artifact"].mask),
-            "artifact_random": _auc(out["artifact_random"]["score"], bad["artifact_random"].mask,
-                                    ~bad["artifact_random"].mask),
-            "conflict": _auc(np.concatenate([out["split"]["conflict"][split], out["real"]["conflict"][real]]),
-                             np.r_[np.ones(split.sum(), bool), np.zeros(real.sum(), bool)],
-                             np.r_[np.zeros(split.sum(), bool), np.ones(real.sum(), bool)]),
-            "efficiency": float(spearmanr(np.nan_to_num(out["graded"]["score"], nan=-np.inf)[bad["graded"].mask],
-                                          bad["graded"].size[bad["graded"].mask]).statistic),
+            **_metrics(out, bad),
         })
     return rows
 
@@ -221,27 +390,38 @@ JUDGED: dict[str, Callable[[float], float]] = {
 }
 
 
+#: The fewest seeds on which two arms must both give a metric for `frontier` to compare them on it.
+MIN_PAIRED = 10
+
+
 def frontier(rows: list[dict[str, object]]) -> dict[str, list[tuple[str, int]]]:
     """For each candidate arm (oracles excluded), the (regime, size) cells where no other candidate dominates it.
 
     B dominates A in a cell when, paired by seed (every arm sees the same panels), B is significantly better on some
-    judged metric (the 95% interval of the paired difference excludes 0) and significantly worse on none. The spec's
-    rule: an arm dominated in every cell is deleted."""
-    candidates = [a.name for a in arms() if not a.weight.startswith("oracle")]
+    judged metric (the 95% interval of the paired difference excludes 0) and significantly worse on none. Information
+    for the spec's decision rule, not a deletion rule: parsimony is an axis no metric here measures, so an arm
+    dominated everywhere is kept unless the user deletes it. A metric an arm does not give on a panel (`None`: a model arm's
+    conflict where its residual factor is not identified, every metric of a fit that failed) is compared over the seeds
+    where both arms give it, and not at all where fewer than `MIN_PAIRED` do: an arm that gives no conflict is neither
+    better nor worse on it."""
+    candidates = [a.name for a in arms() if not a.oracle]
     cells = sorted({(str(r["regime"]), int(r["size"])) for r in rows},  # type: ignore[call-overload]
                    key=lambda k: (list(REGIMES).index(k[0]), k[1]))
+    seeds = 1 + max(int(r["seed"]) for r in rows)  # type: ignore[call-overload]
     table: dict[tuple[str, int, str], dict[str, np.ndarray]] = {}
     for r in rows:
         key = (str(r["regime"]), int(r["size"]), str(r["arm"]))  # type: ignore[call-overload]
-        table.setdefault(key, {m: [] for m in JUDGED})  # type: ignore[misc]
+        table.setdefault(key, {m: np.full(seeds, np.nan) for m in JUDGED})
         for m, orient in JUDGED.items():
-            table[key][m].append(orient(float(r[m])))  # type: ignore[arg-type, attr-defined]
-    for key in table:
-        for m in JUDGED:
-            table[key][m] = np.asarray(table[key][m])
+            value = r[m]
+            if value is not None:
+                table[key][m][int(r["seed"])] = orient(float(value))  # type: ignore[call-overload, arg-type]
 
     def better(b: str, a: str, cell: tuple[str, int], m: str) -> int:
         d = table[(*cell, b)][m] - table[(*cell, a)][m]
+        d = d[~np.isnan(d)]
+        if len(d) < MIN_PAIRED:
+            return 0
         half = 1.96 * d.std(ddof=1) / np.sqrt(len(d))
         return 1 if d.mean() - half > 0 else -1 if d.mean() + half < 0 else 0
 
@@ -269,7 +449,12 @@ def summary(rows: list[dict[str, object]]) -> None:
                     continue
                 half = 1.96 * x.std(ddof=1) / np.sqrt(len(x)) if len(x) > 1 else float("nan")
                 cells.append(f"{x.mean():>11.3f} ±{half:5.3f}")
-            print(f"{arm.name:44s}" + "".join(cells))
+            failed = sum(1 for r in here if r["failed"])
+            unconverged = sum(int(r["unconverged"]) for r in here)  # type: ignore[call-overload]
+            degenerate = sum(1 for r in here if r["degenerate"])
+            note = (f"  failed {failed} unconverged {unconverged} degenerate {degenerate}"
+                    if failed or unconverged or degenerate else "")
+            print(f"{arm.name:44s}" + "".join(cells) + note)
 
 
 def main() -> int:
