@@ -5,7 +5,9 @@ the data measure unevenly.
 A `HyperPrior` is a Strategy: it names the hyperparameters it reads, those whose density it states on the log scale
 (which the search must then move on the log scale, so the density is in the coordinates it maximizes over), and
 returns its log density with its gradient in the hyperparameters themselves, as every other piece of the objective
-does. It also places a member a fit has not seen.
+does. It has a name, what it is known by across models: one round's model may hold members of a group that the fit it
+reads (made under another model, with that group's prior of the same name) did not, and the fit's prior places them
+from every member the fit measured, whether or not this round's model declares them.
 
 `ExchangeableLogNormal` is a consumer's per-pair interaction spreads' prior (its `PairsByAxes`, which won its
 held-out check against one shared spread, 2026-11-10): each member's log sd normal about a shared log scale mu at a
@@ -19,7 +21,7 @@ mode search over the spreads alone can maximize.
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import NamedTuple, Protocol, runtime_checkable
 
@@ -39,6 +41,11 @@ class HyperPrior(Protocol):
     """A prior over some of a model's hyperparameters, added to the REML search's objective."""
 
     @property
+    def name(self) -> str:
+        """What it is known by across models: a fit's hyperprior of this name places this one's unseen members."""
+        ...
+
+    @property
     def hyperparameters(self) -> tuple[str, ...]:
         """The hyperparameters it reads."""
         ...
@@ -53,9 +60,10 @@ class HyperPrior(Protocol):
         `hyperparameters`, each in the hyperparameter itself (not its log)."""
         ...
 
-    def placed(self, theta: Mapping[str, float]) -> dict[str, float]:
-        """A value for each of `hyperparameters` that `theta` (a fit's) does not hold, from those it does: where the
-        prior puts a member given the others. Plugged in, not integrated over."""
+    def placed(self, theta: Mapping[str, float], *, members: Sequence[str]) -> dict[str, float]:
+        """A value for each of `members`, members of this prior in another model that `theta` (a fit under this one)
+        does not hold, from the members this one holds there: where the prior puts a member given the fitted ones.
+        Plugged in, not integrated over."""
         ...
 
 
@@ -63,9 +71,11 @@ class HyperPrior(Protocol):
 class ExchangeableLogNormal(Recordable, namespace="epistemetry"):
     """The members' log sds exchangeable: each N(mu, tau^2) about a shared mu, mu flat and integrated out (the module's
     density). `tau` is how far the members may part a priori: at 1, a member within a factor of e of their geometric
-    mean at one sd. Every member is searched on the log scale. A member a fit does not hold is placed at the fitted
-    members' geometric mean, the shared scale's estimate under its flat prior."""
+    mean at one sd. Every member is searched on the log scale. A member a fit does not hold is placed at the geometric
+    mean of every member the fit holds, the shared scale's estimate under its flat prior. `name` is the group's across
+    models (consumer's pair spreads, whichever pairs a round declares)."""
 
+    name: str
     spreads: tuple[str, ...]
     tau: float
 
@@ -103,12 +113,14 @@ class ExchangeableLogNormal(Recordable, namespace="epistemetry"):
         gradient = {s: -d / tau2 / v for s, d, v in zip(self.spreads, away, sds, strict=True)}
         return LogPrior(value=value, gradient=gradient)
 
-    def placed(self, theta: Mapping[str, float]) -> dict[str, float]:
-        new = [s for s in self.spreads if s not in theta]
-        if not new:
+    def placed(self, theta: Mapping[str, float], *, members: Sequence[str]) -> dict[str, float]:
+        held = sorted(set(members) & set(theta))
+        if held:
+            raise ValueError(f"{held} are held by the fit, not placed")
+        if not members:
             return {}
         fitted = [theta[s] for s in self.spreads if s in theta]
         if not fitted:
-            raise ValueError(f"the fit holds none of the group's spreads to place {new} by")
+            raise ValueError(f"the fit holds none of group {self.name!r}'s spreads to place {list(members)} by")
         center = math.exp(math.fsum(math.log(v) for v in fitted) / len(fitted))
-        return dict.fromkeys(new, center)
+        return dict.fromkeys(members, center)

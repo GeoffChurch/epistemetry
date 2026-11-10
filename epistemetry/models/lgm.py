@@ -1148,6 +1148,10 @@ class ExactGaussian:
         twice = sorted({h for h in held if held.count(h) > 1})
         if twice:
             raise ValueError(f"two hyperpriors state a prior over {twice}")
+        named = [hp.name for hp in hyperpriors]
+        twice = sorted({n for n in named if named.count(n) > 1})
+        if twice:
+            raise ValueError(f"two hyperpriors are named {twice}")
         undeclared = sorted(set(held) - set(design.hyperparameters) - set(noise.hyperparameters))
         if undeclared:
             raise ValueError(f"a hyperprior names {undeclared}, which neither the design nor the noise declares")
@@ -1423,16 +1427,28 @@ class ExactGaussian:
                 gradient[h] += d
         return LogPrior(value=math.fsum(terms), gradient=gradient)
 
-    def placed(self, theta: Mapping[str, float]) -> dict[str, float]:
-        """`theta` (a fit's, of a model naming some of this one's hyperparameters) with each hyperparameter it does not
-        hold placed by the hyperprior over it (`HyperPrior.placed`): a spread of a group's member no fit has seen.
-        Every hyperparameter must then be held: one no hyperprior places has no value to take."""
-        extra = sorted(set(theta) - set(self.hyperparameters))
+    def placed(self, theta: Mapping[str, float], *, fitted: Sequence[HyperPrior]) -> dict[str, float]:
+        """This model's hyperparameters from a fit's `theta`, made under a model whose hyperpriors were `fitted`: each
+        one theta holds at its value, and each it does not, a member of one of this model's hyperpriors, placed by the
+        fit's hyperprior of the same name (`HyperPrior.placed`) from every member the fit holds, those this model does
+        not declare included. Theta may name what this model declares and what a fitted hyperprior reads, nothing
+        else; a hyperparameter no hyperprior places has no value to take."""
+        names = [hp.name for hp in fitted]
+        twice = sorted({n for n in names if names.count(n) > 1})
+        if twice:
+            raise ValueError(f"two fitted hyperpriors are named {twice}")
+        by_name = {hp.name: hp for hp in fitted}
+        extra = sorted(set(theta) - set(self.hyperparameters) - {h for hp in fitted for h in hp.hyperparameters})
         if extra:
-            raise ValueError(f"theta names {extra}, which this model does not declare")
-        out = dict(theta)
+            raise ValueError(f"theta names {extra}, which neither this model declares nor a fitted hyperprior reads")
+        out = {h: theta[h] for h in self.hyperparameters if h in theta}
         for hp in self.hyperpriors:
-            out |= hp.placed(theta)
+            members = [h for h in hp.hyperparameters if h not in theta]
+            if not members:
+                continue
+            if hp.name not in by_name:
+                raise ValueError(f"no fitted hyperprior is named {hp.name!r}, to place {members} by")
+            out |= by_name[hp.name].placed(theta, members=members)
         missing = sorted(set(self.hyperparameters) - set(out))
         if missing:
             raise ValueError(f"theta does not hold {missing}, and no hyperprior places them")

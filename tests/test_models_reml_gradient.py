@@ -18,7 +18,7 @@ from __future__ import annotations
 import dataclasses
 import functools
 import math
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 
 import numpy as np
 import pytest
@@ -441,6 +441,10 @@ class _NormalOnLog:
     sd: float
 
     @property
+    def name(self) -> str:
+        return self.spread
+
+    @property
     def hyperparameters(self) -> tuple[str, ...]:
         return (self.spread,)
 
@@ -452,8 +456,8 @@ class _NormalOnLog:
         z = (math.log(theta[self.spread]) - self.at) / self.sd
         return LogPrior(value=-0.5 * z ** 2, gradient={self.spread: -z / (self.sd * theta[self.spread])})
 
-    def placed(self, theta: Mapping[str, float]) -> dict[str, float]:
-        return {} if self.spread in theta else {self.spread: math.exp(self.at)}
+    def placed(self, theta: Mapping[str, float], *, members: Sequence[str]) -> dict[str, float]:
+        return dict.fromkeys(members, math.exp(self.at))
 
 
 def test_a_hyperprior_is_maximized_with_its_gradient() -> None:

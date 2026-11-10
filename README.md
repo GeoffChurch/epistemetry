@@ -277,8 +277,10 @@ instance with inference of its own, the fitted panel model (`panel_fit`).
   the log scale, and its `LogPrior`). `ExchangeableLogNormal(spreads=, tau=)` is a group of spreads'
   (a consumer's per-pair interaction spreads): each log sd normal about a shared log scale at `tau`, the scale flat and integrated
   out, so a common scale is the data's alone and a member the data barely measure is drawn toward the others.
-  `ExactGaussian.placed(theta)` completes a fit's theta for a model with members it has not seen, each at the
-  fitted members' geometric mean.
+  Each is named across models (`ExchangeableLogNormal(name=, spreads=, tau=)`): `ExactGaussian.placed(theta,
+  fitted=)` gives a model its hyperparameters from a fit made under another model's hyperpriors (`fitted`), a member
+  the fit did not hold placed by the fit's prior of the same name at the geometric mean of every member it measured,
+  those this model does not declare included.
 
 - `spread_priors`: the spreads' priors as Strategies over named hyperparameters (`Treatments` of `JointDivision`,
   `PenalizedComplexity`, `Pooled`), each owning the coordinates its spreads are carried in, with its log density, every

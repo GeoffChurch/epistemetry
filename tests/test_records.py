@@ -72,7 +72,7 @@ FITTING = Fitting(newton=Newton(tolerance=1e-20, max_iterations=100),
 
 #: One instance of every recordable configuration class, nested ones included.
 EXAMPLES: tuple[Recordable, ...] = (
-    hyperpriors.ExchangeableLogNormal(spreads=("pair_sd[blend&kernel]", "pair_sd[blend&stop]"), tau=1.0),
+    hyperpriors.ExchangeableLogNormal(name="pairs", spreads=("pair_sd[blend&kernel]", "pair_sd[blend&stop]"), tau=1.0),
     StandardErrors(k=2.0),
     BestArm(), ThreeWay(margin=0.5), LevelSet(threshold=-0.1), AdoptKeepAsk(low=0.01, high=0.1), STAKE,
     Priced(target=ThreeWay(margin=0.5), price=3e-5),
