@@ -7,8 +7,7 @@ experimental design that decides what to measure next and when to stop.
 
 Instruments disagree, judges disagree, and learning curves forecast their own ends badly. This package is the
 numerics for working with that honestly: pooling instruments that disagree, rating items from comparisons by judges
-with their own biases, deciding what to measure next and when to stop, and stating what was found afterwards. It
-operates on arrays its callers supply and knows nothing about where they came from.
+with their own biases, deciding what to measure next and when to stop, and stating what was found afterwards.
 
 It has six parts. `stats` sits under the other five, and `models` under `ratings`; no other part imports another
 (`tests/test_layout.py` enforces it), so any part can leave for its own distribution as a move rather than a
@@ -33,11 +32,6 @@ slows the suite down (on 2 cores, 2 minutes with it and 1m16s without, 2026-11-0
 `pytest -m slow` runs the statistical tests instead: whether each model recovers what was simulated, and calibration
 over data drawn from the prior. CI runs them weekly (`.github/workflows/slow.yml`); the suite on every push checks
 that the code computes what it says, mostly by exact identities on a few draws.
-
-`panel` re-exports its public names, so `from epistemetry.panel import Consensus` works whichever module defines
-`Consensus`; `viz` re-exports `plot`, `calibration`, `grid` and the figures' specs (`from epistemetry import viz; viz.plot(...)`). The other parts are imported by module: `from epistemetry.ratings.pairwise import fit`,
-`from epistemetry.design.decide import kg_star`, `from epistemetry.stats.priors import shrink`. Their names are
-generic (`fit`, `sample`, `value`), and the module says which one is meant.
 
 ---
 
@@ -122,9 +116,6 @@ accumulator is the exact fiber and merging concatenates. A reader can tell which
 signature.
 
 ### What is measured, and what is not
-
-This package's claims are unusually well-instrumented, which also means its gaps are known rather
-than suspected. Both halves belong in the README.
 
 **Earned.** The REAL/ARTIFACT/SPLIT acceptance battery is a standing gate: three named corruption
 scenarios with pre-registered AUC bands, a golden hash asserted in-script, and a seed-variance
