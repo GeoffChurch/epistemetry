@@ -1,6 +1,6 @@
 # Evaluating the panel pipeline: which of its choices survive, and as what
 
-Status: proposed, not built.
+Status: in progress; steps 1 and 2 done.
 Issues: #29 (the reliability weight), #30 (`coembedding_em`), both answered by this evaluation.
 
 ## Why
@@ -87,6 +87,50 @@ The battery's artifact is made in the most reliable embedder, the hardest case f
 6. Rewrite the README's panel section and the docstrings to the measured behavior.
 
 Until step 6, `ConsensusResult`'s docstring states conflict's measured behavior rather than its intended one.
+
+## Step 2: the plug-in's arms
+
+`experiments/panel_evaluation.py --sizes 3 6 14 --seeds 100 --workers 24` (80 s): every combination of scorer (`anomaly_from_stack`, `coembedding_em` at 4 iterations), weight (uniform, `r²`, precision `r / (1 − r²)`), scale (raw, percentile) and location (lower median, mean), 24 candidates and 8 oracle arms, on 100 panels per regime and size.
+The arm that is today's pipeline is checked against `consensus_anomaly` exactly on every panel.
+Two things were added after the first run: an artifact in a randomly drawn embedder (`artifact_random`), since the worst case alone made every weight look like a liability; and the scorer as a full factorial axis with its cost, since co-embedding had been run only with raw scores and the median.
+
+Each axis, as the paired difference between two arms that differ only in it, averaged over the 12 cells (positive: the first is better; for an artifact, closer to 0.5), with the range over cells:
+
+| axis | detection | worst-case artifact | random artifact | conflict | efficiency |
+|---|---|---|---|---|---|
+| percentile vs raw | +0.001 | −0.025 [−0.059, +0.002] | −0.017 | **+0.218** [+0.013, +0.423] | +0.007 |
+| mean vs median | +0.003 | −0.029 [−0.132, +0.055] | −0.015 | 0 | −0.003 [−0.057, +0.036] |
+| `r²` vs uniform | +0.035 [−0.002, +0.101] | **−0.124** [−0.294, +0.030] | −0.009 | +0.037 [−0.144, +0.267] | +0.065 [−0.011, +0.194] |
+| precision vs `r²` | +0.001 | −0.009 [−0.034, +0.006] | +0.004 | −0.009 | 0.000 |
+| co-embedding vs relational | −0.016 | +0.037 [+0.001, +0.104] | +0.008 | −0.009 | −0.028 |
+
+(The other axes held at `r²`, percentile, median, relational.)
+
+- **The percentile scale is what makes conflict mean disagreement**, at a cost of 0.02 in filtering artifacts.
+  On raw scores with uniform weights, conflict is worse than uninformative: it ranks unanimous errors above splits (AUC 0.34 to 0.38 on six-embedder spread and blind panels).
+- **Weighting is a dial between using the best instrument and surviving its failure.**
+  `r²` weights detect more and rank sizes better, and an artifact in the best embedder leaks (down to −0.29 on three embedders, where any unequal weight makes the best one a dictator); a typical artifact is unaffected.
+- **Precision weights are `r²` pushed slightly further along the same dial:** within 0.04 of it on every metric in every cell.
+  Their theoretical advantage for an excellent instrument (the weight unbounded as `r → 1`) is real but small, +0.019 efficiency with one excellent among six, against −0.034 worst-case artifact there.
+- **The mean buys nothing on average.**
+  Its efficiency under Gaussian noise does not apply: per-frame scores are spiky.
+  It trades artifacts for efficiency only with one excellent instrument among fourteen.
+- **`coembedding_em(iters=4)` (#30) sits on the robust side of the dial:** better at filtering an artifact in the best embedder (up to +0.10), worse at detection and efficiency, at 2.5 times the cost (0.29 s against 0.12 s per 14-embedder panel).
+- **Oracle weights are a ceiling on detection only.**
+  Precision weights from the true reliability make the best embedder a dictator, so its artifact leaks (AUC about 0.96) and conflict is zero on small panels; on detection the estimated weights come within about 0.01 of them.
+
+**The decision rule as written keeps almost everything.**
+`frontier` implements it (paired by seed, an arm dominated when another is significantly better on some metric and significantly worse on none, cost included): 19 of 24 candidates survive somewhere at 100 seeds.
+More seeds keep more, not fewer: with power, every real difference turns significant, and two arms that differ trade off on one of six metrics.
+Treating differences below a margin δ as ties leaves 17, 16 and 14 of 24 at δ = 0.01, 0.02 and 0.03.
+At every margin, every value of every axis survives somewhere; what is dominated are combinations, chiefly the mean with raw scores and co-embedding with the mean.
+So the rule settles which axes are Strategies (all four) but cannot choose presets: those follow from operating points, below.
+
+## Questions step 2 leaves for step 5
+
+- **A materiality margin.** Whether the frontier rule should treat differences below some δ as ties, and which δ; it changes which combinations are offered, not which axes exist.
+- **One dial or named weights.** Uniform, `r²` and precision are three points on one axis of how far the panel trusts its best instrument; a single concentration parameter may describe it better than three Strategies.
+- **Presets, as operating points:** one that reads conflict as disagreement and uses the reliable instruments (`r²`, percentile, median); one that survives its best instrument failing (uniform, raw, median, or co-embedding on small panels); whether an efficiency-first preset earns a place once `panel_fit` is in the table.
 
 ## Open questions
 
