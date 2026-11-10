@@ -52,10 +52,9 @@ L-BFGS-B with the exact gradient (`models.laplace`), the latent mode found by Ne
 are stated too (`Fitting`).
 
 **This fit ranks and chooses; it states no interval.** Its spreads are plugged in at their mode, which where the data
-are thin is the floor, and its curvature intervals covered x of true percentiles where the posterior's covered
-y. Intervals are the posterior's
-(`epistemetry.ratings.posterior`). Its forecast (`PairwiseFit.predict`) integrates every effect it holds no column
-for over its prior, so a new instrument's verdict is not read as if its terms were known to be zero.
+are thin is the floor, and its curvature intervals then cover the truth well below their nominal rate. Intervals are
+the posterior's (`epistemetry.ratings.posterior`). Its forecast (`PairwiseFit.predict`) integrates every effect it
+holds no column for over its prior, so a new instrument's verdict is not read as if its terms were known to be zero.
 """
 from __future__ import annotations
 
@@ -1368,8 +1367,8 @@ def fit(data: ComparisonData[Item, Instrument], *, priors: Priors,
     treatments' start and the latent field at zero. Deterministic: a function of `data`, whose comparisons
     `ComparisonData.of` sorts, and the settings. A spread at its floor is a local optimum of the penalized evidence
     -- near zero the likelihood gains in proportion to the spread squared while a penalized-complexity prior costs its
-    rate times the spread -- so a fit always starts cold: on one store a warm chain kept a u spread at 0.001 that a
-    cold fit put at 2.06, 15 nats of evidence worse. Between cold fits, `refit_parameters` holds the
+    rate times the spread -- so a fit always starts cold: a warm chain can keep a spread at its floor that a cold fit
+    puts well above it, at much better evidence. Between cold fits, `refit_parameters` holds the
     spreads."""
     model = BradleyTerry.of(data, priors)
     lf = laplace_fit(model.latent, newton=fitting.newton, optimizer=fitting.optimizer,

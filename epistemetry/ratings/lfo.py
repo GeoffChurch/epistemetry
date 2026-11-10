@@ -94,9 +94,8 @@ class AboveKHat(Recordable, namespace="epistemetry"):
 @dataclass(frozen=True, kw_only=True)
 class AboveKHatOrFewDraws(Recordable, namespace="epistemetry"):
     """Refit where k-hat exceeds `threshold`, or where the smoothed weights' effective sample size (Kish's) falls
-    below `effective_draws`. k-hat reads the tail's shape and not how few draws carry the weight: on a store of many
-    judgments the four forecasts furthest from the exact ones (0.029 to 0.063 in p) had k-hat below 0.6 on 65 to 320
-    effective draws of 4,000 (GeoffChurch/epistemetry#20)."""
+    below `effective_draws`. k-hat reads the tail's shape and not how few draws carry the weight: a forecast can sit far
+    from the exact one with k-hat well under the threshold when only a small share of the draws carry the weight."""
 
     threshold: float
     effective_draws: float

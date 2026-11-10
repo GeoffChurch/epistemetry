@@ -1,9 +1,8 @@
 """The posterior of `epistemetry.ratings.pairwise`'s model, sampled.
 
 Why: `PairwiseFit` plugs the spreads in at their mode, and where the data are thin that mode is the floor, where a term
-adds no uncertainty: its 95% intervals covered x of true percentiles at about 40 judgments per judge, against
-y for the posterior. Here every effect and every spread is sampled together, so an interval carries the
-uncertainty about the spreads too.
+adds no uncertainty, and its intervals cover the truth well below their nominal rate. Here every effect and every spread
+is sampled together, so an interval carries the uncertainty about the spreads too.
 
 The model is `pairwise.BradleyTerry`'s latent model, exactly, sampled by `epistemetry.models.posterior`: NUTS over
 the treatments' coordinates and the latent field in the coordinates `Sampling.parametrization` states: at unit scale

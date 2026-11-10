@@ -19,11 +19,11 @@ from epistemetry.stats.diagnostics import bulk_effective_sample_size
 from tests.bradley_terry_toy import PRIORS as TOY_PRIORS
 from tests.bradley_terry_toy import model_over, toy, treatments
 from tests.pairwise_sim import (
-    FITTING, PARAMETRIZATIONS, PARTIALLY_CENTERED, PRIORS, ItemTruth, Levels, item_store, data_of, simulate,
+    FITTING, PARAMETRIZATIONS, PARTIALLY_CENTERED, PRIORS, GroupedTruth, Levels, grouped_store, data_of, simulate,
 )
 
-#: A item store in #19's region: the group's effect pinned (three items a group, each judged about 39 times).
-PINNED = ItemTruth(group=1.5, model=0.8, slot=0.5, residual=0.2)
+#: A grouped store in #19's region: a group's effect pinned (three items a group, each judged about 39 times).
+PINNED = GroupedTruth(group=1.5, model=0.8, position=0.5, residual=0.2)
 
 
 def _random_weights(model: LatentModel, rng: np.random.Generator) -> np.ndarray:
@@ -78,19 +78,19 @@ def test_weights_off_zero_on_a_fixed_column_or_outside_the_unit_interval_are_ref
 
 
 @pytest.fixture(scope="module")
-def items() -> pairwise.BradleyTerry:
-    data, _ = item_store(2, truth=PINNED, n=756, groups=13, slots=3, models=4, judges=3, judge_slots=7,
-                            instrument_spread=0.2, bias_sd=0.5, within_slot=False)
+def grouped() -> pairwise.BradleyTerry:
+    data, _ = grouped_store(2, truth=PINNED, n=756, groups=13, positions=3, models=4, judges=3, instruments_per_judge=7,
+                            instrument_spread=0.2, bias_sd=0.5, within_position=False)
     return pairwise.BradleyTerry.of(data, PRIORS)
 
 
-def test_a_column_the_data_pin_is_centered_and_one_they_barely_touch_is_not(items: pairwise.BradleyTerry) -> None:
+def test_a_column_the_data_pin_is_centered_and_one_they_barely_touch_is_not(grouped: pairwise.BradleyTerry) -> None:
     """A group's effect (three items of about 39 judgments each) is mostly centered (0.77 to 0.82); a pair's order
     effect under one instrument (about one judgment) stays near non-centered; every fixed column is at 0."""
-    model = items.latent
+    model = grouped.latent
     w = PARTIALLY_CENTERED.settle(model).weights
-    group = sorted(items.levels["group"].values())
-    pair = sorted(items.z.values())
+    group = sorted(grouped.levels["group"].values())
+    pair = sorted(grouped.z.values())
     assert float(np.min(w[group])) > 0.75, w[group]
     assert float(np.max(w[pair])) < 0.1, float(np.max(w[pair]))
     assert np.all(w[model.spread_of < 0] == 0.0)

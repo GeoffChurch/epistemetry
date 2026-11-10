@@ -77,10 +77,10 @@ into the verdict. `Consensus` carries a do-not-change-this-to-a-mean comment for
 
 ### conflict ≠ low confidence
 
-A tie means two opposite things and one number cannot say which. Re-pooling a store of LLM-judge
-verdicts through `Consensus` split 20 pairs an 80%-agreement rule called "tie" into **9
-genuinely contested** (reliable judges disagree) and **10 uncovered** (the judges were coins on
-that case; panel weight 0.33 against another case's 6.78). Opposite situations. A Bradley–Terry
+A tie means two opposite things and one number cannot say which. Re-pooling judges' verdicts
+through `Consensus` splits the pairs an agreement rule calls "tie" into **genuinely contested**
+ones (reliable judges disagree) and **uncovered** ones (the judges were coins on that case, and
+the panel's weight there is small). Opposite situations. A Bradley–Terry
 rating, or any single scalar, collapses them.
 
 That split is the most portable thing here.

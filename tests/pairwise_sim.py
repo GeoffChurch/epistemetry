@@ -247,39 +247,39 @@ def factor_store(seed: int = 0, n: int = 1500, *, noise: bool = False
     return data_of(cs, 12, 1, factors=design), truth
 
 
-class ItemTruth(NamedTuple):
-    """A item store's quality decomposition: each factor's spread and the residual's (#19's region is a high
-    total, a low residual share and a high `group` share)."""
+class GroupedTruth(NamedTuple):
+    """A grouped store's quality decomposition: each factor's spread and the residual's (#19's region is a high total,
+    a low residual share and a high `group` share)."""
 
     group: float
     model: float
-    slot: float
+    position: float
     residual: float
 
 
-def item_store(seed: int, *, truth: ItemTruth, n: int, groups: int, slots: int, models: int, judges: int,
-                  judge_slots: int, instrument_spread: float, bias_sd: float, within_slot: bool
+def grouped_store(seed: int, *, truth: GroupedTruth, n: int, groups: int, positions: int, models: int, judges: int,
+                  instruments_per_judge: int, instrument_spread: float, bias_sd: float, within_position: bool
                   ) -> tuple[ComparisonData[str, str], Truth]:
-    """A store of items (#19): `groups` groups of `slots` items each, one per
-    slot, so the item factor `group` holds `slots` items per level, crossed with `slot` and with `model` (group b written
-    by model `b % models`); `judges` judges of `judge_slots` instrument slots each, every instrument its own terms
+    """A store of grouped items (#19): `groups` groups of `positions` items each, one per position, so the item factor
+    `group` holds `positions` items per level, crossed with `position` and with `model` (group g made by model
+    `g % models`); `judges` judges of `instruments_per_judge` instruments each, every instrument its own terms
     (`InstrumentDecomposition.independent`), affine to its judge's model's items, its offset, sensitivity and pair
     terms at `instrument_spread` and its order advantage and affinity bonus N(0, bias_sd^2); `n` judgments of uniformly
-    drawn pairs, of items in one slot when `within_slot` (a tournament per slot). At 13 groups of 3 slots and 756
-    judgments, each of the 39 items appears about 39 times."""
+    drawn pairs, of items at one position when `within_position` (a tournament per position). At 13 groups of 3
+    positions and 756 judgments, each of the 39 items appears about 39 times."""
     rng = np.random.default_rng(seed)
-    n_item = groups * slots
-    rows = tuple((b, b % models, s) for b in range(groups) for s in range(slots))
-    design = Levels(names=("group", "model", "slot"),
-                    labels=(tuple(f"group{b}" for b in range(groups)), tuple(f"model{m}" for m in range(models)),
-                            tuple(f"slot{s}" for s in range(slots))), level_of=rows)
+    n_item = groups * positions
+    rows = tuple((g, g % models, s) for g in range(groups) for s in range(positions))
+    design = Levels(names=("group", "model", "position"),
+                    labels=(tuple(f"group{g}" for g in range(groups)), tuple(f"model{m}" for m in range(models)),
+                            tuple(f"position{s}" for s in range(positions))), level_of=rows)
     beta = [rng.normal(0.0, truth.group, groups), rng.normal(0.0, truth.model, models),
-            rng.normal(0.0, truth.slot, slots)]
+            rng.normal(0.0, truth.position, positions)]
     instruments = tuple((float(rng.normal(0.0, bias_sd)), float(rng.normal(0.0, bias_sd)), j)
-                        for j in range(judges) for _ in range(judge_slots))
+                        for j in range(judges) for _ in range(instruments_per_judge))
     s = instrument_spread
-    pairs = ([(a, b) for a in range(n_item) for b in range(a + 1, n_item) if rows[a][2] == rows[b][2]] if within_slot
-             else None)
+    pairs = ([(a, b) for a in range(n_item) for b in range(a + 1, n_item) if rows[a][2] == rows[b][2]]
+             if within_position else None)
     cs, sim = simulate(rng, n_item, instruments, n, sq=truth.residual, su=s, sv=s, sw=s, sz=s, pairs=pairs,
                        group=np.array([r[1] for r in rows]), factors=design, beta=beta)
     return data_of(cs, n_item, len(instruments), factors=design), sim
