@@ -1,13 +1,8 @@
-"""A toy Bradley-Terry store and the pairwise model's terms declared over it (step 3's plan, D1's table), and the
-record of what the old hand-built Bradley-Terry code gave on three such stores (`data/pairwise_reference/`, made by its
-`make.py` before step 3's task 7 deleted that code): what the membership, Laplace and posterior tests check the
-general model against."""
+"""A toy Bradley-Terry store and the pairwise model's terms declared over it, under fixed priors: what the
+membership, Laplace, posterior and Stan-reference tests build their models from."""
 from __future__ import annotations
 
-import json
-from collections.abc import Mapping, Sequence
-from pathlib import Path
-from typing import Any, NamedTuple
+from collections.abc import Sequence
 
 import numpy as np
 
@@ -16,23 +11,24 @@ from epistemetry.models.laplace import LatentModel
 from epistemetry.models.lgm import Design
 from epistemetry.models.spread_priors import Treatments
 from epistemetry.ratings import pairwise
+from epistemetry.stats.priors import PC_RATE
 
-REFERENCE: dict[str, Any] = json.loads((Path(__file__).parent / "data" / "pairwise_reference" /
-                                         "reference.json").read_text())
-#: The old code's constants, as the record states them.
-CONSTANTS: Mapping[str, float] = REFERENCE["provenance"]["constants"]
-BIAS_SD = CONSTANTS["BIAS_SD"]
-FLOOR, CAP = CONSTANTS["SPREAD_FLOOR"], CONSTANTS["SPREAD_CAP"]
+#: The toy's prior constants: each fixed instrument term's sd (logit scale), every spread's floor, cap and start, and
+#: the quality total's start and its mode under the joint division.
+BIAS_SD = 2.0
+FLOOR, CAP = 0.001, 10.0
+SPREAD_START = 0.1
+QUALITY_SPREAD_START = 1.0
+QUALITY_SPREAD_MODE = 1.0
 FIRST = pairwise.FIRST
-#: The old fit's priors, at its constants: the joint division of the quality's total over the residual and the topic,
-#: and a penalized-complexity prior on each instrument's four spreads.
+#: The toy's priors: the joint division of the quality's total over the residual and the topic, and a
+#: penalized-complexity prior on each instrument's four spreads.
 PRIORS = pairwise.Priors(
-    instruments=pairwise.InstrumentPriors(bias_sd=BIAS_SD, rate=CONSTANTS["PC_RATE"], floor=FLOOR, cap=CAP,
-                                          start_spread=CONSTANTS["SPREAD_START"]),
-    quality=pairwise.QualityPrior(total_mode=CONSTANTS["QUALITY_SPREAD_MODE"], floor=FLOOR, cap=CAP,
-                                  start_total=CONSTANTS["QUALITY_SPREAD_START"]),
-    spreads=pairwise.PenalizedComplexitySpreads(rate=CONSTANTS["PC_RATE"], floor=FLOOR, cap=CAP,
-                                                start_spread=CONSTANTS["SPREAD_START"]))
+    instruments=pairwise.InstrumentPriors(bias_sd=BIAS_SD, rate=PC_RATE, floor=FLOOR, cap=CAP,
+                                          start_spread=SPREAD_START),
+    quality=pairwise.QualityPrior(total_mode=QUALITY_SPREAD_MODE, floor=FLOOR, cap=CAP,
+                                  start_total=QUALITY_SPREAD_START),
+    spreads=pairwise.PenalizedComplexitySpreads(rate=PC_RATE, floor=FLOOR, cap=CAP, start_spread=SPREAD_START))
 TOPIC = pairwise.factor_spread("topic")
 
 #: A stored comparison's row, in this order: the JSON stores hold rows, and name the order they were written in.
@@ -76,7 +72,7 @@ observations = pairwise.observations
 
 
 def treatments(n_inst: int) -> Treatments:
-    """The old fit's priors as the treatments over the toy's spreads."""
+    """The toy's priors as the treatments over its spreads."""
     return Treatments(treatments=(
         PRIORS.quality.treatment(("topic",)),
         PRIORS.spreads.treatment(pairwise.InstrumentDecomposition.independent(n_inst).resolved()),
@@ -84,89 +80,9 @@ def treatments(n_inst: int) -> Treatments:
 
 
 def model_over(data: pairwise.ComparisonData[str, str]) -> LatentModel:
-    """Bradley-Terry over a store, under the old fit's priors."""
+    """Bradley-Terry over a store, under the toy's priors."""
     return pairwise.BradleyTerry.of(data, PRIORS).latent
 
 
 def theta_at(design: Design, rng: np.random.Generator | None) -> dict[str, float]:
     return {h: 1.0 if rng is None else float(rng.uniform(0.3, 2.0)) for h in design.hyperparameters}
-
-
-class OldLayout(NamedTuple):
-    """The old design's column layout, as recorded: blocks q (items), alpha, gamma, u, v (per rated item x
-    instrument), beta (per factor level), w, z (per compared pair x instrument)."""
-
-    o_a: int
-    o_g: int
-    o_u: int
-    o_v: int
-    o_b: int
-    o_w: int
-    o_z: int
-    n: int
-    ts: Mapping[tuple[int, int], int]
-    pairs: Mapping[tuple[int, int, int], int]
-    topic: tuple[str, ...]
-
-
-def recorded(seed: int) -> dict[str, Any]:
-    out: dict[str, Any] = REFERENCE["stores"][str(seed)]
-    return out
-
-
-def store(seed: int) -> pairwise.ComparisonData[str, str]:
-    """The recorded toy store."""
-    r = recorded(seed)["store"]
-    f = r["factors"]
-    levels = [{name: f["levels"][k][row[k]] for k, name in enumerate(f["names"])} for row in f["level_of"]]
-    return pairwise.ComparisonData.of(
-        r["items"], r["instruments"], [comparison(c) for c in r["comparisons"]],
-        pairwise.Decomposition.categorical(f["names"], levels),
-        instrument_decomposition=pairwise.InstrumentDecomposition.independent(len(r["instruments"])))
-
-
-def old_layout(seed: int) -> OldLayout:
-    r = recorded(seed)
-    lay = r["layout"]
-    return OldLayout(o_a=lay["o_a"], o_g=lay["o_g"], o_u=lay["o_u"], o_v=lay["o_v"], o_b=lay["o_b"], o_w=lay["o_w"],
-                     o_z=lay["o_z"], n=lay["n"], ts={(t, s): k for k, (t, s) in enumerate(lay["ts"])},
-                     pairs={(lo, hi, s): k for k, (lo, hi, s) in enumerate(lay["pairs"])},
-                     topic=tuple(r["store"]["factors"]["levels"][0]))
-
-
-def old_j(seed: int) -> np.ndarray:
-    """The old design's J, dense."""
-    r = recorded(seed)
-    j = r["J"]
-    out = np.zeros((len(r["store"]["comparisons"]), r["layout"]["n"]))
-    np.add.at(out, (np.array(j["rows"]), np.array(j["cols"])), np.array(j["values"]))
-    return out
-
-
-def column_map(old: OldLayout, new: Design) -> dict[tuple[str, int], int]:
-    """(block, column in it) of the new design -> the old design's column, by label: the stated map."""
-    out: dict[tuple[str, int], int] = {}
-    for j, label in enumerate(new.fixed.labels):
-        effect, rest = label.split("[", 1)
-        s = int(rest.split("=", 1)[1].split("*", 1)[0].rstrip("]"))
-        out[("fixed", j)] = (old.o_a if effect == "alpha" else old.o_g) + s
-    for f in new.factors:
-        for j, lv in enumerate(f.levels):
-            if f.name == "epsilon":
-                out[(f.name, j)] = int(lv[0])
-            elif f.name == "topic":
-                out[(f.name, j)] = old.o_b + old.topic.index(lv[0])
-            elif f.name in ("u", "v"):
-                out[(f.name, j)] = (old.o_u if f.name == "u" else old.o_v) + old.ts[(int(lv[0]), int(lv[1]))]
-            else:
-                lo, hi = (int(x) for x in lv[0].split("|"))
-                out[(f.name, j)] = (old.o_w if f.name == "w" else old.o_z) + old.pairs[(lo, hi, int(lv[1]))]
-    return out
-
-
-def new_to_old(new: Design, old: OldLayout) -> np.ndarray:
-    """Each new latent column's old column (fixed columns first, then each factor's levels)."""
-    cmap = column_map(old, new)
-    return np.array([cmap[("fixed", j)] for j in range(len(new.fixed.labels))]
-                    + [cmap[(f.name, j)] for f in new.factors for j in range(len(f.levels))], dtype=np.int64)
-

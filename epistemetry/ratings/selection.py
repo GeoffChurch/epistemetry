@@ -1,8 +1,5 @@
 """Choosing comparisons: the ones that would most reduce a target's posterior uncertainty.
 
-a consumer's docs/specs/2026-09-22-benchmark-design.md §3 (amended
-2026-09-26) is the account; this is its model side, shared with a consumer.
-
 Adding one comparison x at the Fisher weight w = p(1 - p) of the current fit changes the
 posterior covariance by a rank-one term (Sherman-Morrison),
 
@@ -445,11 +442,11 @@ class Contrast(NamedTuple):
 
 @dataclass(frozen=True, kw_only=True)
 class ContrastVariance(Generic[Item, Instrument]):
-    """The mean posterior variance of within-factor contrasts (spec §3, decision 31): for each
+    """The mean posterior variance of within-factor contrasts: for each
     `Contrast(factor, a, b)` of `contrasts`, P(an otherwise identical item at level a beats one
     at b) = expit(beta_a - beta_b), averaged per factor and then across factors, so a factor with
     many levels counts as much as one with two. Its level is the same average of the contrasts'
-    95% half-widths. The caller names the contrasts (consumer: every pair of levels its eligible
+    95% half-widths. The caller names the contrasts (e.g. every pair of levels its eligible
     items hold, per recorded factor), each pair once in one order; `instrument` and `items` are
     what a run judges, and a level is read only once every item is rated, as for the other
     targets."""
@@ -542,14 +539,14 @@ def level_reading(post: Posterior[Item, Instrument], target: Target[Item, Instru
 def target_diagnostics(post: Posterior[Item, Instrument],
                        target: Target[Item, Instrument]) -> Diagnostics:
     """R-hat and effective sample size over the draws the target reads, and the divergences:
-    what a posterior used for one decision is checked for (spec §5, amended 2026-09-29)."""
+    what a posterior used for one decision is checked for."""
     x = target.loss_draws(post)
     return diagnose({"target": x.reshape(post.sampling.chains, -1, x.shape[1])},
                     post.divergences)
 
 
 #: A value's weights have collapsed when their mean effective size is under this share of the
-#: draws (spec §3): its standard error is then infinite, so no stop is read from it.
+#: draws: its standard error is then infinite, so no stop is read from it.
 COLLAPSE = 0.1
 
 
@@ -586,7 +583,7 @@ def _effective_share(logw: np.ndarray) -> np.ndarray:
 
 
 #: A horizon of at most this many calls is valued on EVERY verdict pattern of its picks (2^4 =
-#: 16), each weighted by its predictive probability, rather than on a sample of them (spec §3).
+#: 16), each weighted by its predictive probability, rather than on a sample of them.
 ENUMERATE = 4
 
 
@@ -614,7 +611,7 @@ def value_of_calls(post: Posterior[Item, Instrument], target: Target[Item, Instr
                    patterns: int = 32, evaluate_patterns: int = 512, shortlist: int = 64, blocks: int = 10,
                    seed: int | None = None) -> Lookahead[Item, Instrument]:
     """What judging more of `candidates` is expected to be worth, per call, for each horizon,
-    and the calls in the order the posterior would judge them (spec §3, amended 2026-09-29).
+    and the calls in the order the posterior would judge them.
 
     One new verdict multiplies the posterior by its likelihood, so the posterior after a
     hypothetical verdict is the draws reweighted by the probability each gave it; an effect the

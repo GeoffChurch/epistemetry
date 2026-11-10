@@ -1,4 +1,4 @@
-"""Inference beside adaptive decisions (docs/superpowers/specs/2026-10-11-decision-layer-design.md §4).
+"""Inference beside adaptive decisions.
 
 When a scheduler stops units early on a forecast, naive estimates inherit the forecaster's bias and the scheduler's
 selection. Two things keep a campaign's numbers honest:
@@ -14,7 +14,7 @@ selection. Two things keep a campaign's numbers honest:
   audit share from the forecaster's quality: rho = residual sd / outcome sd.
 
 Claims about arms stay with fixed confirmatory designs; at five seeds an anytime-valid paired test has power 0.22
-where the fixed one has 0.71 (the spec's §4).
+where the fixed one has 0.71.
 """
 from __future__ import annotations
 
@@ -116,7 +116,7 @@ class Decision:
 
 
 # --- anytime-valid confidence sequences --------------------------------------------------------------------------------
-# For campaign-wide quantities a scheduler watches as data arrive (the spec's §4). A sequence's bounds hold at every
+# For campaign-wide quantities a scheduler watches as data arrive. A sequence's bounds hold at every
 # time at once, so it may be read after every decision without the inflation repeated looks give a fixed interval.
 # Claims about arms stay with fixed confirmatory designs (the module docstring).
 

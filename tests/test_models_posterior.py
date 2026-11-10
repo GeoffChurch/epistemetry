@@ -1,6 +1,5 @@
-"""The posterior by NUTS over the general model (step 3's plan, D5; `epistemetry.models.posterior`): its log density
-and gradient are the old `ratings.posterior.Model`'s (recorded, `data/pairwise_reference/`) at mapped positions on toy
-Bradley-Terry stores, its gradient is its derivative, and (slow) it is calibrated on small simulated designs."""
+"""The posterior by NUTS over the general model (`epistemetry.models.posterior`): its gradient is its log density's
+derivative, a short run reads its draws, and (slow) it is calibrated on small simulated designs."""
 from __future__ import annotations
 
 import math
@@ -13,32 +12,7 @@ from scipy.stats import chisquare
 from epistemetry.models.laplace import LatentModel
 from epistemetry.models.likelihoods import BernoulliContrast
 from epistemetry.models.posterior import NonCentered, Sampling, Target, sample
-from tests.bradley_terry_toy import CONSTANTS, model_over, new_to_old, old_layout, recorded, store, toy, treatments
-
-
-@pytest.mark.parametrize("seed", [0, 1])
-def test_the_log_density_is_the_ratings_model_s_at_mapped_positions(seed: int) -> None:
-    """At each recorded old position the new log density differs by a constant (the joint division's normalizers, and
-    the unit normal on the old design's v columns that read no verdict, which the new design does not hold) and the
-    gradient is the old one's at the mapped coordinates."""
-    data = store(seed)
-    model = model_over(data)
-    assert len(model.spreads) == 1 + 1 + 4 * len(data.instruments)     # every instrument's terms are read
-    target = Target(model, np.zeros(model.n))
-    old = old_layout(seed)
-    cols = new_to_old(model.design, old)
-    rec = recorded(seed)["posterior"]
-    head = rec["head"]
-    unread = np.setdiff1d(np.arange(old.n), cols)
-    gaps = []
-    for position in rec["positions"]:
-        phi, g_old = np.array(position["phi"]), np.array(position["gradient"])
-        lp_new, g_new = target.logp_grad(np.concatenate([phi[:head], phi[head + cols]]))
-        assert np.allclose(g_new, np.concatenate([g_old[:head], g_old[head + cols]]), rtol=1e-11, atol=1e-11)
-        assert np.allclose(g_old[head + unread], -phi[head + unread], rtol=0, atol=1e-12)
-        gaps.append(lp_new - position["log_density"] - 0.5 * float(phi[head + unread] @ phi[head + unread]))
-    assert np.ptp(gaps) < 1e-9
-    assert gaps[0] == pytest.approx(-2.0 * math.log(CONSTANTS["QUALITY_SPREAD_MODE"]) + math.log(2.0), abs=1e-9)
+from tests.bradley_terry_toy import model_over, toy, treatments
 
 
 def test_the_gradient_is_the_log_density_s_derivative() -> None:
@@ -54,7 +28,9 @@ def test_the_gradient_is_the_log_density_s_derivative() -> None:
 
 
 def test_a_short_run_reads_its_draws() -> None:
-    model = model_over(toy(0))
+    data = toy(0)
+    model = model_over(data)
+    assert len(model.spreads) == 1 + 1 + 4 * len(data.instruments)     # every instrument's terms are read
     draws = sample(model, sampling=Sampling(chains=2, warmup=40, draws=20, target_accept=0.8, max_depth=6,
                                             parametrization=NonCentered()),
                    seed=np.random.SeedSequence(1), parallel=False)

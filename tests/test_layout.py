@@ -82,8 +82,8 @@ def _scipy_after(statement: str) -> list[str]:
 
 def test_the_numpy_only_parts_import_without_scipy() -> None:
     """`ratings` needs scipy (sparse Cholesky, L-BFGS-B); importing anything else must not load it.
-    a consumer imports `stats` on every command, where scipy would cost a second. `viz.mpl` needs the optional
-    `viz` extra (matplotlib), and is the one module of `viz` left out."""
+    A command-line consumer imports `stats` on every command, where scipy would cost a second. `viz.mpl` needs the
+    optional `viz` extra (matplotlib), and is the one module of `viz` left out."""
     modules = [f"epistemetry.{part}.{p.stem}" for part in ("stats", "panel", "design", "viz")
                for p in sorted((ROOT / part).glob("*.py")) if p.stem not in ("__init__", "mpl")]
     assert _scipy_after("import " + ", ".join(modules)) == []
@@ -100,8 +100,7 @@ def test_viz_imports_without_its_extra() -> None:
 
 def test_only_the_panel_sampler_needs_jax() -> None:
     """jax is the `jax` extra's, for `panel_fit.sample`: importing every other module, `panel_fit` itself included,
-    loads none of it, so a consumer that never samples a panel's posterior need not install it (a consumer and
-    a consumer pin this package on a cluster)."""
+    loads none of it, so a consumer that never samples a panel's posterior need not install it (on a cluster, say)."""
     sampler = {"jax_nuts", "panel_density"}
     modules = [f"epistemetry.{part}.{p.stem}" for part in PARTS for p in sorted((ROOT / part).glob("*.py"))
                if p.stem not in ("__init__", "mpl", *sampler)]

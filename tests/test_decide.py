@@ -1,6 +1,6 @@
-"""The decision layer's targets, values, policy and stopping (docs/superpowers/specs/2026-10-11-decision-layer-design.md
-§1-2, step 2): risks on joint draws of functionals, an action's value from a Gaussian revision, KG* over actions
-divided by cost, and the reading-then-decision stopping rules. Monte Carlo values are pinned to closed forms."""
+"""The decision layer's targets, values, policy and stopping: risks on joint draws of functionals, an action's value
+from a Gaussian revision, KG* over actions divided by cost, and the reading-then-decision stopping rules. Monte Carlo
+values are pinned to closed forms."""
 from __future__ import annotations
 
 import dataclasses

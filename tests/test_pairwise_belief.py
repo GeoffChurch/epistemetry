@@ -1,4 +1,4 @@
-"""The pairwise model as an `epistemetry.stats.belief.Belief` (step 7, stage 2): the Laplace belief at a fit over a
+"""The pairwise model as an `epistemetry.stats.belief.Belief`: the Laplace belief at a fit over a
 `Space` that holds a target's functionals and a pool of candidate comparisons, each read as sqrt(w) x with unit noise
 at its Fisher weight w = p(1 - p). Checked against the dense inverse of the same Laplace Hessian, as the selection
 tests check `score_after` and `choose`."""

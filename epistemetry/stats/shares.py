@@ -1,5 +1,4 @@
-"""How a quality's variance divides: the joint prior on the factor model's spreads
-(a consumer's docs/specs/2026-09-22-benchmark-design.md §5, decision 36).
+"""How a quality's variance divides: the joint prior on the factor model's spreads.
 
 A quality is q_t = sum over factors f of beta_f[level_f(t)] + epsilon_t. Independent priors on
 the spreads would make every factor added add prior variance to q, and so move every other

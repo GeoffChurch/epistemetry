@@ -1,4 +1,4 @@
-"""Orthogonal joint factors (E10, amended 2026-11-05; the step-5 plan's task 7a and 7b): a factor's effects average
+"""Orthogonal joint factors: a factor's effects average
 to zero over each constituent's levels under the stated weights, in the covariance, the exact Gaussian Strategy, the
 Laplace fit and the posterior's draws; Pi is the ANOVA's on a balanced grid; a factor adding nothing beyond its parts
 is left out; merging needs equal Pi; and everything an orthogonal factor cannot read is refused."""

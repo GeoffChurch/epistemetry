@@ -1,5 +1,5 @@
 """One-step-ahead forecasts of a sequence of comparisons from as few fits as the data allow: approximate
-leave-future-out cross-validation (docs/superpowers/specs/2026-11-09-psis-lfo.md, GeoffChurch/epistemetry#20).
+leave-future-out cross-validation (GeoffChurch/epistemetry#20).
 
 Bürkner, Gabry and Vehtari (2020), "Approximate leave-future-out cross-validation for Bayesian time series models",
 *Journal of Statistical Computation and Simulation* 90(14), on Pareto-smoothed importance sampling
@@ -94,9 +94,9 @@ class AboveKHat(Recordable, namespace="epistemetry"):
 @dataclass(frozen=True, kw_only=True)
 class AboveKHatOrFewDraws(Recordable, namespace="epistemetry"):
     """Refit where k-hat exceeds `threshold`, or where the smoothed weights' effective sample size (Kish's) falls
-    below `effective_draws`. k-hat reads the tail's shape and not how few draws carry the weight: on
-    a consumer's item store the four forecasts furthest from the exact ones (0.029 to 0.063 in p) had
-    k-hat below 0.6 on 65 to 320 effective draws of 4,000 (GeoffChurch/epistemetry#20)."""
+    below `effective_draws`. k-hat reads the tail's shape and not how few draws carry the weight: on a store of many
+    judgments the four forecasts furthest from the exact ones (0.029 to 0.063 in p) had k-hat below 0.6 on 65 to 320
+    effective draws of 4,000 (GeoffChurch/epistemetry#20)."""
 
     threshold: float
     effective_draws: float

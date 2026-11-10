@@ -1,4 +1,4 @@
-"""Marks: what a renderer draws (docs/superpowers/specs/2026-11-08-categories-pit-and-grids.md §0). Internal: the
+"""Marks: what a renderer draws. Internal: the
 interface stays the named figures; a figure is composed of these once, from its table (`epistemetry.viz.compose`),
 and each renderer (`epistemetry.viz.html`, `epistemetry.viz.mpl`) implements them once, so a new figure costs no
 renderer code and a new renderer costs the marks alone.

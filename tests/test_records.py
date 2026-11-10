@@ -198,7 +198,7 @@ def test_a_field_a_record_cannot_hold_raises_naming_it() -> None:
         HoldsAGenerator(rng=np.random.default_rng(0)).record()
 
 
-# ---- arrays: a belief's record (docs/superpowers/specs/2026-11-01-joint-scheduling.md, §2) -------------------------
+# ---- arrays: a belief's record ---------------------------------------------------------------------------------------
 
 @dataclasses.dataclass(frozen=True, eq=False, kw_only=True)
 class HoldsArrays(ByValue, Recordable, namespace="tests"):
@@ -256,24 +256,24 @@ def test_two_recordable_classes_cannot_share_a_name_in_one_namespace() -> None:
 
 def test_two_consumers_classes_of_one_name_coexist_and_each_revives_as_itself() -> None:
     @dataclasses.dataclass(frozen=True, kw_only=True)
-    class MonteCarlo(Recordable, namespace="reblock"):
+    class MonteCarlo(Recordable, namespace="first"):
         draws: int
 
-    reblock_s = MonteCarlo
+    firsts = MonteCarlo
 
     @dataclasses.dataclass(frozen=True, kw_only=True)
-    class MonteCarlo(Recordable, namespace="consumer"):                       # type: ignore[no-redef]
+    class MonteCarlo(Recordable, namespace="second"):                        # type: ignore[no-redef]
         draws: int
 
     @dataclasses.dataclass(frozen=True, kw_only=True)
-    class Surprise(Recordable, namespace="reblock"):                         # epistemetry has a Surprise too
+    class Surprise(Recordable, namespace="first"):                           # epistemetry has a Surprise too
         bound: float
 
-    for x in (reblock_s(draws=10), MonteCarlo(draws=10), Surprise(bound=3.0),
+    for x in (firsts(draws=10), MonteCarlo(draws=10), Surprise(bound=3.0),
               escalate.Surprise(bound=3.0)):
         assert type(revive(json.loads(json.dumps(x.record())))) is type(x)
-    assert reblock_s(draws=10).record()["type"] == "reblock.MonteCarlo"
-    assert MonteCarlo(draws=10).record()["type"] == "consumer.MonteCarlo"
+    assert firsts(draws=10).record()["type"] == "first.MonteCarlo"
+    assert MonteCarlo(draws=10).record()["type"] == "second.MonteCarlo"
 
 
 def test_a_recordable_class_without_a_namespace_is_refused_where_it_is_defined() -> None:
@@ -283,7 +283,7 @@ def test_a_recordable_class_without_a_namespace_is_refused_where_it_is_defined()
 
 
 def test_a_namespace_is_dotted_names() -> None:
-    for bad in ("", "re block", "reblock.", ".reblock"):
+    for bad in ("", "my project", "myproject.", ".myproject"):
         with pytest.raises(ValueError, match="namespace"):
             class Misplaced(Recordable, namespace=bad):
                 pass
@@ -291,7 +291,7 @@ def test_a_namespace_is_dotted_names() -> None:
 
 def test_a_record_naming_an_unregistered_or_unqualified_type_raises() -> None:
     with pytest.raises(ValueError, match="no recordable class"):
-        revive({"type": "reblock.NoSuchRule"})
+        revive({"type": "myproject.NoSuchRule"})
     with pytest.raises(ValueError, match="<namespace>.<ClassName>"):
         revive({"type": "Surprise", "bound": 3.0})
 
@@ -347,7 +347,7 @@ def test_every_configuration_class_is_recordable_with_an_example(module: ModuleT
 # annotation a record cannot be revived as is refused at the class's first record, before anything is stored.
 
 class MC(NamedTuple):
-    """reblock's Monte Carlo sizes, as its replay harness first held them."""
+    """A consumer's Monte Carlo sizes, as its replay harness first held them."""
 
     outer: int
     inner: int
@@ -376,7 +376,7 @@ class HoldsAMargin(Recordable, namespace="tests"):
 
 
 def test_a_named_tuple_field_is_refused_before_anything_is_stored() -> None:
-    """reblock's case: `MC` recorded as a bare list, and revive could not rebuild it. A NamedTuple of configuration is
+    """The case: `MC` recorded as a bare list, and revive could not rebuild it. A NamedTuple of configuration is
     a Recordable dataclass, and the refusal says so, naming the class, the field and the annotation."""
     with pytest.raises(TypeError, match=r"HoldsANamedTuple\.mc is annotated .*MC.*NamedTuple.*Recordable dataclass"):
         HoldsANamedTuple(mc=MC(outer=200, inner=50, blocks=10, draws=1000)).record()

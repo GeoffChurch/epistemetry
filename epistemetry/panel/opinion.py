@@ -1,7 +1,5 @@
-"""The mergeable Opinion object -- the Scorer basis's stored primitive (design doc
-a consumer's docs/superpowers/specs/2026-07-04-kernelcore-refactor-design.md §2 `opinion.py`, theory
-neural-free-mt.md §12.3, both in the consumer repo). BUILD-NEW, not a relocation: `epistemetry.panel.verdict.consensus_anomaly` builds the per-cell
-facet-fiber transiently --
+"""The mergeable Opinion object -- the Scorer basis's stored primitive. `epistemetry.panel.verdict.consensus_anomaly`
+builds the per-cell facet-fiber transiently --
 
     S = np.stack(scores)                            # (F, N, C) per-frame anomaly
     W = frame_reliability(np.asarray(noise_floors))  # (F, N)    per-frame-per-language reliability
@@ -9,22 +7,22 @@ facet-fiber transiently --
 -- reduces it over frames via a single last-axis `weighted_quantile` (median for `score`, IQR
 width for `conflict`) and `W.sum(0)` for `confidence`, then DISCARDS S/W. `Opinion` is that fiber turned into a stored,
 mergeable object: it keeps S (`values`) and W (`weights`) EXACTLY, so a verdict-time reduction
-(Task 1.8's `verdict.py`) reproduces consensus_anomaly bit-for-bit -- lossy sketches are a
+(`verdict.py`) reproduces consensus_anomaly bit-for-bit -- lossy sketches are a
 documented, NOT-built, future swap-point (YAGNI today) -- plus the moment sufficient statistics
 (`n`, `sum_w` == Σw, `sum_wx` == Σw·x, `sum_wx2` == Σw·x²) that make confidence/mean cheap and give
 `merge` an O(1) stat-combination step alongside the unavoidable O(F) fiber concatenation.
 
-Per §12.3: in moment coordinates (Σw, Σw·x, Σw·x²) is an exact commutative monoid -- the
+In moment coordinates (Σw, Σw·x, Σw·x²) is an exact commutative monoid -- the
 sufficient statistic of a Normal-Inverse-Gamma opinion (subjective-logic style, fused by
 addition). The ROBUST verdict functionals (weighted median / IQR) are NOT exactly mergeable in
 fixed dimension (median-of-merged != f(medians)), so the exact fiber is kept ALONGSIDE the
 moments: laws live in this object, robustness lives in the verdict-time readout (out of scope
-here -- Task 1.8).
+here -- `verdict.py`).
 
 Only numpy is imported here (`epistemetry.panel.moments`
 would also be permitted -- same package -- but opinion.py doesn't need it: `from_fiber` takes
 ALREADY-reliability-weighted `weights`, not raw noise floors, and the exact-quantile verdict
-readout is Task 1.8's job, not this module's).
+readout is `verdict.py`'s job, not this module's).
 """
 from __future__ import annotations
 
@@ -192,7 +190,7 @@ class Opinion:
 
 
 def merge(a: Opinion, b: Opinion) -> Opinion:
-    """The monoid op (§12.3): concatenate the exact fibers along the frame axis + add the
+    """The monoid op: concatenate the exact fibers along the frame axis + add the
     sufficient stats. Short-circuits on either side being the empty/identity opinion (`n == 0`,
     returning the OTHER operand directly) rather than concatenating: `EMPTY`'s `values`/`weights`
     carry degenerate (0,0)-language/concept dims by construction (see `EMPTY` below), which would

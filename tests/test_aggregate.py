@@ -1,7 +1,5 @@
-"""Tests for epistemetry.panel.aggregate -- the Aggregator ABC + the moment (collapsing) family (Task 1) +
-the fiber (retaining) family (Task 2) (design doc
-docs/superpowers/specs/2026-07-18-aggregator-monoid-generalization-design.md, plan
-docs/superpowers/plans/2026-07-18-aggregator-monoid-generalization.md).
+"""Tests for epistemetry.panel.aggregate -- the Aggregator ABC + the moment (collapsing) family +
+the fiber (retaining) family.
 
 `Aggregator.prepare`/`combine`/`present` is a monoid over an accumulator type; the accumulator TYPE
 an aggregator returns IS its retention policy. Section 1-2 below cover the moment family
@@ -152,11 +150,10 @@ def test_moment_acc_eq_detects_differences():
 # 3. The fiber (retaining) family -- WeightedMedian / WeightedIQR / Consensus. Accumulator is
 #    epistemetry.panel.opinion.Opinion (the exact per-frame fiber), because median/IQR are not exactly
 #    mergeable in fixed dimension. `Consensus.present` must reproduce `epistemetry.panel.verdict.verdict`
-#    (equivalently `consensus_anomaly`) bit-identically (atol=0) -- the hard migration gate.
+#    (equivalently `consensus_anomaly`) bit-identically (atol=0) -- the hard identity gate.
 # -------------------------------------------------------------------------------------------
 
-# Same frozen fixture epistemetry/tests/test_opinion.py and test_verdict.py use (captured there from
-# consumer.scorer.consensus_anomaly, the source of truth): lang0 a genuine 2/2 split (nontrivial
+# Same frozen fixture tests/test_opinion.py and test_verdict.py use: lang0 a genuine 2/2 split (nontrivial
 # median+IQR), lang1 constant across frames (conflict==0), lang2 noise_floor=1.0 every frame
 # (reliability 0 -> confidence 0, score/conflict NaN via the sum_w<=1e-9 degenerate mask).
 _FIBER_SCORES = [
@@ -176,7 +173,7 @@ _FIBER_NOISE_FLOORS = np.array(
 
 
 def test_consensus_aggregator_matches_verdict_bit_identical():
-    """The hard migration gate (plan Task 2, Step 1): Consensus().present over an Opinion built
+    """The hard identity gate: Consensus().present over an Opinion built
     from a fiber must equal BOTH verdict(opinion) (same accumulator, different entry point) AND
     consensus_anomaly(scores, noise_floors) (the original transient-fiber computation) exactly --
     ConsensusResult.__eq__ is atol=0, not np.allclose."""
@@ -270,13 +267,11 @@ def test_fiber_monoid_associativity_and_identity():
 
 
 # -------------------------------------------------------------------------------------------
-# 4. Migration gate (plan Task 3, Step 1): frozen literal reference captured from the
-#    PRE-MIGRATION consensus_anomaly/verdict on a fixture not used elsewhere in this file, so this
-#    comparison is against a hardcoded value, not a live re-call of the (post-migration) function
-#    under test -- a live re-call would be tautological once verdict.py delegates to Consensus
-#    (consensus_anomaly and verdict would both literally reduce to Consensus().present(...), so
-#    comparing them against EACH OTHER post-migration proves nothing). Captured via a throwaway
-#    (uncommitted) script run against base a29ad82 (pre-Task-3, verdict.py's own inline reduction):
+# 4. Frozen gate: a literal reference for consensus_anomaly/verdict on a fixture not used elsewhere
+#    in this file, so this comparison is against a hardcoded value, not a live re-call of the
+#    function under test -- a live re-call would be tautological, since verdict.py delegates to
+#    Consensus (consensus_anomaly and verdict both reduce to Consensus().present(...), so comparing
+#    them against EACH OTHER proves nothing). Captured by a script equivalent to:
 #
 #        rng = np.random.default_rng(20260718)
 #        F, N, C = 3, 4, 3
@@ -288,15 +283,13 @@ def test_fiber_monoid_associativity_and_identity():
 #        print(ca.score.tolist(), ca.confidence.tolist(), ca.conflict.tolist())
 #        print(v.score.tolist(), v.confidence.tolist(), v.conflict.tolist())
 #
-# which printed (numpy 2.x, this repo's env) -- ca and v agreed field-for-field (re-confirming
-# Task 2's bit-identity gate one more time, on fresh data, before the migration that makes such
-# agreement structural rather than coincidental). Language 3's noise_floor is fixed at 1.0 every
+# which printed (numpy 2.x) -- ca and v agreed field-for-field. Language 3's noise_floor is fixed at 1.0 every
 # frame (fully unreliable) -> reliability 0 -> confidence 0 -> score/conflict NaN via the
 # sum_w<=1e-9 degenerate mask, so this fixture also exercises that guard on genuinely-random (not
 # hand-picked 0/1) data.
 # -------------------------------------------------------------------------------------------
 
-_MIGRATION_SCORES = [
+_FROZEN_SCORES = [
     np.array([[1.3018691205014803, 0.9725759772440161, -0.03871380512095362],
               [-0.6876492507542383, 1.212814356105692, -3.180693393427618],
               [0.6233296203543326, -1.8677571458610267, -0.6421155744267669],
@@ -310,22 +303,22 @@ _MIGRATION_SCORES = [
               [0.23091902536514897, -0.6381992373390819, -0.6836627677038997],
               [2.147067660766278, 1.2419401051351815, -1.260064933715429]]),
 ]
-_MIGRATION_NOISE_FLOORS = np.array([
+_FROZEN_NOISE_FLOORS = np.array([
     [0.7436736873142769, 0.2593165665669422, 0.31183341759650374, 1.0],
     [0.47610692667800847, 0.08683456629141784, 0.4757002486556512, 1.0],
     [0.7219978235984068, 0.050540239478097077, 0.6912687352579241, 1.0],
 ])
 
-_MIGRATION_EXPECTED_SCORE = np.array([
+_FROZEN_EXPECTED_SCORE = np.array([
     [1.144722275869721, 0.3740397393694232, 0.4797343394761778],
     [-0.11235436710480427, -0.5945355205906132, 1.5030582530461736],
     [0.6233296203543326, -1.8677571458610267, -0.6421155744267669],
     [np.nan, np.nan, np.nan],
 ])
-_MIGRATION_EXPECTED_CONFIDENCE = np.array(
+_FROZEN_EXPECTED_CONFIDENCE = np.array(
     [0.4174523409338433, 2.2839568947326754, 0.8437784682258959, 0.0]
 )
-_MIGRATION_EXPECTED_CONFLICT = np.array([
+_FROZEN_EXPECTED_CONFLICT = np.array([
     [0.0, 0.5985362378745929, 0.18340599175182337],
     [0.10912905779514558, 0.08305367114209572, 0.21892715626759007],
     [0.3796520151379978, 2.872548589322185, 0.19025559924830915],
@@ -333,35 +326,32 @@ _MIGRATION_EXPECTED_CONFLICT = np.array([
 ])
 
 
-def test_migration_preserves_outputs():
-    """The Task-3 migration gate: `consensus_anomaly`/`verdict` must reproduce these FROZEN
-    LITERAL values -- captured from the PRE-migration implementation (base a29ad82; see this
-    section's own header comment for the exact capture script) -- atol=0, both BEFORE this test is
-    first run (pins the current behavior) and AFTER verdict.py is rewritten to delegate to
-    `Consensus().present` (proves the migration changed nothing observable). Comparing against a
-    hardcoded literal, not a second live call into consensus_anomaly/verdict, is deliberate: see
-    the header comment above for why a mutual comparison would go tautological post-migration."""
-    result = consensus_anomaly(_MIGRATION_SCORES, _MIGRATION_NOISE_FLOORS)
-    np.testing.assert_array_equal(result.score, _MIGRATION_EXPECTED_SCORE)
-    np.testing.assert_array_equal(result.conflict, _MIGRATION_EXPECTED_CONFLICT)
-    weights = frame_reliability(_MIGRATION_NOISE_FLOORS)
-    opinion = Opinion.from_fiber(_MIGRATION_SCORES, weights)
+def test_consensus_and_verdict_match_frozen():
+    """`consensus_anomaly`/`verdict` must reproduce these FROZEN LITERAL values (see this section's
+    header comment for the capture script), atol=0. Comparing against a hardcoded literal, not a
+    second live call into consensus_anomaly/verdict, is deliberate: see the header comment above for
+    why a mutual comparison would be tautological."""
+    result = consensus_anomaly(_FROZEN_SCORES, _FROZEN_NOISE_FLOORS)
+    np.testing.assert_array_equal(result.score, _FROZEN_EXPECTED_SCORE)
+    np.testing.assert_array_equal(result.conflict, _FROZEN_EXPECTED_CONFLICT)
+    weights = frame_reliability(_FROZEN_NOISE_FLOORS)
+    opinion = Opinion.from_fiber(_FROZEN_SCORES, weights)
     v = verdict(opinion)
-    np.testing.assert_array_equal(v.score, _MIGRATION_EXPECTED_SCORE)
-    np.testing.assert_array_equal(v.conflict, _MIGRATION_EXPECTED_CONFLICT)
+    np.testing.assert_array_equal(v.score, _FROZEN_EXPECTED_SCORE)
+    np.testing.assert_array_equal(v.conflict, _FROZEN_EXPECTED_CONFLICT)
     assert v.n_eff == result.n_eff
 
     # `confidence` is bit-identical to the frozen capture, and stays so: the redundancy correction
     # is opt-in via `Consensus(multiplicity=...)` because it cannot be estimated from what an
     # Opinion holds (see Consensus's docstring), and `consensus_anomaly`/`verdict` take the default.
-    np.testing.assert_array_equal(result.confidence, _MIGRATION_EXPECTED_CONFIDENCE)
-    np.testing.assert_array_equal(v.confidence, _MIGRATION_EXPECTED_CONFIDENCE)
-    np.testing.assert_array_equal(opinion.sum_w, _MIGRATION_EXPECTED_CONFIDENCE)
-    assert result.n_eff == float(len(_MIGRATION_SCORES))   # no discount applied at the default
+    np.testing.assert_array_equal(result.confidence, _FROZEN_EXPECTED_CONFIDENCE)
+    np.testing.assert_array_equal(v.confidence, _FROZEN_EXPECTED_CONFIDENCE)
+    np.testing.assert_array_equal(opinion.sum_w, _FROZEN_EXPECTED_CONFIDENCE)
+    assert result.n_eff == float(len(_FROZEN_SCORES))   # no discount applied at the default
 
 
 def test_consensus_retains_fiber_mean_collapses():
-    """The "retention owned by the aggregation" assertion (plan Task 2, Step 5): Consensus's
+    """The "retention owned by the aggregation" assertion: Consensus's
     accumulator is an Opinion (has `.values`/`.weights`, the exact fiber); WeightedMean's
     accumulator is a MomentAcc (no `.values`/`.weights` at all) -- same input shape, structurally
     different retention, with no needs_fiber flag anywhere in the surface."""
@@ -374,7 +364,7 @@ def test_consensus_retains_fiber_mean_collapses():
 
 
 # -------------------------------------------------------------------------------------------
-# 5. Prior-as-mergeable-evidence (plan Task 4): `moment_prior` is a standalone constructor, NOT an
+# 5. Prior-as-mergeable-evidence: `moment_prior` is a standalone constructor, NOT an
 #    aggregator/`present` parameter -- a conjugate prior is ONE pseudo-observation of weight `tau`
 #    at value `prior`, merged into real evidence via the same `merge_moment` any two MomentAccs
 #    combine through. `WeightedMean` (and `Confidence`) take no prior argument anywhere in their
@@ -422,9 +412,9 @@ def test_moment_prior_merge_is_associative_and_order_independent():
 # -------------------------------------------------------------------------------------------
 # 6. Direct-construction validation -- MomentAcc.__post_init__ shape checks (mirroring
 #    Opinion.__post_init__ in epistemetry/panel/opinion.py). MomentAcc is publicly exported
-#    (`from epistemetry import MomentAcc`) but until now did no shape checking of its own, unlike
-#    Opinion; a bad direct construction (e.g. from a hand-built dict, or any future caller that
-#    bypasses _moment_prepare/moment_prior) should fail loud, not silently corrupt.
+#    (`from epistemetry.panel import MomentAcc`); a bad direct construction (e.g. from a hand-built
+#    dict, or any caller that bypasses _moment_prepare/moment_prior) should fail loud, not silently
+#    corrupt.
 # -------------------------------------------------------------------------------------------
 
 

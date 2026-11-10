@@ -1,29 +1,21 @@
-"""Tests for epistemetry.panel.verdict -- the moment-triple readout (Task 1.8 of
-a consumer's docs/superpowers/specs/2026-07-04-kernelcore-refactor-design.md, in the consumer repo). TWO
-pieces under one module, mirroring verdict.py itself:
+"""Tests for epistemetry.panel.verdict -- the moment-triple readout. TWO pieces under one module,
+mirroring verdict.py itself:
 
-  (a) `ConsensusResult` / `consensus_anomaly` -- `ConsensusResult` relocated VERBATIM from the
-      former consumer/scorer.py (~121-161): dataclass copied byte-for-byte. `consensus_anomaly`
-      was relocated then VECTORIZED in P2.1 (last-axis reduction, per-language loop removed);
-      external contract unchanged. The `frame_reliability` / `weighted_quantile` imports resolve to
-      `epistemetry.panel.moments` (Task 1.2).
-  (b) `verdict(opinion)` -- BUILD-NEW: the Scorer-basis readout over a stored
-      `epistemetry.panel.opinion.Opinion` (Task 1.3), computing the SAME moment triple `consensus_anomaly`
+  (a) `ConsensusResult` / `consensus_anomaly` -- the last-axis reduction over frames. The
+      `frame_reliability` / `weighted_quantile` imports resolve to `epistemetry.panel.moments`.
+  (b) `verdict(opinion)` -- the Scorer-basis readout over a stored
+      `epistemetry.panel.opinion.Opinion`, computing the SAME moment triple `consensus_anomaly`
       computes from a transient fiber, but from the stored one. `verdict` must reproduce
       `consensus_anomaly` byte-identically (atol=0) -- that reproduction is the entire reason
       `Opinion` stores the exact fiber instead of only the cheap moments (see opinion.py's module
-      docstring, and `test_opinion.py`'s `_reduce_like_consensus_anomaly`, explicitly flagged there
-      as "what Task 1.8's verdict.py will own permanently").
+      docstring, and `test_opinion.py`'s `_reduce_like_consensus_anomaly`).
 
-Following Task 1.2/1.3/1.4/1.7's precedent, epistemetry is a STANDALONE repo: every required
-(non-skippable) test below is self-contained -- no import of `consumer` on the required path.
 `_SCORES`/`_NOISE_FLOORS` and their expected (score, confidence, conflict) triple are the SAME
-fixture `epistemetry/tests/test_opinion.py` uses, captured there from `consumer.scorer.
-consensus_anomaly` -- the SOURCE OF TRUTH -- via a throwaway (uncommitted) script:
+FROZEN fixture `tests/test_opinion.py` uses, captured by:
 
     import numpy as np
-    from consumer.relational import frame_reliability
-    from consumer.scorer import consensus_anomaly
+    from epistemetry.panel.moments import frame_reliability
+    from epistemetry.panel.verdict import consensus_anomaly
 
     scores = [
         np.array([[1.0, 10.0], [5.0, 50.0], [100.0, 200.0]]),
@@ -42,12 +34,9 @@ which printed (numpy 1.26.4, python 3.12.9):
     conflict   = [[8.0, 80.0], [0.0, 0.0], [nan, nan]]
     W          = [[1.0, 1.0, 0.0], [1.0, 1.0, 0.0], [1.0, 1.0, 0.0], [1.0, 1.0, 0.0]]
 
-(Re-run by hand this session -- Bash tool call, `consumer` editable-installed here -- and
-confirmed byte-identical to the numbers above before embedding them; not a recollection.)
-
-Reusing the identical fixture (rather than minting a fresh one) is deliberate: it lets ONE external
-ground-truth capture anchor both "relocated consensus_anomaly reproduces the consumer's" (this file)
-and "Opinion's stored fiber is sufficient for the reduction" (test_opinion.py) claims. A SECOND,
+Reusing the identical fixture (rather than minting a fresh one) is deliberate: it lets ONE frozen
+capture anchor both "consensus_anomaly reproduces its frozen output" (this file) and "Opinion's
+stored fiber is sufficient for the reduction" (test_opinion.py) claims. A SECOND,
 independently-shaped fixture with genuinely fractional (not just 0/1) weights is added below for
 `verdict` specifically, so the reproduction gate isn't resting on one hand-picked case.
 """
@@ -91,11 +80,11 @@ _EXPECTED_CONFLICT = np.array([[8.0, 80.0], [0.0, 0.0], [np.nan, np.nan]])
 
 
 # -------------------------------------------------------------------------------------------
-# (a) ConsensusResult / consensus_anomaly -- verbatim relocation.
+# (a) ConsensusResult / consensus_anomaly.
 # -------------------------------------------------------------------------------------------
 
 
-def test_consensus_anomaly_matches_frozen_translation_capture():
+def test_consensus_anomaly_matches_frozen():
     result = consensus_anomaly(_SCORES, _NOISE_FLOORS)
     assert isinstance(result, ConsensusResult)
     np.testing.assert_array_equal(result.score, _EXPECTED_SCORE)
@@ -135,7 +124,7 @@ def test_consensus_result_post_init_validates_shapes(field, bad_value):
 
 
 # -------------------------------------------------------------------------------------------
-# `==` must be content equality (P2.2 ndarray-dataclass eq footgun): the dataclass-DEFAULT
+# `==` must be content equality (the ndarray-dataclass eq footgun): the dataclass-DEFAULT
 # field-tuple `==` raises on ndarray fields (comparing two unequal-identity ndarrays via `==`
 # yields an array, and tuple equality then tries to `bool()` it, ambiguous for >1 element) --
 # mirrors epistemetry.panel.opinion.Opinion's __eq__ (isinstance guard + np.array_equal per field).
@@ -249,8 +238,7 @@ def test_verdict_reproduces_consensus_anomaly_on_a_second_fixture_with_fractiona
 
 def test_verdict_returns_consensus_result_not_a_new_type():
     """verdict() must reuse ConsensusResult -- a bespoke `Verdict` dataclass duplicating the same
-    (score, confidence, conflict) triple would violate migrate-never-accommodate (two types for one
-    bilattice shape)."""
+    (score, confidence, conflict) triple would be two types for one bilattice shape."""
     weights = frame_reliability(_NOISE_FLOORS)
     opinion = Opinion.from_fiber(_SCORES, weights)
     assert type(verdict(opinion)) is ConsensusResult

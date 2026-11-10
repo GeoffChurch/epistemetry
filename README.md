@@ -14,14 +14,14 @@ It has six parts. `stats` sits under the other five, and `models` under `ratings
 (`tests/test_layout.py` enforces it), so any part can leave for its own distribution as a move rather than a
 refactor.
 
-| part | the question | modules | needs | used by |
-|---|---|---|---|---|
-| [`panel`](#panel-many-instruments-one-verdict) | which items are anomalous, how much competent attention was on each, and did the competent instruments disagree? | `residual`, `first_order`, `scope`, `spectral`, `coherence`, `anchor`, `opinion`, `aggregate`, `verdict`, `redundancy`, `moments` | numpy | `a consumer`, `a consumer` |
-| [`models`](#models-latent-gaussian-models-over-declared-factors) | what is a result made of, which of its causes can the data separate, and how do its parts covary? | `declarations`, `kernels`, `lgm`, `hyperpriors`, `likelihoods`, `panel_fit` | numpy (scipy from its inference Strategies on; jax, the `jax` extra, to sample `panel_fit`'s posterior) | `a consumer`, `a consumer` (both to come) |
-| [`ratings`](#ratings-items-judged-in-pairs) | which item wins, net of each judge's biases, how sure is that, and which comparison should be made next? | `pairwise`, `posterior`, `selection`, `candidate` | scipy | `a consumer` |
-| [`design`](#design-what-to-measure-next-and-when-to-stop) | which action is worth its cost, how to fill parallel capacity, which way to run it against which resources, when to stop, and what can be claimed afterwards? | `decide`, `calibrate`, `adaptive`, `screen`, `replay`, `schedule` | numpy | `a consumer` |
-| [`viz`](#viz-a-beliefs-slice-drawn) | what does the model believe at each cell of a figure, how sure is it, and where does it lean on borrowing rather than measurement? were its forecasts right? | `slice`, `forecast`, `grid`, `readings`, `marks`, `compose`, `tabular`, `style`, `html`, `mpl`, `spec`, `cli` | numpy (matplotlib and pyyaml under the `viz` extra) | `a consumer` (to come) |
-| [`stats`](#stats-shared-underneath) | how far should a sparse estimate shrink, is the model telling the truth, did the sampler mix, and what of its draws is kept? | `priors`, `shares`, `checks`, `nuts`, `diagnostics`, `belief`, `urn`, `records`, `retention` | numpy | all of the above, and `a consumer` |
+| part | the question | modules | needs |
+|---|---|---|---|
+| [`panel`](#panel-many-instruments-one-verdict) | which items are anomalous, how much competent attention was on each, and did the competent instruments disagree? | `residual`, `first_order`, `scope`, `spectral`, `coherence`, `anchor`, `opinion`, `aggregate`, `verdict`, `redundancy`, `moments` | numpy |
+| [`models`](#models-latent-gaussian-models-over-declared-factors) | what is a result made of, which of its causes can the data separate, and how do its parts covary? | `declarations`, `kernels`, `lgm`, `hyperpriors`, `likelihoods`, `panel_fit` | numpy (scipy from its inference Strategies on; jax, the `jax` extra, to sample `panel_fit`'s posterior) |
+| [`ratings`](#ratings-items-judged-in-pairs) | which item wins, net of each judge's biases, how sure is that, and which comparison should be made next? | `pairwise`, `posterior`, `selection`, `candidate` | scipy |
+| [`design`](#design-what-to-measure-next-and-when-to-stop) | which action is worth its cost, how to fill parallel capacity, which way to run it against which resources, when to stop, and what can be claimed afterwards? | `decide`, `calibrate`, `adaptive`, `screen`, `replay`, `schedule` | numpy |
+| [`viz`](#viz-a-beliefs-slice-drawn) | what does the model believe at each cell of a figure, how sure is it, and where does it lean on borrowing rather than measurement? were its forecasts right? | `slice`, `forecast`, `grid`, `readings`, `marks`, `compose`, `tabular`, `style`, `html`, `mpl`, `spec`, `cli` | numpy (matplotlib and pyyaml under the `viz` extra) |
+| [`stats`](#stats-shared-underneath) | how far should a sparse estimate shrink, is the model telling the truth, did the sampler mix, and what of its draws is kept? | `priors`, `shares`, `checks`, `nuts`, `diagnostics`, `belief`, `urn`, `records`, `retention` | numpy |
 
 ## Install and use
 
@@ -77,13 +77,13 @@ into the verdict. `Consensus` carries a do-not-change-this-to-a-mean comment for
 
 ### conflict ≠ low confidence
 
-A tie means two opposite things and one number cannot say which. Re-pooling `a consumer`'s
-stored LLM-judge verdicts through `Consensus` split 20 pairs its 80%-rule called "tie" into **9
+A tie means two opposite things and one number cannot say which. Re-pooling a store of LLM-judge
+verdicts through `Consensus` split 20 pairs an 80%-agreement rule called "tie" into **9
 genuinely contested** (reliable judges disagree) and **10 uncovered** (the judges were coins on
 that case; panel weight 0.33 against another case's 6.78). Opposite situations. A Bradley–Terry
 rating, or any single scalar, collapses them.
 
-That split is the most portable thing here, and it is why the package left its home repo.
+That split is the most portable thing here.
 
 ### What it computes
 
@@ -128,8 +128,7 @@ than suspected. Both halves belong in the README.
 
 **Earned.** The REAL/ARTIFACT/SPLIT acceptance battery is a standing gate: three named corruption
 scenarios with pre-registered AUC bands, a golden hash asserted in-script, and a seed-variance
-check. `a consumer`'s `epistemetry_cert/` runs it. The conflict axis reads 0.992 on a
-designed 50/50 split and 0.00 on synthetic unanimity.
+check. The conflict axis reads 0.992 on a designed 50/50 split and 0.00 on synthetic unanimity.
 
 **Not earned — two open defects and one fixed, in descending severity:**
 
@@ -158,9 +157,6 @@ outlier detection's attribute/class taxonomy, Dawid–Skene reliability estimati
 ensembles — three of which are strictly more developed. What survives the comparison is the
 two-way spike, the (conflict, confidence) readout, and a working implementation.
 
-The full argument and its numbers are in the author's notes (`pages/methods/panel-loo-surprise.md` and
-`pages/methods/effective-panel-size.md` in notes, which is not public).
-
 ### Using it
 
 **One panel**: $F$ instruments over the same $C$ items, scored per cell.
@@ -179,13 +175,12 @@ r = relational_anomaly(scorers, scope=AUDITING)   # the scope is required; on on
 **The reliability scope is the caller's.** For a batch of panels (`relational_anomaly` on an (N, F, C, C) stack) or a
 first-order panel (F instruments scoring the C candidates of N groups), an instrument's noise floor is read per group,
 pooled over the groups, or mixed between: `ReliabilityScope(strength=lambda)`, lambda in [0, 1] and required. Two
-presets, measured on the panel-evaluation spec's exploration split (GeoffChurch/a benchmark,
-`results/explore_scope.md`, `results/two_way.md`, `results/frozen_efit.md`): `POOLING` (lambda = 1, the pooled floor),
+presets, measured on an exploration split of WMT22 panels: `POOLING` (lambda = 1, the pooled floor),
 for pooling instruments into an aggregate, ties or beats the best baseline on every WMT22 panel and sees a
 length-biased instrument, at the cost of partial-breakage and ceiling detection; `AUDITING` (lambda = 0, the per-group
 floor), for auditing instruments, finds partial breakage and ceilings and is blind to length bias. The trade-off is
 monotone in lambda, so a stated lambda between is a legitimate setting. An estimated strength (empirical Bayes) was
-dominated by a fixed one and is not offered (spec §8, decision 11).
+dominated by a fixed one and is not offered.
 
 ```python
 from epistemetry.panel import POOLING, TailFraction, first_order_anomaly, lower_tail
@@ -209,9 +204,8 @@ v = consensus_anomaly(scores, noise_floors)   # scores: F arrays of (N,C); noise
 **Or fit the panel as a model** (`epistemetry.models.panel_fit`, below in `models`): the same verdict triple, with
 an interval on each item's score, each instrument's reliability fitted jointly with the items' quality rather than read
 off a median, each cell's posterior probability of contamination charged to the instrument or the item, and conflict
-told apart from difficulty where the panel's disagreement has structure. It is the `E-fit` arm of the panel-evaluation
-plan (`docs/superpowers/specs/2026-11-02-panel-evaluation.md` §6); the plug-in `Consensus` stays, since it has no fit to
-fail and the evaluation has not yet said which is better on which axis. It lives in `models`, which `panel` may not
+told apart from difficulty where the panel's disagreement has structure. The plug-in `Consensus` stays, since it has
+no fit to fail and no evaluation has yet said which is better on which axis. It lives in `models`, which `panel` may not
 import, so its verdict is its own type with the same field names.
 
 **Or store the panel's evidence and read it out later.** `Opinion` is a mergeable object, so
@@ -228,9 +222,8 @@ v  = Consensus().present(op)                  # identical to consensus_anomaly a
 
 ## models: latent Gaussian models over declared factors
 
-`models` is the layer `docs/superpowers/specs/2026-10-15-latent-gaussian-model-design.md` designs: one latent
-Gaussian model over declared factors, of which consumer's ratings and consumer's run beliefs are instances. Built so
-far (the spec's steps 1 to 3): what a model is declared from, the design it compiles to, its exact Gaussian
+`models` is one latent Gaussian model over declared factors, of which pairwise ratings and learning-curve beliefs
+are instances. Built so far: what a model is declared from, the design it compiles to, its exact Gaussian
 inference, and for a non-Gaussian likelihood its mode with the Laplace evidence and its posterior by NUTS; and one
 instance with inference of its own, the fitted panel model (`panel_fit`).
 
@@ -244,18 +237,18 @@ instance with inference of its own, the fitted panel model (`panel_fit`).
   hyperparameter named `offsets[by=group]` under N(0, sd^2) with the sd the hyperparameter `prior`.
 - `kernels`: `Identity`, `SquaredExponential`, `Exponential` and `FinitePoolNesting` (nested prefixes of one
   shuffled pool), each a correlation whose lengths are named hyperparameters.
-- `lgm`: `Design.of(declarations, observations)` compiles them over the caller's units under the spec's drop rule
+- `lgm`: `Design.of(declarations, observations)` compiles them over the caller's units under the drop rule
   (factors of one structure merged into one, which carries all their names; `structure` says what was kept, merged
   and left out, and `factor(name)` reads a factor by any of its names), gives the latent covariance for a `theta`
   naming every declared hyperparameter (`covariance`), the fixed columns, and the aliasing readout
   (`aliasing(threshold=...)`): which levels no number of observations can separate, read before any are spent.
 - `likelihoods`: the noise the exact path reads, a Strategy: Gaussian, its variance `KnownVariance` per observation or
-  a `VarianceFunction` of hyperparameters and per-observation covariates fitted with the spreads (consumer's seed
+  a `VarianceFunction` of hyperparameters and per-observation covariates fitted with the spreads (a training seed's
   noise); or a `GaussianMixture` of components per observation, each tied to the latent predictor or at a location of
   its own (a seed that converges or fails), fitted by variational EM: given its responsibilities the exact path reads
-  the tied components' effective variance and adds the noise's `bound`, the sum the evidence lower bound, and
-  `updated` is the E-step. Every noise gives the exact density of observations whose latent is N(mean, cov)
-  (`log_predictive`) and the CDF of their mean (`mean_cdf`), what a held-out check scores.
+  the tied components' effective variance and adds the noise's `bound`, the sum the evidence lower bound, and `updated`
+  is the E-step. Every noise gives the exact density of observations whose latent is N(mean, cov) (`log_predictive`) and
+  the CDF of their mean (`mean_cdf`), what a held-out check scores.
 - `lgm.ExactGaussian.of(design=, observed=, y=, noise=, folding=, hyperpriors=)`: the exact Gaussian Strategy. Its
   restricted log-likelihood (`restricted`, the flat-prior columns restricted out), `gls`, `log_likelihood` and the
   posterior at any units (`posterior`) are computed through Woodbury over latent cells, with the factors a `Folding` Strategy picks
@@ -273,14 +266,14 @@ instance with inference of its own, the fitted panel model (`panel_fit`).
   L-BFGS-B iteration's objective and the time so far as it completes, the same fit bit for bit. Each carried factor is added to the latent cells' covariance only
   at the cell pairs it can relate (`Kernel.pairs`), the same sum bit for bit.
 - `hyperpriors`: priors over an exact model's hyperparameters that `fit_reml` maximizes with it, a Strategy
-  (`HyperPrior`: the names it reads, those whose density it states on their log, which the search must then move on
-  the log scale, and its `LogPrior`). `ExchangeableLogNormal(spreads=, tau=)` is a group of spreads'
-  (a consumer's per-pair interaction spreads): each log sd normal about a shared log scale at `tau`, the scale flat and integrated
-  out, so a common scale is the data's alone and a member the data barely measure is drawn toward the others.
-  Each is named across models (`ExchangeableLogNormal(name=, spreads=, tau=)`): `ExactGaussian.placed(theta,
-  fitted=)` gives a model its hyperparameters from a fit made under another model's hyperpriors (`fitted`), a member
-  the fit did not hold placed by the fit's prior of the same name at the geometric mean of every member it measured,
-  those this model does not declare included.
+  (`HyperPrior`: the names it reads, those whose density it states on their log, which the search must then move on the
+  log scale, and its `LogPrior`). `ExchangeableLogNormal(spreads=, tau=)` is a group of spreads' (per-pair interaction
+  spreads, say): each log sd normal about a shared log scale at `tau`, the scale flat and integrated out, so a common
+  scale is the data's alone and a member the data barely measure is drawn toward the others. Each is named across models
+  (`ExchangeableLogNormal(name=, spreads=, tau=)`): `ExactGaussian.placed(theta, fitted=)` gives a model its
+  hyperparameters from a fit made under another model's hyperpriors (`fitted`), a member the fit did not hold placed by
+  the fit's prior of the same name at the geometric mean of every member it measured, those this model does not declare
+  included.
 
 - `spread_priors`: the spreads' priors as Strategies over named hyperparameters (`Treatments` of `JointDivision`,
   `PenalizedComplexity`, `Pooled`), each owning the coordinates its spreads are carried in, with its log density, every
@@ -293,11 +286,12 @@ instance with inference of its own, the fitted panel model (`panel_fit`).
   (`stats.nuts`), in the coordinates `Sampling.parametrization` states: `NonCentered()`, each effect its spread times a
   unit z, or `PartiallyCentered(fitting=)`, each effect at a power of its spread between non-centered and centered,
   weighted by the share of its precision the data supply, one less its Laplace posterior variance over its prior's at
-  the fit at the mode; both sample the same posterior (`docs/superpowers/specs/2026-11-09-partial-centring.md`, #19).
-  On simulated stores shaped like a consumer's item store, partial centering at 0.95 reached a fit passing
-  the gate on all 16, in a median 91 s against the 0.99 workaround's 205 s, and at 0.9 it is the fastest on thin
-  stores; weights read from the conditional information center a few-level factor and diverge more, so they were
-  deleted (the spec's "Decided in the build"). Checked against Stan on a fixture under each
+  the fit at the mode; both sample the same posterior (#19).
+  On simulated rating stores with many top-level groups of few items, partial centering at 0.95 reached a fit
+  passing the gate on all 16, in a median 91 s against non-centered's 205 s at 0.99, and at 0.9 it is the fastest on
+  thin stores; on a real store of few groups crossed with many slots it passed on none of 4 seeds, where non-centered
+  at 0.99 passed all 4, so neither dominates. Weights read from the conditional information center a few-level factor
+  and diverge more, so they were deleted. Checked against Stan on a fixture under each
   (`tests/data/stan_bradley_terry`, `-m slow`).
 - `declarations.Loading`: a grouped spread whose values may be negative, each group's signed weight on a shared
   factor: the factor-analytic covariance lambda_g lambda_h k between two groups' readings (an error count reads quality
@@ -343,7 +337,7 @@ instance with inference of its own, the fitted panel model (`panel_fit`).
   unless every reported quantity passes the caller's `MixingGate`; `sample_gated` doubles the chains until it does (4
   chains of 2,000 draws passed R-hat 1.05 and bulk ESS 100 on 24 of 24 small prior panels, their 90% intervals
   covering 0.931). On a simulated panel of WMT's size a rank-1 fit and its rank-0 comparison take about 55 s; real
-  WMT22 panels need about 4 times the EM steps (§6 of the panel-evaluation spec, "Run time").
+  WMT22 panels need about 4 times the EM steps.
 
 ```python
 from epistemetry.models.declarations import (Categorical, Declarations, Factor, NotApplicable, Observation, Part,
@@ -351,50 +345,48 @@ from epistemetry.models.declarations import (Categorical, Declarations, Factor, 
 from epistemetry.models.kernels import Identity
 from epistemetry.models.lgm import Design
 
-tree = Tree(name="arm", source="arm", parent=(("cap90", "old_kernel"), ("cap99", "cap90")))
+tree = Tree(name="arm", source="arm", parent=(("tuned", "base"), ("tuned_more", "tuned")))
 d = Declarations(attributes=(Categorical(name="arm", absent=NotApplicable()),), implications=(tree,), nestings=(),
                  factors=tuple(Factor(name=a, parts=(Part(attribute=a, kernel=Identity()),),
                                       spread=Spread(name="arm_sd" if k == 0 else "shift_sd"), centering=Raw())
                                for k, a in enumerate(tree.depths)),
                  fixed=(), covariates=())
-units = [Observation(levels={"arm": a}, covariates={}) for a in ("old_kernel", "cap90", "cap99", "shipped")]
-Design.of(d, units).covariance({"arm_sd": 0.3, "shift_sd": 0.05})   # consumer's tree covariance
+units = [Observation(levels={"arm": a}, covariates={}) for a in ("base", "tuned", "tuned_more", "shipped")]
+Design.of(d, units).covariance({"arm_sd": 0.3, "shift_sd": 0.05})   # a configuration tree's covariance
 ```
 
 ## ratings: items judged in pairs
 
-`ratings.pairwise` is one fit over every comparison a panel of judges made: each item's quality per judge, net of
-the judge's order advantage and affinity offsets, with four random-effect spreads per judge
-(`docs/superpowers/specs/2026-09-25-pairwise-priors-checks-design.md` §1; ported from `a consumer`'s joint
-rating model). It is an instance of `models`: `declarations(decomposition, instruments, bias_sd=)` states the
-Bradley-Terry model as LGM declarations (each comparison a `Composite` of its first and second item, the quality
-and each judge's offset read first minus second, the order sensitivity first only, the pair terms on the pair) and
-`BradleyTerry.of(data, priors)` compiles it under the spec's drop rule, so a term that separates nothing in this
-store (with one judge, the offset; with one item ever shown first, the order sensitivity) is left out, its effects
-zero and its spread unreported (None). An item's quality decomposes over factors declared in `models`' grammar
-(`Decomposition`: the items' attributes, implications and nestings, `QualityFactor`s over them, main or joint, and
-each item's recorded levels, an unrecorded attribute at its level `absent`; `Decomposition.categorical` is one main
-factor per attribute). Factors that split the compared items alike merge into one under all their names
-(`BradleyTerry.kept_as`, `structure`), which is the residual where they split the items as the items split
-themselves; `Decomposition.aliasing(threshold=)` says which levels the items cannot separate, one row per item,
-before any comparison is spent, and `ComparisonData.restricted(comparisons)` is the data over some comparisons (the
-items and instruments they involve, renumbered, levels carried). Their contrasts are estimated jointly, and the quality's spreads share one prior on how its variance
-divides (`QualityPrior`, a `models.spread_priors.JointDivision`). A judge's order advantage and affinity bonus
-decompose the same way (`InstrumentDecomposition`, `docs/superpowers/specs/2026-11-08-new-and-pooled-instruments.md`):
-each the sum of terms over the instruments' attributes, a term `Fixed` (a column per level at `N(0, bias_sd^2)`) or
-`Learned` (a random factor whose spread `tau[name]` the data decide); `InstrumentDecomposition.independent(n)` is each
-instrument on its own, and `pooled_by("judge", levels)` is each judge's fixed term plus each instrument's learned
-deviation from it, so a judge's instruments borrow from each other as far as they agree. Every prior is stated in
-`Priors(instruments, quality, spreads)`, the instrument terms' in `InstrumentPriors`, the judges' spreads an
-`InstrumentSpreads` Strategy (`PenalizedComplexitySpreads`, or `PooledSpreads` with one population per term and each
-level of its `by` attributes), and every optimizer setting in `models.laplace.Fitting`. `fit(data,
-priors=, fitting=)` is the mode, by Laplace over the latent model (`models.laplace`), always from cold: it ranks and
-chooses and states no interval. In between cold fits refit only the effects with `refit_parameters(data, held,
-fitting=)`, which holds `held`'s spreads and is exact given them.
+`ratings.pairwise` is one fit over every comparison a panel of judges made: each item's quality per judge, net of the
+judge's order advantage and affinity offsets, with four random-effect spreads per judge. It is an instance of `models`:
+`declarations(decomposition, instruments, bias_sd=)` states the Bradley-Terry model as LGM declarations (each comparison
+a `Composite` of its first and second item, the quality and each judge's offset read first minus second, the order
+sensitivity first only, the pair terms on the pair) and `BradleyTerry.of(data, priors)` compiles it under `models`' drop
+rule, so a term that separates nothing in this store (with one judge, the offset; with one item ever shown first, the
+order sensitivity) is left out, its effects zero and its spread unreported (None). An item's quality decomposes over
+factors declared in `models`' grammar (`Decomposition`: the items' attributes, implications and nestings,
+`QualityFactor`s over them, main or joint, and each item's recorded levels, an unrecorded attribute at its level
+`absent`; `Decomposition.categorical` is one main factor per attribute). Factors that split the compared items alike
+merge into one under all their names (`BradleyTerry.kept_as`, `structure`), which is the residual where they split the
+items as the items split themselves; `Decomposition.aliasing(threshold=)` says which levels the items cannot separate,
+one row per item, before any comparison is spent, and `ComparisonData.restricted(comparisons)` is the data over some
+comparisons (the items and instruments they involve, renumbered, levels carried). Their contrasts are estimated jointly,
+and the quality's spreads share one prior on how its variance divides (`QualityPrior`, a
+`models.spread_priors.JointDivision`). A judge's order advantage and affinity bonus decompose the same way
+(`InstrumentDecomposition`): each the sum of terms over the instruments' attributes, a term `Fixed` (a column per level
+at `N(0, bias_sd^2)`) or `Learned` (a random factor whose spread `tau[name]` the data decide);
+`InstrumentDecomposition.independent(n)` is each instrument on its own, and `pooled_by("judge", levels)` is each judge's
+fixed term plus each instrument's learned deviation from it, so a judge's instruments borrow from each other as far as
+they agree. Every prior is stated in `Priors(instruments, quality, spreads)`, the instrument terms' in
+`InstrumentPriors`, the judges' spreads an `InstrumentSpreads` Strategy (`PenalizedComplexitySpreads`, or
+`PooledSpreads` with one population per term and each level of its `by` attributes), and every optimizer setting in
+`models.laplace.Fitting`. `fit(data, priors=, fitting=)` is the mode, by Laplace over the latent model
+(`models.laplace`), always from cold: it ranks and chooses and states no interval. In between cold fits refit only the
+effects with `refit_parameters(data, held, fitting=)`, which holds `held`'s spreads and is exact given them.
 
-**Typed.** `pairwise` is generic in the caller's labels: `fit(ComparisonData.of(tocs, judges, comparisons, decomposition,
-instrument_decomposition=InstrumentDecomposition.independent(len(judges))), ...)` is a
-`PairwiseFit[TocId, JudgeKey]` when those are the labels' types, and `percentiles` comes back keyed by `TocId`.
+**Typed.** `pairwise` is generic in the caller's labels: `fit(ComparisonData.of(items, judges, comparisons,
+decomposition, instrument_decomposition=InstrumentDecomposition.independent(len(judges))), ...)` is a
+`PairwiseFit[ItemId, JudgeKey]` when those are the labels' types, and `percentiles` comes back keyed by `ItemId`.
 
 ### Its posterior
 
@@ -466,7 +458,7 @@ size and divergences over exactly the draws the target reads.
 
 `ratings.lfo.forecasts(data, held_out, fit=, refit=)` forecasts each call of a held-out sequence (a tournament) from
 the comparisons before it, without a fit per call: approximate leave-future-out cross-validation (Bürkner, Gabry and
-Vehtari 2020; `docs/superpowers/specs/2026-11-09-psis-lfo.md`). A call is forecast from the last fit's draws, weighted
+Vehtari 2020). A call is forecast from the last fit's draws, weighted
 by the likelihood of the verdicts recorded since and Pareto-smoothed (`stats.psis`); where the weights' k-hat exceeds
 the threshold, the rule refits on the base and the calls so far and the sequence continues from that fit. Effects the
 fit never saw, a new instrument's among them (declared from `data`'s own instrument decomposition), are drawn once for
@@ -502,7 +494,7 @@ the gate; `experiments/psis_lfo.py`):
 
 A scheduler deciding which run to continue, which judgment to buy or which audit to make faces one problem: units
 whose final values are uncertain, actions that reduce the uncertainty at a cost, and a decision that reads a few
-functionals of the units (`docs/superpowers/specs/2026-10-11-decision-layer-design.md`).
+functionals of the units.
 
 - **The belief** is any `epistemetry.stats.belief.Belief` (below, in `stats`): `decide` reads a belief only through
   that protocol, so the same targets, policies and stopping rules serve every belief that meets it.
@@ -576,7 +568,7 @@ functionals of the units (`docs/superpowers/specs/2026-10-11-decision-layer-desi
   more units to see and for which arms, never which units: the order is the replay's, so a belief that assumes
   exchangeable units stays honest.
 - **`schedule`.** One scheduling problem: what to run, and how, against every resource it uses
-  (`docs/superpowers/specs/2026-11-01-joint-scheduling.md`, steps 1 and 2). A value source (`ValueSource`: a campaign)
+  A value source (`ValueSource`: a campaign)
   states a versioned `Statement`: its belief (`StatedBelief`, any `Belief` that names its `Representation` and records
   itself: dense `LinearGaussian` or `FactoredGaussian`), the rows its decisions read, its priced target and stop rule,
   its candidate actions (each the measurements it takes, the jobs it launches and its cost; a bundle launches several),
@@ -601,7 +593,7 @@ functionals of the units (`docs/superpowers/specs/2026-10-11-decision-layer-desi
   `audit_share_for_information` and `audit_probability` size the audit. `normal_mixture_cs` and `betting_cs` are
   anytime-valid confidence sequences for a running mean (Howard et al. 2021; Waudby-Smith and Ramdas 2024).
 
-**What shaped it, measured on `a consumer`'s learning curves:**
+**What shaped it, measured on a training campaign's learning curves:**
 
 - **Forecast errors are spike-and-slab, and shared within a configuration.** The standardized errors have excess
   kurtosis 73, and their correlation is 0.54 between seeds of one arm. A Gaussian with the right variance is still
@@ -611,7 +603,7 @@ functionals of the units (`docs/superpowers/specs/2026-10-11-decision-layer-desi
   sample means valued a null action at +7 standard errors.
 - **`active_inference_mean` needs both standard errors.** One alone over-covered the campaign's own mean (0.98).
 - **The integration check.** On 250 held-out arm-vs-base comparisons in 35 families (three-way at 0.5 pp),
-  consumer's replay running on this layer reproduces its prototype's frontier: 58.5% of the GPU-seconds of running
+  a replay running on this layer reproduces a hand-built prototype's frontier: 58.5% of the GPU-seconds of running
   every arm to the end, for 2 wrong calls, at a price of 3e-5 per GPU-second.
 - **Exploration is adaptive, claims are not.** At five seeds an anytime-valid paired test has power 0.22 where a
   fixed design has 0.71, so a campaign uses this layer to decide what to run, and states its arm-level claims from
@@ -627,11 +619,10 @@ through `value` and every target).
 A figure is a small spec, not a page written by hand. `viz` cuts a belief over units into a table (each cell's
 posterior center with an interval, along an x attribute, one line per series level, one panel per facet combination,
 the observations as points) and draws that table as a self-contained HTML page or a vector figure for a paper, writing
-the table's CSV beside it so a write-up can cite the numbers
-(`docs/superpowers/specs/2026-11-01-belief-slices-and-plots.md`).
+the table's CSV beside it so a write-up can cite the numbers.
 
 A consumer implements `SliceSource`, or builds the plain `Source`: its **units**, each a mapping from attribute name
-to level (`{"V": "5000", "venue": "dewiki", "size": "4", "arm": "cap90"}`); its **belief**, read unit by unit
+to level (`{"V": "5000", "venue": "news", "size": "4", "arm": "tuned"}`); its **belief**, read unit by unit
 (`Moments(belief=, rows=, noise=)` for a Gaussian, each unit's row its functional over the belief's parameters and
 `noise` one more draw's variance; `Draws(..., draws=, seed=)` for any other `Belief`, its draws' quantiles), or None
 for data only; and its **observations** (`Observation(unit=, value=, attributes={"seed": "42"})`). The source decides
@@ -678,21 +669,21 @@ refused (facet or filter), and references (`references=("chance",)`) are drawn g
 epistemetry plot figs/curves.yaml
 epistemetry plot figs/curves.yaml --where V=10000 --out figs/curves_v10k.pdf
 # No file: every field is a flag (--facet, --where and --reference repeat; --order is comma-separated).
-epistemetry plot --figure slice --source consumer.figures:history --x size:log2 --series arm --facet venue \
-    --where V=5000 --interval credible:0.95 --display consumer.figures:percent --out curves.html
+epistemetry plot --figure slice --source project.figures:history --x size:log2 --series arm --facet venue \
+    --where V=5000 --interval credible:0.95 --display project.figures:percent --out curves.html
 ```
 
 ```yaml
 # figs/curves.yaml
 figure: slice                      # or calibration (below)
-source: consumer.figures:history     # module:attr, a SliceSource, resolved once (the current directory is importable)
+source: project.figures:history     # module:attr, a SliceSource, resolved once (the current directory is importable)
 x: size:log2                       # or <attribute>:linear | :ordinal[:L1,L2..] | :nominal[:L1,L2..] | :sorted-descending
 series: arm
 facets: [venue]
 where: {V: 5000}                   # attribute: a level or a list of levels kept
 interval: credible:0.95            # credible | predictive | observed | estimated : level
-display: consumer.figures:percent    # identity, or module:attr naming a Display
-order: [cap90, pm100]              # optional: the series drawn, in palette order (sorted levels when omitted)
+display: project.figures:percent    # identity, or module:attr naming a Display
+order: [tuned, shipped]            # optional: the series drawn, in palette order (sorted levels when omitted)
 references: [chance]               # optional
 out: figs/curves.html
 title: Learning curves             # optional, as is y_label
@@ -716,17 +707,17 @@ the flags need nothing beyond numpy. `viz.take(source, slice)` gives the table w
 ### The calibration view: each observation against the forecast that chose it
 
 A campaign that forecasts before it measures wants to see whether its forecasts were right. No single belief can say:
-each observation is read against the belief *before* it arrived, the one that chose it
-(`docs/superpowers/specs/2026-11-08-calibration-views.md`). A consumer implements `ForecastSource`, or builds the
-plain `Forecasts`, from its ledger: each `Forecast` its arrival `order`, the `batch` (the decision that took it), the
-`value`, the belief's `predictive` for it as an exact measurement (`GaussianPredictive(mean=, var=)`: the latent's
-variance plus the noise the belief models; `DrawsPredictive(draws=)` for one given as draws; `BernoulliPredictive(p=)`
-for a binary outcome, its value 0 or 1 and its measurement variance 0), the **realized** `measurement_var` of the value's own error (a value
-forecast from a partial learning curve its forecast variance, a finished run 0; required, never defaulted), and its
-`attributes`. The figure computes every standardized error itself, $z = (y - m) / \sqrt{v + v_\text{meas}}$, and is
-never handed one; a forecast with both variances 0 has no z and is refused. It computes each forecast's probability
-integral transform too, the interval from its predictive's CDF just below the value to the CDF at it, convolved with
-the value's own error (`cdf_interval`: $\Phi(z)$ at both ends for a Gaussian, the jump at the outcome for a binary one).
+each observation is read against the belief *before* it arrived, the one that chose it. A consumer implements
+`ForecastSource`, or builds the plain `Forecasts`, from its ledger: each `Forecast` its arrival `order`, the `batch`
+(the decision that took it), the `value`, the belief's `predictive` for it as an exact measurement
+(`GaussianPredictive(mean=, var=)`: the latent's variance plus the noise the belief models; `DrawsPredictive(draws=)`
+for one given as draws; `BernoulliPredictive(p=)` for a binary outcome, its value 0 or 1 and its measurement variance
+0), the **realized** `measurement_var` of the value's own error (a value forecast from a partial learning curve its
+forecast variance, a finished run 0; required, never defaulted), and its `attributes`. The figure computes every
+standardized error itself, $z = (y - m) / \sqrt{v + v_\text{meas}}$, and is never handed one; a forecast with both
+variances 0 has no z and is refused. It computes each forecast's probability integral transform too, the interval from
+its predictive's CDF just below the value to the CDF at it, convolved with the value's own error (`cdf_interval`:
+$\Phi(z)$ at both ends for a Gaussian, the jump at the outcome for a binary one).
 
 | part | choices | what it draws |
 |---|---|---|
@@ -764,7 +755,7 @@ table = viz.calibration(ledger, series="arm", facets=(), where={}, view=Standard
 ```yaml
 # figs/z.yaml
 figure: calibration
-source: consumer.figures:ledger      # module:attr, a ForecastSource
+source: project.figures:ledger      # module:attr, a ForecastSource
 x: arrival                         # or a slice's coordinate; with standardized and on-scale only
 series: arm
 view: standardized                 # or on-scale:<level> (with display:), pit:<bins>:<level>, reliability:<bins>:<level>
@@ -782,16 +773,16 @@ view's center and ends on the display scale, its label and the rules marking it)
 window, the PIT's bins and the reliability groups (each with its edges, count and band), and in its header the view,
 the display, how each predictive was read, and each rule's record.
 
-Not built yet: the seed-spread figure (replicate groups, not forecasts), the calibration views spec's §6.
+Not built yet: the seed-spread figure (replicate groups, not forecasts).
 
 ### Grids: rank probabilities, and observed against predicted by cell
 
 A grid is a matrix of cells, each a number shaded on a declared scale with a short text over it, its table one row
-per cell (`docs/superpowers/specs/2026-11-08-categories-pit-and-grids.md` §3). Its reading is required:
+per cell. Its reading is required:
 
 | reading | source | each cell |
 |---|---|---|
-| `Ranks(item="group", descending=True)` | a `RankSource` (or `JointDraws(units=, draws=)`): the units and **joint** draws of their values, one row per draw | P(the item holds rank r), rows by expected rank; the table adds each row's expected rank and P(rank r or better) |
+| `Ranks(item="item", descending=True)` | a `RankSource` (or `JointDraws(units=, draws=)`): the units and **joint** draws of their values, one row per draw | P(the item holds rank r), rows by expected rank; the table adds each row's expected rank and P(rank r or better) |
 | `Residuals(rows="judge", columns="item", mirror=False)` | a `ForecastSource`, as the calibration view's | $r = \sum (y - m) / \sqrt{\sum (v + v_\text{meas})}$ of the cell's forecasts, on a diverging scale; an empty cell marked |
 
 `mirror=True` folds a pairwise comparison's two orders into one cell (a binary outcome and its p flipped), the lower
@@ -799,12 +790,12 @@ triangle the upper with the sign turned. Joint draws are required for ranks beca
 and a ranking read from marginals misstates it; the consumer draws them, with its seed in its own record.
 
 ```python
-table = viz.grid(source, reading=Ranks(item="group", descending=True), out="ranks.html")
+table = viz.grid(source, reading=Ranks(item="item", descending=True), out="ranks.html")
 ```
 
 ```bash
-epistemetry plot --figure grid --source consumer.figures:draws --reading ranks:group:descending --out ranks.pdf
-epistemetry plot --figure grid --source consumer.figures:verdicts --reading residuals:first:second:mirror --out r.html
+epistemetry plot --figure grid --source project.figures:draws --reading ranks:item:descending --out ranks.pdf
+epistemetry plot --figure grid --source project.figures:verdicts --reading residuals:first:second:mirror --out r.html
 ```
 
 ---
@@ -822,11 +813,11 @@ epistemetry plot --figure grid --source consumer.figures:verdicts --reading resi
 | `belief` | the protocol every belief the decision layer reads meets, and its Gaussian core, dense and factored | `Belief`, `Revision`, `LinearGaussian`, `FactoredGaussian`, `Representation`, `GaussianRevision` |
 | `urn` | a finite population's arm means under the Bayesian bootstrap: no parametric form, exact once every unit is seen | `FinitePopulation`, `UrnRevision` |
 | `retention` | what a fit keeps of its draws: the draws, their mean and covariance, or each quantity's moments, each a monoid under merging chains | `Retention`, `KeepSample`, `KeepMeanCovariance`, `KeepMoments`, `Sample`, `MeanCovariance`, `Moments` |
-| `records` | a configuration object (a target, a stopping or escalation rule, a drop rule, a spread prior), or a statement's belief, as data: its fields, each as its annotation says (an array as its dtype, shape and elements), and its type, `<namespace>.<ClassName>` (each class declares its namespace: `class Rule(Recordable, namespace="reblock")`), rebuilt by `revive` | `Recordable`, `revive` |
+| `records` | a configuration object (a target, a stopping or escalation rule, a drop rule, a spread prior), or a statement's belief, as data: its fields, each as its annotation says (an array as its dtype, shape and elements), and its type, `<namespace>.<ClassName>` (each class declares its namespace: `class Rule(Recordable, namespace="myproject")`), rebuilt by `revive` | `Recordable`, `revive` |
 
-`checks` is shared by every consumer: consumer runs `calibration` on its audit picks, a consumer on held-out claims, and
-consumer's scheduler checks its forecasts with `pit` over `held_out_folds`, which never split a group's units (their
-errors are correlated, so row-level splits overstate calibration).
+`checks` is shared by every part: `calibration` for audited picks or held-out claims, and `pit` over
+`held_out_folds` for a scheduler's forecasts, folds which never split a group's units (their errors are correlated,
+so row-level splits overstate calibration).
 
 `retention` is a Strategy over what a fit keeps, chosen where the fit is asked for: `Sample` answers every readout,
 ranks and quantiles included; `MeanCovariance` every linear contrast; `Moments` each quantity's own mean and variance.
@@ -870,19 +861,6 @@ panel's batched reductions is a live option.
 **Typed.** The package ships `py.typed`, so a consumer's type checker reads its annotations, and CI runs
 `mypy --strict` over it first. The jaxtyping shape annotations are enforced at test time under
 `pytest --shapecheck` with the `shapecheck` extra installed (`tests/conftest.py`), which CI runs.
-
-## Design docs
-
-Specs and plans live in `docs/` here; the original Scorer-basis extraction's are in `a consumer`'s
-`docs/`. The package was called kernelcore until 2026-10-12, when it split into its four parts and took this name:
-documents dated before then use the old name and the old flat module paths (`kernelcore.pairwise` for today's
-`epistemetry.ratings.pairwise`). The *findings*, meaning what is known, what it cost and what did not work, live in
-`notes` under `pages/methods/`, `pages/` and `pages/consumer/`.
-
-Docstrings and this README name the projects each part was built for or measured on, by their GitHub names.
-GeoffChurch/REU_Slum_Optimization is public; a consumer, consumer, a consumer, a benchmark,
-tooling and notes are not, so a document cited in one of them cannot be followed from here. Every claim
-in this repository states its own numbers, and no code or test here reads anything from those projects.
 
 ## License
 

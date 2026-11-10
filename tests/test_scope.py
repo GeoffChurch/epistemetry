@@ -2,9 +2,9 @@
 
 The scope is the shrinkage strength lambda of each instrument's per-group noise floor toward its pooled one,
 resolved once by the caller: `AUDITING` (lambda 0) and `POOLING` (lambda 1) reproduce the per-group and the pooled
-floors bit for bit, and every lambda between is their stated mix. The expected floors below are computed the way
-GeoffChurch/a benchmark computed them when it measured the trade-off (`results/explore_scope.md`), from public
-primitives, so the library is checked against the very numbers the presets were chosen on.
+floors bit for bit, and every lambda between is their stated mix. The expected floors below are computed the way the
+prototype that measured the trade-off computed them, from public primitives, so the library is checked against the
+very numbers the presets were chosen on.
 """
 from __future__ import annotations
 
@@ -39,8 +39,8 @@ def _panel(seed: int, F: int = 7, N: int = 40, C: int = 9) -> np.ndarray:
     return (z - z.mean(axis=(1, 2), keepdims=True)) / z.std(axis=(1, 2), keepdims=True)
 
 
-def _bench_floors(z: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """The per-group and global floors as the bench's prototype computed them."""
+def _prototype_floors(z: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The per-group and global floors as the prototype computed them."""
     F, N, C = z.shape
     ref = loo_median(z, axis=0)
     group = 1.0 - weighted_pearson_rows(z[..., None, :], ref, np.ones_like(ref))[..., 0]
@@ -78,7 +78,7 @@ def test_a_mix_is_the_stated_linear_one() -> None:
 
 def test_auditing_reproduces_the_per_group_floor_bit_for_bit() -> None:
     z = _panel(0)
-    group, _ = _bench_floors(z)
+    group, _ = _prototype_floors(z)
     r = first_order_anomaly(z, scope=AUDITING)
     np.testing.assert_array_equal(r.noise_floor, group)
     np.testing.assert_array_equal(r.reliability, frame_reliability(group))
@@ -86,13 +86,13 @@ def test_auditing_reproduces_the_per_group_floor_bit_for_bit() -> None:
 
 def test_pooling_reproduces_the_global_floor_bit_for_bit() -> None:
     z = _panel(1)
-    _, pooled = _bench_floors(z)
+    _, pooled = _prototype_floors(z)
     np.testing.assert_array_equal(first_order_anomaly(z, scope=POOLING).noise_floor, pooled)
 
 
 def test_an_intermediate_strength_mixes_the_two_floors() -> None:
     z = _panel(2)
-    group, pooled = _bench_floors(z)
+    group, pooled = _prototype_floors(z)
     r = first_order_anomaly(z, scope=ReliabilityScope(strength=0.75))
     np.testing.assert_allclose(r.noise_floor, 0.25 * group + 0.75 * pooled, rtol=0, atol=1e-15)
 

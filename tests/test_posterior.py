@@ -291,7 +291,7 @@ def test_under_plain_bradley_terry_it_is_the_plain_percentile() -> None:
 
 @pytest.mark.slow
 def test_removing_the_affinity_bonus_moves_percentiles_as_simulated() -> None:
-    """Prototype: bonus 1.491 for a true 1.5; mean error to the bonus-free truth 0.027, to the
+    """Measured earlier: bonus 1.491 for a true 1.5; mean error to the bonus-free truth 0.027, to the
     biased one 0.117. On 2,500 comparisons and 2 chains of 200, not 4,000 and SMALL. Over 25 redrawn stores the bonus
     read 1.59 on average with a standard deviation of 0.19 (1.20 to 1.92; 0.12 at 4,000), so it is asserted within
     0.5: that held on 25 of 25 there and at 3,000, 24 at 2,000, where within 0.3 held on 20 at 2,500 and 24 at 4,000.
@@ -316,7 +316,7 @@ def test_removing_the_affinity_bonus_moves_percentiles_as_simulated() -> None:
 
 @pytest.mark.slow
 def test_a_pair_compared_many_times_converges_to_its_observed_rate() -> None:
-    """Prototype: fitted 0.786, observed 0.800, the qualities alone predict 0.383. The fitted
+    """Measured earlier: fitted 0.786, observed 0.800, the qualities alone predict 0.383. The fitted
     rate is the posterior predictive of the pair, both presentation orders averaged."""
     rng = np.random.default_rng(4)
     cs, truth = simulate(rng, 20, ((0.0, 0.0, 9),), 1500)

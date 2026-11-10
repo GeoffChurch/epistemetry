@@ -1,6 +1,5 @@
-"""One scheduling problem (`epistemetry.design.schedule`; docs/superpowers/specs/2026-11-01-joint-scheduling.md, steps 1
-and 2 of its order of work): the problem's types, the resource models' composition rule, the statement (a source's
-belief and menu, one route), and the `Decomposed` Strategy."""
+"""One scheduling problem (`epistemetry.design.schedule`): the problem's types, the resource models' composition rule,
+the statement (a source's belief and menu, one route), and the `Decomposed` Strategy."""
 from __future__ import annotations
 
 import json
@@ -266,7 +265,7 @@ def test_a_solver_refuses_a_statement_of_another_version() -> None:
 # ---- one model, several representations: the solver cannot tell them apart ------------------------------------------
 
 def _joint_predictive(fac: FactoredGaussian, functionals: np.ndarray) -> tuple[LinearGaussian, np.ndarray]:
-    """The same model held as the dense joint predictive the spec first named, and the decisions' rows over it: its
+    """The same model held as the dense joint predictive, and the decisions' rows over it: its
     units are the m candidates' measurements and the q decisions' functionals, one (m + q) x (m + q) covariance, and a
     candidate taken is its unit read exactly. Built from a belief with nothing taken."""
     assert not fac.present.any()

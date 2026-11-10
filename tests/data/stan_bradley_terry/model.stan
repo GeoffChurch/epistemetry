@@ -1,7 +1,7 @@
 // Bradley-Terry with one quality factor and per-instrument terms, stated from the comparisons directly (no design
-// matrix), as the reference epistemetry's NUTS Strategy over the general model is checked against (the latent-model
-// spec, §10 step 3; step 3's plan, D9). It reads nothing of epistemetry: items, levels, instruments and pairs are
-// indices, and the terms are written out as `epistemetry.ratings.pairwise` defines them.
+// matrix), as the reference epistemetry's NUTS Strategy over the general model is checked against. It reads nothing
+// of epistemetry: items, levels, instruments and pairs are indices, and the terms are written out as
+// `epistemetry.ratings.pairwise` defines them.
 //
 //   eta = q[first] - q[second]                                   q = W sqrt(rho) z_eps + W sqrt(1 - rho) z_beta[level]
 //       + sig_u[s] (z_u[first, s] - z_u[second, s])             an item's offset under the instrument

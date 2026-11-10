@@ -1,4 +1,4 @@
-"""Adaptive inference beside the decisions (docs/superpowers/specs/2026-10-11-decision-layer-design.md §4, step 6):
+"""Adaptive inference beside the decisions:
 the decision record a ledger keeps, audit probabilities, and the active-inference (AIPW) estimator that stays
 unbiased when units are stopped early on a forecast and a randomized share is audited to completion."""
 from __future__ import annotations

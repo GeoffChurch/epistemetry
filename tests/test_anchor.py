@@ -1,29 +1,19 @@
-"""Tests for epistemetry.panel.anchor -- THE ANCHOR AXIS, BUILD-NEW (docs/superpowers/specs/
-2026-07-04-kernelcore-refactor-design.md, in the consumer repo, §2 anchor.py + §1 red-team
-Option-B correction; Task 1.7). Unlike residual.py/spectral.py/coherence.py (verbatim relocations
-of already-named functions), `forward_accuracy` and `anchored_confirm` do not exist as named,
-importable functions anywhere in `consumer` today -- their logic lives inline in two scripts:
-
-  - `scripts/concept_space.py:21`      fwd_acc = np.sum(fwd * gold, axis=2)
-  - `scripts/badref_translator_confirm.py:37`
-        confirm = two_way_spike(dg) * (dg - df > 0.2) * frame_reliability(np.median(dg, 1))[:, None]
-
-This module promotes both to first-class functionals, kept DISTINCT per the design spec (do NOT
+"""Tests for epistemetry.panel.anchor -- THE ANCHOR AXIS: two first-class functionals, kept DISTINCT (do NOT
 fold them -- they are different functionals over different inputs: forward_accuracy is a one-way
-distance-to-anchor over raw embeddings; anchored_confirm is a cycle-against-anchor anomaly over
-discrepancy fields).
+distance-to-anchor over raw embeddings,
 
-epistemetry is a STANDALONE repo: the required (non-skippable) tests below do NOT import
-`consumer` -- every frozen `expected` literal was captured from the real source formula/
-functions on the exact fixture given in the same test, via a throwaway (uncommitted) script.
+    fwd_acc = np.sum(fwd * gold, axis=2)
 
-For `anchored_confirm`, the "source formula" calls two already-relocated, byte-verified primitives
-(`two_way_spike` -- Task 1.4 -- and `frame_reliability` -- Task 1.2), so the frozen literal below
-was captured by actually running `consumer.relational`'s real functions (not epistemetry's own
-copies) through badref_translator_confirm.py:37's exact expression:
+and anchored_confirm is a cycle-against-anchor anomaly over discrepancy fields,
+
+    confirm = two_way_spike(dg) * (dg - df > 0.2) * frame_reliability(np.median(dg, 1))[:, None]
+
+Every frozen `expected` literal was captured from that formula on the exact fixture given in the
+same test. For `anchored_confirm`:
 
     import numpy as np
-    from consumer.relational import frame_reliability, two_way_spike
+    from epistemetry.panel.moments import frame_reliability
+    from epistemetry.panel.residual import two_way_spike
 
     DG = np.array([
         [0.10, 0.11, 0.12, 0.13],
@@ -39,18 +29,12 @@ which printed (numpy 1.26.4, python 3.12.9):
     [[0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0],
      [0.0, 0.0, 0.0, 56.41613397018931]]
 
-For `forward_accuracy`, the "source" IS the bare numpy expression itself (concept_space.py has no
-named function to import -- it is a top-level script variable assignment) -- so its frozen literal
-was captured by running that exact expression, `np.sum(fwd * gold, axis=2)`, on a fixed
-(L,C,d)=(3,4,768) fixture (matching concept_space.py's real (L,C,768) shape convention; d=768 has
-no bearing on correctness of a last-axis reduction, but is used here to mirror the production
-shape exactly per the task brief). Because there is no named consumer repo symbol to
-live-cross-check `forward_accuracy` against (concept_space.py is a run-and-plot script, not an
-importable library -- executing it requires on-disk embeddings and writes figures), this file adds
-a *general-formula* test instead (a second, unfrozen fixture compared against the same raw
-expression computed inline) to pin the identity beyond one frozen snapshot, plus a 2-D-input test
-proving the implementation reduces `axis=-1` generally rather than a hardcoded `axis=2` (they are
-equal only because concept_space.py's array happens to be 3-D).
+For `forward_accuracy`, the frozen literal is `np.sum(fwd * gold, axis=2)` on a fixed
+(L,C,d)=(3,4,768) fixture (an (L,C,768) embedding shape; d=768 has no bearing on correctness of a
+last-axis reduction). This file adds a *general-formula* test (a second, unfrozen fixture compared
+against the same raw expression computed inline) to pin the identity beyond one frozen snapshot,
+plus a 2-D-input test proving the implementation reduces `axis=-1` generally rather than a hardcoded
+`axis=2`.
 """
 from __future__ import annotations
 
@@ -61,7 +45,7 @@ from epistemetry.panel.moments import frame_reliability
 from epistemetry.panel.residual import two_way_spike
 
 # ---------------------------------------------------------------------------------------------
-# forward_accuracy -- the ABS location (concept_space.py:21)
+# forward_accuracy -- the ABS location
 # ---------------------------------------------------------------------------------------------
 
 
@@ -74,10 +58,10 @@ def _frame(C, d, seed):
     return V / np.linalg.norm(V, axis=1, keepdims=True)
 
 
-def test_forward_accuracy_matches_concept_space_frozen_fixture():
-    # captured by running `np.sum(fwd * gold, axis=2)` -- concept_space.py:21's exact expression
-    # -- on this (L,C,d)=(3,4,768) fixture (fwd = stack of _frame(4,768,seed) for seed in 0..2;
-    # gold = the same for seed in 50..52, a disjoint seed block).
+def test_forward_accuracy_matches_frozen_fixture():
+    # captured by running `np.sum(fwd * gold, axis=2)` on this (L,C,d)=(3,4,768) fixture (fwd =
+    # stack of _frame(4,768,seed) for seed in 0..2; gold = the same for seed in 50..52, a disjoint
+    # seed block).
     fwd = np.stack([_frame(4, 768, seed=i) for i in range(3)])
     gold = np.stack([_frame(4, 768, seed=i + 50) for i in range(3)])
     expected = np.array(
@@ -100,7 +84,7 @@ def test_forward_accuracy_matches_raw_formula_on_second_fixture():
 
 
 def test_forward_accuracy_reduces_last_axis_not_hardcoded_to_2():
-    """concept_space.py's own array happens to be 3-D (L,C,768), where axis=2 == axis=-1. Use a
+    """An (L,C,768) embedding array is 3-D, where axis=2 == axis=-1. Use a
     2-D (C,d) fixture (no leading language axis) to prove the implementation reduces whichever
     axis is LAST, not a hardcoded `axis=2` (which would IndexError on a 2-D input)."""
     hyp = _frame(6, 10, seed=1)
@@ -119,7 +103,7 @@ def test_forward_accuracy_identical_rows_is_exactly_one():
 
 
 # ---------------------------------------------------------------------------------------------
-# anchored_confirm -- the round-trip gauge-repair anomaly (badref_translator_confirm.py:37)
+# anchored_confirm -- the round-trip gauge-repair anomaly
 # ---------------------------------------------------------------------------------------------
 
 _DG = np.array(
@@ -134,9 +118,8 @@ _DF = _DG.copy()
 _DF[3, 3] = 0.5   # only (3,3) opens a dg - df > 0.2 gap; every other cell's gate stays shut
 
 
-def test_anchored_confirm_matches_badref_translator_confirm_frozen_fixture():
-    # captured from consumer.relational's real two_way_spike/frame_reliability -- see module
-    # docstring for the exact capture script and printed output.
+def test_anchored_confirm_matches_frozen_fixture():
+    # frozen -- see module docstring for the exact capture script and printed output.
     expected = np.array(
         [
             [0.0, 0.0, 0.0, 0.0],
@@ -153,8 +136,7 @@ def test_anchored_confirm_matches_badref_translator_confirm_frozen_fixture():
 
 
 def test_anchored_confirm_matches_live_formula_recomposition():
-    """Independently re-derives badref_translator_confirm.py:37's formula on a DIFFERENT fixture
-    using epistemetry's own (already byte-verified against the consumer, Task 1.2/1.4)
+    """Independently re-derives the confirm formula on a DIFFERENT fixture using
     two_way_spike/frame_reliability -- pins anchor.py's composition (operator precedence, the 0.2
     literal, the dg-vs-df order, the trailing `[:, None]` broadcast) independently of the frozen
     literal above."""
@@ -177,7 +159,7 @@ def test_anchored_confirm_gate_excludes_small_gaps():
 
 
 # ---------------------------------------------------------------------------------------------
-# Distinctness -- the plan's key test: forward_accuracy and anchored_confirm must flag DIFFERENT
+# Distinctness -- the key test: forward_accuracy and anchored_confirm must flag DIFFERENT
 # cells on a shared (L,C) coordinate scheme, proving ABS is a genuinely separate signal from the
 # anchored-confirm anomaly, not a re-encoding of it.
 # ---------------------------------------------------------------------------------------------

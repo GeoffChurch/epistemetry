@@ -1,26 +1,19 @@
-"""Tests for epistemetry.panel.moments -- shared numeric primitives relocated VERBATIM from
-consumer/relational.py (consumer repo, lines ~23-70; Task 1.2 of
-a consumer's docs/superpowers/specs/2026-07-04-kernelcore-refactor-design.md, in the consumer repo).
+"""Tests for epistemetry.panel.moments -- shared numeric primitives.
 
-epistemetry is now a STANDALONE repo, so this file deliberately does NOT import `consumer`
-anywhere in its required (non-skippable) tests -- that would couple the two repos and break at the
-Task-1.12 flip, when the consumer's own copies of these functions are deleted. Instead every
-`expected` array below is a FROZEN literal captured from consumer.relational's real functions --
-the SOURCE OF TRUTH -- on the exact fixed inputs given in the same test, e.g.:
+Every `expected` array below is a FROZEN literal: these functions' output on the exact fixed inputs
+given in the same test, e.g.:
 
     python -c "
     import numpy as np
-    from consumer.relational import weighted_quantile
+    from epistemetry.panel.moments import weighted_quantile
     vals = np.array([[1.0], [1.0], [9.0], [9.0]])
     w = np.array([1.0, 1.0, 1.0, 1.0])
     print(weighted_quantile(vals, w, 0.25).tolist())
     "
 
-Every other fixture/expected pair below was produced the same way (see the per-test comment). This
-makes the test prove the copy in epistemetry.panel.moments is faithful to consumer.relational, without
-the test itself ever depending on `consumer` being installed. Comparisons are exact
-(np.testing.assert_array_equal, atol=0): identical numpy ops on identical inputs are bit-reproducible
-on the same numpy version/hardware, so any drift from a byte-identical copy shows up immediately.
+Every other fixture/expected pair below was produced the same way (see the per-test comment).
+Comparisons are exact (np.testing.assert_array_equal, atol=0): identical numpy ops on identical
+inputs are bit-reproducible on the same numpy version/hardware, so any drift shows up immediately.
 """
 from __future__ import annotations
 
@@ -43,7 +36,7 @@ _RZ_X2D = np.array(
 
 
 def test_robust_z_axis0():
-    # captured: consumer.relational.robust_z(_RZ_X2D, axis=0)
+    # frozen: robust_z(_RZ_X2D, axis=0)
     expected = np.array(
         [
             [-0.6744907594765952, -1.3489815189531904, -1.3489815189531904, -0.6744907594765952],
@@ -55,7 +48,7 @@ def test_robust_z_axis0():
 
 
 def test_robust_z_axis1():
-    # captured: consumer.relational.robust_z(_RZ_X2D, axis=1)
+    # frozen: robust_z(_RZ_X2D, axis=1)
     expected = np.array(
         [
             [-1.011736139214893, -0.3372453797382976, 0.3372453797382976, 1.011736139214893],
@@ -73,7 +66,7 @@ def test_robust_z_1d_degenerate_mad_and_floor():
     exact behavior of the relative floor (it is a GLOBAL flatten-median floor, not axis-restricted)
     that a close-but-not-exact reimplementation would likely get wrong."""
     x = np.array([1.0, 2.0, 2.0, 2.0, 100.0])
-    # captured: consumer.relational.robust_z(x, axis=0)
+    # frozen: robust_z(x, axis=0)
     expected = np.array([-1000000000000.0, 0.0, 0.0, 0.0, 98000000000000.0])
     np.testing.assert_array_equal(robust_z(x, axis=0), expected)
 
@@ -86,15 +79,15 @@ def test_robust_z_1d_degenerate_mad_and_floor():
 @pytest.mark.parametrize(
     "noise_floor, expected",
     [
-        # captured: consumer.relational.frame_reliability(np.array([0.0, 0.5, 1.0, 1.5]))
+        # frozen: frame_reliability(np.array([0.0, 0.5, 1.0, 1.5]))
         pytest.param(
             np.array([0.0, 0.5, 1.0, 1.5]), np.array([1.0, 0.25, 0.0, 0.0]), id="floor_0_to_1.5"
         ),
         # all-zero vector (every frame perfectly reliable) -- the zero-vector edge case
-        # captured: consumer.relational.frame_reliability(np.zeros(5))
+        # frozen: frame_reliability(np.zeros(5))
         pytest.param(np.zeros(5), np.array([1.0, 1.0, 1.0, 1.0, 1.0]), id="all_zeros"),
         # out-of-[0,1] noise floors exercise both clip boundaries
-        # captured: consumer.relational.frame_reliability(np.array([2.0, -0.5, 0.3]))
+        # frozen: frame_reliability(np.array([2.0, -0.5, 0.3]))
         pytest.param(
             np.array([2.0, -0.5, 0.3]),
             np.array([0.0, 1.0, 0.48999999999999994]),
@@ -116,7 +109,7 @@ def test_weighted_quantile_equal_weights_brackets_split():
     camp, the upper quartile on the high camp, and q=0.5 (the median) takes the lower tie-break."""
     vals = np.array([[1.0], [1.0], [9.0], [9.0]]).T
     w = np.array([1.0, 1.0, 1.0, 1.0])
-    # captured: consumer.relational.weighted_quantile(vals, w, {0.25, 0.5, 0.75})
+    # frozen: weighted_quantile(vals, w, {0.25, 0.5, 0.75})
     np.testing.assert_array_equal(weighted_quantile(vals, w, 0.25), np.array([1.0]))
     np.testing.assert_array_equal(weighted_quantile(vals, w, 0.5), np.array([1.0]))
     np.testing.assert_array_equal(weighted_quantile(vals, w, 0.75), np.array([9.0]))
@@ -125,7 +118,7 @@ def test_weighted_quantile_equal_weights_brackets_split():
 def test_weighted_median_matches_quantile_point5():
     vals = np.array([[1.0], [1.0], [9.0], [9.0]]).T
     w = np.array([1.0, 1.0, 1.0, 1.0])
-    # captured: consumer.relational.weighted_median(vals, w)
+    # frozen: weighted_median(vals, w)
     np.testing.assert_array_equal(weighted_median(vals, w), np.array([1.0]))
 
 
@@ -134,7 +127,7 @@ def test_weighted_median_resists_downweighted_outlier():
     majority value (a weighted MEAN would leak the outlier; this must not)."""
     vals = np.array([[1.0], [1.0], [1.0], [9.0]]).T
     w = np.array([1.0, 1.0, 1.0, 0.1])
-    # captured: consumer.relational.weighted_median(vals, w)
+    # frozen: weighted_median(vals, w)
     np.testing.assert_array_equal(weighted_median(vals, w), np.array([1.0]))
 
 
@@ -143,7 +136,7 @@ def test_weighted_median_moves_with_highweight_majority():
     is the true weighted majority value, not a min-of-many veto."""
     vals = np.array([[1.0], [9.0], [9.0]]).T
     w = np.array([0.1, 1.0, 1.0])
-    # captured: consumer.relational.weighted_median(vals, w)
+    # frozen: weighted_median(vals, w)
     np.testing.assert_array_equal(weighted_median(vals, w), np.array([9.0]))
 
 
@@ -161,7 +154,7 @@ def test_weighted_median_and_quantile_multicolumn_divergent_order():
         ]
     ).T
     w = np.array([1.0, 2.0, 3.0, 4.0])
-    # captured: consumer.relational.weighted_median / weighted_quantile(vals, w, {0.3, 0.7})
+    # frozen: weighted_median / weighted_quantile(vals, w, {0.3, 0.7})
     np.testing.assert_array_equal(weighted_median(vals, w), np.array([3.0, 20.0]))
     np.testing.assert_array_equal(weighted_quantile(vals, w, 0.3), np.array([2.0, 10.0]))
     np.testing.assert_array_equal(weighted_quantile(vals, w, 0.7), np.array([4.0, 20.0]))

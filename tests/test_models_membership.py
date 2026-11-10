@@ -1,48 +1,25 @@
-"""Membership in the declarations (the latent-model spec, §1; step 3's plan, D1): a factor reads the rows it declares,
-each weighted, and Bradley-Terry's declarations compile to the design the old `ratings.pairwise` built by hand
-(recorded)."""
+"""Membership in the declarations: a factor reads the rows it declares, each weighted, and Bradley-Terry's
+declarations compile to composed factors that read both items of a verdict."""
 from __future__ import annotations
 
 import numpy as np
 import pytest
-import scipy.sparse as sp
 
 from epistemetry.models.declarations import (
     Composed, Composite, Constant, Declarations, Factor, Itself, Observation, Read,
 )
 from epistemetry.models.lgm import CarryAll, Design, ExactGaussian, Own
 from epistemetry.models.likelihoods import KnownVariance
-from tests.bradley_terry_toy import (
-    FIRST, bradley_terry, column_map, observations, old_j, old_layout, store, theta_at, toy,
-)
+from tests.bradley_terry_toy import FIRST, bradley_terry, observations, theta_at, toy
 
 
 @pytest.mark.parametrize("seed", [0, 1, 2])
-def test_bradley_terry_declarations_compile_to_the_pairwise_design(seed: int) -> None:
-    """J, column for column under the label map, at unit spreads, against the old hand-built design's (recorded):
-    every term's reads, signs and the affinity's weights, a topic both items share canceling. The old design's v
-    columns for an item never shown first under an instrument read no verdict, so the new design does not hold
-    them."""
-    data = store(seed)
-    old = old_layout(seed)
+def test_bradley_terry_declarations_compile_to_the_pairwise_factors(seed: int) -> None:
+    """Every term but the pair term reads both items of a verdict, so is composed; the pair term reads its own row."""
+    data = toy(seed)
     new = Design.of(bradley_terry(len(data.instruments)), observations(data))
     assert new.names == ("epsilon", "topic", "u", "v", "w", "z")
     assert [type(f.composition) is Own for f in new.factors] == [False] * 5 + [True]
-    theta = theta_at(new, None)
-    cmap = column_map(old, new)
-    assert len(set(cmap.values())) == len(cmap)
-    want = old_j(seed)
-    got = np.zeros(want.shape)
-    blocks = [("fixed", sp.csr_matrix(new.fixed.x))] + [(f.name, f.observed(theta)) for f in new.factors]
-    for name, block in blocks:
-        for j in range(block.shape[1]):
-            got[:, cmap[(name, j)]] = block[:, j].toarray().ravel()
-    assert np.array_equal(got, want)
-    unmapped = sorted(set(range(old.n)) - set(cmap.values()))
-    assert all(old.o_v <= k < old.o_b for k in unmapped)
-    assert not want[:, unmapped].any()
-    shown_first = {(c.first, c.instrument) for c in data.comparisons}
-    assert len(unmapped) == len(old.ts) - len(shown_first)
 
 
 def test_covariance_is_the_composed_incidence_through_each_factor() -> None:

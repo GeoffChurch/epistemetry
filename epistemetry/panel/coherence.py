@@ -1,26 +1,11 @@
-"""GENERATOR 3 -- telephone retention/dispersion/half-life + collision/fidelity (docs
-/superpowers/specs/2026-07-04-kernelcore-refactor-design.md, in the consumer repo). Relocated
-VERBATIM from two consumer repo sources (Task 1.6):
+"""GENERATOR 3 -- telephone retention/dispersion/half-life + collision/fidelity.
 
-  - consumer/telephone.py (~19-47): ONLY the three numpy-only numeric helpers --
-    mean_pairwise_dispersion, half_life, hop0_pca_project. Verified by reading the whole file:
-    none of the three references load_originals, telephone_trajectory, load_flores, draw_order, or
-    CollisionFidelityEstimator -- they are standalone numeric helpers, no dependency on the
-    left-behind symbols below.
-    NOT relocated: `load_originals` (~50-54) -- FLORES-corpus IO (`consumer.frame.load_flores`
-    + `draw_order`), belongs to panel (Task 1.11), not the numpy-only core. `telephone_trajectory`
-    (~57-126) -- orchestrates a translator/embedder/index (run machinery); it stays in
-    `consumer` as run orchestration, not core numerics.
-    Consequently telephone.py's original `from consumer.estimator import
-    CollisionFidelityEstimator` and `from consumer.frame import draw_order, load_flores` import
-    lines are both DROPPED here: CollisionFidelityEstimator is now defined LOCALLY (below, moved in
-    from estimator.py) and the frame IO isn't needed by the three relocated functions.
-  - consumer/estimator.py (ALL of it, ~1-89): `Fidelity` and `CollisionFidelityEstimator`. The
-    whole module is stdlib-only (`dataclasses`, `math.comb`) -- verified by reading it end to end,
-    no numpy or heavy import -- so it is copied in full with nothing trimmed. (Its original module
-    docstring's note on collision()'s var being a within-cell monitoring proxy, not the
-    design-based two-stage cluster variance used for formal inference, and the history()-replay
-    contract, is preserved in consumer/estimator.py itself -- not duplicated here.)
+  - Three numpy-only numeric helpers over a telephone chain's embeddings: mean_pairwise_dispersion,
+    half_life, hop0_pca_project. Corpus IO and the chain's run orchestration (translator, embedder,
+    index) are the caller's.
+  - `Fidelity` and `CollisionFidelityEstimator`, stdlib-only (`dataclasses`, `math.comb`).
+    collision()'s var is a within-cell monitoring proxy, not the design-based two-stage cluster
+    variance used for formal inference.
 
 Only numpy + stdlib (`dataclasses`, `math.comb`, `__future__`) are imported here.
 """
@@ -35,7 +20,7 @@ import numpy as np
 
 
 # ---------------------------------------------------------------------------------------------
-# Relocated verbatim from consumer/telephone.py (~19-47).
+# Telephone-chain numerics.
 # ---------------------------------------------------------------------------------------------
 
 
@@ -88,7 +73,7 @@ def hop0_pca_project(embs: list[np.ndarray]) -> list[np.ndarray]:
 
 
 # ---------------------------------------------------------------------------------------------
-# Relocated verbatim from consumer/estimator.py (ALL of it, ~1-89) -- now local to coherence.py.
+# Collision/fidelity estimation.
 # ---------------------------------------------------------------------------------------------
 
 

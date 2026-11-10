@@ -1,6 +1,6 @@
-"""What the renderers share, so a page and a paper's figure draw one composition alike (the slices spec §1.2, §4; the
-calibration views spec §7.4; the categories spec §0): the palette, the axes' ranges and ticks, and the `Renderer`
-Strategy, which draws a composition of marks (`epistemetry.viz.marks.Drawing`) to one file.
+"""What the renderers share, so a page and a paper's figure draw one composition alike: the palette, the axes' ranges
+and ticks, and the `Renderer` Strategy, which draws a composition of marks (`epistemetry.viz.marks.Drawing`) to one
+file.
 
 The palette is categorical and in a fixed order, one hue per series level by its place in the table's `order`, never
 by its rank among the levels a panel holds, so a level keeps its color across panels and filters. Its light and dark

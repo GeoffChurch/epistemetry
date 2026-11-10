@@ -1,10 +1,8 @@
 """The effective-frame count and the two fixes that produced it (epistemetry.panel.redundancy).
 
-The properties pinned here are the ones the three probes in a consumer measured --
-`experiments/decorr_common_factor_probe-results.md` and
-`experiments/confidence_calibration_probe-results.md`. Where a property is an algebraic identity
-rather than an empirical result it is asserted exactly; where it is a measured tendency it is
-asserted as an inequality, so a passing suite never overstates what is known.
+The properties pinned here are the ones the validity, duplication and calibration probes measured. Where a
+property is an algebraic identity rather than an empirical result it is asserted exactly; where it is a measured
+tendency it is asserted as an inequality, so a passing suite never overstates what is known.
 """
 from __future__ import annotations
 
@@ -130,7 +128,7 @@ def test_inserting_a_duplicate_does_not_move_n_eff_on_average():
     SCOPE, and it is narrower than an earlier version of this docstring claimed: a real panel can
     carry a genuine panel-specific bias, because the duplication response depends on the
     correlation structure. Pinned-grid subsets read -0.077 to +0.029 across F=4..14, while
-    a consumer's real 5-frame MT-quality panel reads +0.167 with an interval excluding
+    a real 5-frame MT-quality panel reads +0.167 with an interval excluding
     zero. So this test pins the null behavior, NOT a universal property, and a consumer owes its
     own panel this measurement -- see `epistemetry/panel/redundancy.py`'s COMPOSITION PRECISION paragraph
     for the error budget that follows (+-0.5 spread, +-0.2 panel bias).

@@ -32,7 +32,7 @@ class Serial:
 class Threads:
     """On `workers` threads: for array work that releases the GIL. With the BLAS held to one thread each (its own
     threads would contend with these), a menu of valuations runs about `workers` times faster: 3.5 times on 4 CPUs
-    for consumer's grid executor (2026-10-30), where 4 BLAS threads alone bought nothing."""
+    for one grid executor, where 4 BLAS threads alone bought nothing."""
 
     workers: int
 

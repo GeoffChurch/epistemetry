@@ -1,5 +1,4 @@
-"""Beliefs the decision layer reads (docs/superpowers/specs/2026-10-11-decision-layer-design.md §1, and step 7 of its
-order of work), and the Gaussian core.
+"""Beliefs the decision layer reads, and the Gaussian core.
 
 A `Belief` is a belief over latent parameters, read through linear functionals and changed by actions of its own
 kind. `epistemetry.design.decide` reads a belief only through the protocol: the functionals' moments and joint draws
@@ -22,8 +21,8 @@ errors it shares learn too, and only a joint covariance says how much.
 deterministic, and the posterior mean of any functional moves by a Gaussian with covariance
 cov_now - cov_after (the law of total covariance). Targets value an action by their expected risk after.
 
-HOW A BELIEF IS HELD is its implementation's, and a scheduling statement names it
-(docs/superpowers/specs/2026-11-01-joint-scheduling.md, §2): `Representation` is its kind, whether it is exact, and its
+HOW A BELIEF IS HELD is its implementation's, and a scheduling statement names it:
+`Representation` is its kind, whether it is exact, and its
 settings (an approximation's landmarks or draws). `LinearGaussian` is the dense one, and records as itself
 (`epistemetry.stats.records`: its arrays as data), so a statement holding it crosses a process boundary and is revived
 by type.
@@ -54,8 +53,8 @@ def psd_root(cov: np.ndarray) -> np.ndarray:
     eigenvalues, so every action's largest shift reads the same random numbers (common random numbers across actions,
     which `kg_star`'s comparisons rest on; the symmetric root V sqrt(w) V^T gives each unit's its own, and is not used
     for that reason). Each eigenvector's sign is fixed, its largest entry positive: the eigensolver's signs vary with
-    the BLAS's thread count, and with them every Monte Carlo value of consumer's grid executor between 1 and 4 threads
-    (2026-10-30). Only a repeated eigenvalue's basis is left to the solver."""
+    the BLAS's thread count, and with them every Monte Carlo value of a grid executor between 1 and 4 threads. Only a
+    repeated eigenvalue's basis is left to the solver."""
     w, V = np.linalg.eigh((cov + cov.T) / 2)
     sign = np.sign(V[np.argmax(np.abs(V), axis=0), np.arange(V.shape[1])])
     return np.asarray(V * np.where(sign == 0.0, 1.0, sign) * np.sqrt(np.clip(w, 0.0, None)))

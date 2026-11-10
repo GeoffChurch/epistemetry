@@ -1,4 +1,4 @@
-"""Mode plus Laplace (the latent-model spec, §5, §10 step 3; step 3's plan, D4): the latent field's mode at given
+"""Mode plus Laplace: the latent field's mode at given
 spreads by Newton, and the spreads by maximizing the Laplace evidence plus the spread treatments' log priors, with its
 exact gradient.
 
@@ -6,8 +6,7 @@ exact gradient.
 design: eta = J(sigma) x, J's column for a level scaled by the spread its rows read. The fixed effects' columns carry
 their normal priors, N(0, sd^2). Given the spreads the transformation to the centered effects (sigma f) is linear, so
 the mode and the Laplace evidence are the centered model's exactly (the evidence is invariant under a linear
-reparameterization), and the centered fit this one replaced is the reference it is checked against
-(`tests/data/pairwise_reference`, recorded at that fit's last revision).
+reparameterization).
 
 **The evidence**, with Q the prior precision and H = J^T W J + Q the negative Hessian at the mode x (W = -l''):
     log Z = sum_i l(eta_i) - x^T Q x / 2 + log|Q| / 2 - log|H| / 2,
@@ -20,11 +19,11 @@ observation are eliminated by Schur complement (`EliminateSmallBlocks`: Bradley-
 two), and the rest is factorized densely; `Dense` eliminates
 nothing. Neither changes a number beyond rounding.
 
-**Orthogonal factors** (E10) keep one non-centered column per level: the design's block is J_F M_F, M_F = sqrt(gain) Pi
+**Orthogonal factors** keep one non-centered column per level: the design's block is J_F M_F, M_F = sqrt(gain) Pi
 (`declarations.Projection.root`), and the centered effects M D x (`Centering`), so nothing above changes but `unit`,
 J M at every spread 1. A null direction of Pi is a column the likelihood never reads, left at its N(0, 1) prior.
 
-**Built for what step 3's consumer reads**: factors with identity kernels, each level read at one spread, no scale, no
+**Built for what the pairwise model reads**: factors with identity kernels, each level read at one spread, no scale, no
 shift, no loading, and fixed effects under normal priors. Anything else is refused by name: kernel lengths as
 hyperparameters (∂K/∂l) wait for a consumer whose model needs them outside the exact path.
 """
@@ -322,7 +321,7 @@ class LatentModel:
         if likelihood.size != design.units:
             raise ValueError(f"the likelihood covers {likelihood.size} observations, the design {design.units}")
         if likelihood.hyperparameters:
-            raise ValueError(f"a link's own parameters {likelihood.hyperparameters} are step 4's")
+            raise ValueError(f"a link's own parameters {likelihood.hyperparameters} are not supported here")
         for f in design.factors:
             unsupported = [what for what, bad in (
                 ("a kernel other than Identity", any(not isinstance(k, Identity) for k in f.kernels)),

@@ -1,12 +1,6 @@
 """The joint pairwise model: one fit over every comparison a panel of instruments made, stated as declarations of the
-latent-model grammar (`epistemetry.models`) and fitted by its Strategies.
-
-docs/superpowers/specs/2026-09-25-pairwise-priors-checks-design.md §1 is the model's account; the latent-model spec
-(2026-10-15) §8 and step 3's plan (2026-11-04, D1 and D6) are how it is stated now, and
-docs/superpowers/specs/2026-11-08-new-and-pooled-instruments.md how an instrument's terms decompose. It was ported from
-the prototype a consumer wrote for its joint rating model, with its items renamed items and its own-family bonus
-renamed affinity. consumer keeps its match-log adapter and what an instrument is; a consumer will use the same
-model with questions as the items.
+latent-model grammar (`epistemetry.models`) and fitted by its Strategies. What an item and an instrument are is the
+caller's: generated documents rated by LLM judges, or questions rated by graders.
 
 For a comparison by instrument s with item a shown first against item b, the log-odds that a wins is
 
@@ -32,27 +26,25 @@ N(0, bias_sd^2)) or `Learned` (a random factor whose spread is learned, so the d
 first and the item shown second. epsilon, each quality factor and u read first minus second; v reads the first only;
 w reads the pair's own level weighted by the orientation; z reads the pair. A fixed instrument term is a fixed column
 per level, times the affinity difference on the affinity's side; a learned one reads the comparison's own row, at
-weight 1 or the affinity difference. The likelihood is `BernoulliContrast`. A level both items hold cancels in J, as it
-did when the design was built by hand; `tests/data/pairwise_reference/` records that design, and the models tests hold
-the compiled one (under `independent`) to it column for column.
+weight 1 or the affinity difference. The likelihood is `BernoulliContrast`. A level both items hold cancels in J.
 
 **Affinity** is whatever relation the consumer declares between an instrument and an item that might bias its
-verdict: consumer's "the judge's own model family wrote this item", a consumer's "this grader wrote this question". The model
-does not know which.
+verdict: "the judge's own model family wrote this document", "this grader wrote this question". The model does not
+know which.
 
 **Decisiveness is not a term.** It multiplies quality, its scale is not identified across items no two instruments
-share, and on consumer's stored judgments it made the fit non-convex (deferred 2026-09-25). Without it, eta is LINEAR in
+share, and on stored judgments it made the fit non-convex. Without it, eta is LINEAR in
 the effects: the latent mode is a convex problem and Newton's Hessian J^T W J + Q is exact.
 
 **Every prior is stated by the caller** (`Priors`), since each changes a fit where the data are thin.
-The quality's spreads share one prior (`QualityPrior`, `models.spread_priors.JointDivision`; decision 36 of consumer's
-benchmark spec): the total W has a Gamma(2) prior whose mode is stated, so its density vanishes at zero and a
-mode-based estimate never lands there (Chung et al., 2013), and W^2 divides among the residual and the factors.
+The quality's spreads share one prior (`QualityPrior`, `models.spread_priors.JointDivision`): the total W has a
+Gamma(2) prior whose mode is stated, so its density vanishes at zero and a mode-based estimate never lands there (Chung
+et al., 2013), and W^2 divides among the residual and the factors.
 Without that, sparse data sent the quality spread toward zero, and every interval conditional on it went with it.
 Each instrument's four spreads take the prior `InstrumentSpreads` builds: penalized-complexity (exponential at a
 stated rate, Simpson et al., 2017), which shrinks a term to zero -- plain Bradley-Terry -- unless the data demand it,
-or pooled across instruments. On consumer's store a pair is judged about once and the pair-level likelihood is nearly
-flat; without a prior the estimates sat wherever the optimizer started (prototype, 2026-09-25). The instrument terms'
+or pooled across instruments. Where a pair is judged about once the pair-level likelihood is nearly flat; without a
+prior the estimates sat wherever the optimizer started. The instrument terms'
 priors are `InstrumentPriors`: a fixed term's sd, and a learned term's spread under a penalized-complexity prior.
 
 **The fit at the mode** (`fit`) maximizes the Laplace evidence plus the spreads' prior over the spreads, by
@@ -61,7 +53,7 @@ are stated too (`Fitting`).
 
 **This fit ranks and chooses; it states no interval.** Its spreads are plugged in at their mode, which where the data
 are thin is the floor, and its curvature intervals covered x of true percentiles where the posterior's covered
-y (a consumer's benchmark spec §5, decision 40). Intervals are the posterior's
+y. Intervals are the posterior's
 (`epistemetry.ratings.posterior`). Its forecast (`PairwiseFit.predict`) integrates every effect it holds no column
 for over its prior, so a new instrument's verdict is not read as if its terms were known to be zero.
 """
@@ -134,8 +126,8 @@ _TERM_FACTORS = ("u", "v", "w", "z")
 #: Names a quality factor, an instrument term or an attribute may not take: the model's own factors and attributes.
 _RESERVED = frozenset({_EPSILON, *_TERM_FACTORS, _ITEM, _INSTRUMENT, _PAIR})
 
-#: An orthogonal quality factor's weights over the rated items, each counted once however often it was compared (E10
-#: amended): `Orthogonal(weights=PER_ITEM)`.
+#: An orthogonal quality factor's weights over the rated items, each counted once however often it was compared:
+#: `Orthogonal(weights=PER_ITEM)`.
 PER_ITEM = PerDistinct(attribute=_ITEM)
 
 #: The residual's spread, and the total W the quality's spreads divide.
@@ -201,12 +193,12 @@ class QualityFactor:
 
 @dataclass(frozen=True, kw_only=True)
 class Decomposition:
-    """What each item's quality decomposes over (a consumer's benchmark spec §5),
+    """What each item's quality decomposes over,
     q_t = sum over factors f of beta_f[level_f(t)] + epsilon_t, in the latent-model grammar (`models.declarations`):
     the attributes items record, the implications and nestings over them, the quality factors declared over them, and
     each item's recorded levels (`levels[t]`). An attribute an item does not record is at its absent rule's level, or
     implied. Factors of one structure among the compared items merge into one (`models.lgm`), under all their names.
-    The model does not know what an attribute means: consumer's are a item's topic and recorded settings."""
+    The model does not know what an attribute means: a document's topic, or the settings it was generated with."""
 
     attributes: tuple[Categorical | Ordered, ...]
     implications: tuple[Implied | Tree, ...]
@@ -398,7 +390,7 @@ class _Compiled(NamedTuple):
 @dataclass(frozen=True, kw_only=True)
 class Fixed:
     """A fixed effect per level of the term's one categorical part (`PerLevel`, or `PerLevelTimes` over the affinity),
-    each N(0, bias_sd^2): for a structure with too few levels to learn a population (consumer's three judges)."""
+    each N(0, bias_sd^2): for a structure with too few levels to learn a population (three judges)."""
 
     def check(self, term: InstrumentTerm) -> None:
         if len(term.parts) != 1:
@@ -487,7 +479,7 @@ class InstrumentTerm:
 @dataclass(frozen=True, kw_only=True)
 class InstrumentDecomposition:
     """What each instrument's order advantage and affinity bonus decompose over, as `Decomposition` is for an item's
-    quality: the attributes instruments record (consumer's judge, backend, standard kind, prompt version), the
+    quality: the attributes instruments record (a judge, its backend, its prompt version), the
     implications and nestings over them, the terms the order advantage is the sum of (`order`) and those the affinity
     bonus is (`affinity`), and each instrument's recorded levels (`levels[s]`, aligned with
     `ComparisonData.instruments`). The model's own attribute `INSTRUMENT`, each instrument its own level, is always
@@ -786,8 +778,7 @@ class PooledSpreads(Recordable, namespace="epistemetry"):
     (`models.spread_priors.Pooled`), so an instrument with little data has a spread like its peers'. Each term is
     pooled separately, and within a term each group of instruments sharing their levels of the attributes `by` (`()`:
     one population per term over every instrument; `("judge",)`: one per term and judge). A group is named by its term
-    and levels (`group`). consumer's weakly informative choice is mean log 0.25, mean_sd 1.5 and scale 1, and how much
-    the answer depends on them is measured by its `research/measure_spread_prior.py`."""
+    and levels (`group`). A weakly informative choice is mean log 0.25, mean_sd 1.5 and scale 1."""
 
     by: tuple[str, ...]
     mean: float
@@ -1377,8 +1368,8 @@ def fit(data: ComparisonData[Item, Instrument], *, priors: Priors,
     treatments' start and the latent field at zero. Deterministic: a function of `data`, whose comparisons
     `ComparisonData.of` sorts, and the settings. A spread at its floor is a local optimum of the penalized evidence
     -- near zero the likelihood gains in proportion to the spread squared while a penalized-complexity prior costs its
-    rate times the spread -- so a fit always starts cold: on consumer's store a warm chain kept a u spread at 0.001
-    that a cold fit put at 2.06, 15 nats of evidence worse. Between cold fits, `refit_parameters` holds the
+    rate times the spread -- so a fit always starts cold: on one store a warm chain kept a u spread at 0.001 that a
+    cold fit put at 2.06, 15 nats of evidence worse. Between cold fits, `refit_parameters` holds the
     spreads."""
     model = BradleyTerry.of(data, priors)
     lf = laplace_fit(model.latent, newton=fitting.newton, optimizer=fitting.optimizer,

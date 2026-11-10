@@ -1,6 +1,6 @@
-"""The Gaussian likelihood's variance Strategy (the latent-model spec, §3): known per observation, or a declared
-function of hyperparameters and per-observation covariates, its parameters fitted with the spreads (consumer's seed noise,
-floor^2 + peak^2 * bump(level), is one)."""
+"""The Gaussian likelihood's variance Strategy: known per observation, or a declared function of hyperparameters and
+per-observation covariates, its parameters fitted with the spreads (a seed noise, floor^2 + peak^2 * bump(level), is
+one)."""
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -96,7 +96,7 @@ def test_a_variance_function_needs_covariates_of_one_length() -> None:
                          function=lambda theta, cov: np.ones(2), jacobian=lambda theta, cov: {"s": np.zeros(2)})
 
 
-# -- the Bernoulli contrast (step 3, D2) -------------------------------------------------------------------------------
+# -- the Bernoulli contrast -------------------------------------------------------------------------------------------
 
 def test_the_bernoulli_contrast_s_derivatives_are_its_log_density_s() -> None:
     """Each derivative by central differences of the one below, and the density normalized (the two verdicts'

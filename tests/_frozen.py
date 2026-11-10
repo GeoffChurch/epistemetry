@@ -1,11 +1,7 @@
 """Comparison helper for this suite's FROZEN REGRESSION LITERALS.
 
-WHAT THESE LITERALS ARE. They were captured from the consumer repo implementations during
-the Phase-1 relocation, but those sources no longer exist -- `bd39181` deleted the
-cross-check tests when the flip removed the modules they compared against. So a
-literal here is a regression gate on THIS code's own past output, not a live cross-check
-against a second implementation. Tests moved onto this helper are renamed `matches_frozen`;
-`matches_translation` describes a comparison that has not been possible since bd39181.
+WHAT THESE LITERALS ARE. A literal here is a regression gate on THIS code's own past output, not a
+live cross-check against a second implementation. Tests on this helper are named `matches_frozen`.
 
 WHY NOT atol=0. Two distinct problems, and only the first is the famous one.
 
@@ -29,9 +25,7 @@ WHY NOT atol=0. Two distinct problems, and only the first is the famous one.
      is the whole quantity, not a tail entry, and there is nothing to scale it against.
 
 WHERE BIT-IDENTITY IS STILL THE CONTRACT, and stays:
-  - `epistemetry_cert/` in a consumer -- the cross-repo certifier, atol=0 against
-    the recorded injection/golden baseline. Untouched by this module.
-  - Same-arithmetic migration gates in this suite (`Consensus.present` reproducing `verdict`,
+  - Same-arithmetic identity gates in this suite (`Consensus.present` reproducing `verdict`,
     `store`->`read`->`verdict` reproducing `consensus_anomaly`, batched-vs-single parity), and
     everything not routed through a LAPACK decomposition -- `frame_reliability`,
     `weighted_median`, `merge`, `row_discrepancy`. Both sides run the same operations in the

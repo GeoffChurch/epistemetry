@@ -1,5 +1,5 @@
-"""Readings: what turns a fit into a table's numbers (docs/superpowers/specs/2026-11-08-categories-pit-and-grids.md
-§0), each computed and tested here once rather than per figure. numpy and the standard library only.
+"""Readings: what turns a fit into a table's numbers, each computed and tested here once rather than per figure.
+numpy and the standard library only.
 
 - `Marginal`: a belief at units, a center and an interval each (the slice's intervals read it: `Credible`,
   `Predictive`, `Observed`, `Estimated`).

@@ -1,13 +1,13 @@
-"""The recalibration layer (docs/superpowers/specs/2026-10-11-decision-layer-design.md §1, §3). Its calibration
+"""The recalibration layer. Its calibration
 utilities, `pit`, `pit_shares` and `held_out_folds`, are model checks and live in `epistemetry.stats.checks`.
 
 A structural core gives each decision functional a center and a scale; its ERROR SHAPE comes from data. An
 `ErrorPool` holds standardized errors (truth - center) / scale from held-out groups, keyed by an opaque state (for
-a consumer: the step a run sits at); a `RevisionPool` holds what an action of a kind did from a state: the
+example the step a run sits at); a `RevisionPool` holds what an action of a kind did from a state: the
 center's standardized move (center_after - center_now) / scale_now and the scale ratio scale_after / scale_now. That
 is calibrated regression (Kuleshov, Fenner, Ermon 2018) at the quantity a decision reads. It exists because a
 Gaussian with the right variance is still miscalibrated when errors are spike-and-slab and shared by a group's
-units (measured on consumer's learning curves; reproduced synthetically in tests/test_calibrate.py).
+units (as on learning curves; reproduced synthetically in tests/test_calibrate.py).
 
 `recalibrated_draws` produces a location-scale revision's (centers, scales, inner), which
 `epistemetry.design.decide.location_scale` turns into the draws `epistemetry.design.decide.value` reads. Its inner

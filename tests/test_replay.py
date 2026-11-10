@@ -594,7 +594,7 @@ def test_the_one_arm_going_on_is_valued_again_with_the_base() -> None:
     assert runs["free"].arm_units[0] == 5 < runs["free"].arm_units[1]
 
 
-# ---- reblock's second replay (2026-10-16): a rule per arm from what was seen, one shape of calls, keyword-only
+# ---- a second replay (2026-10-16): a rule per arm from what was seen, one shape of calls, keyword-only
 # fields, orders carrying their own streams, one truth for every policy, and runs that record their decisions ------
 
 
@@ -635,7 +635,7 @@ def _own_stake_policy(targets: _OwnStake, *, step: int) -> ValueOfMoreUnits:
 
 
 def test_each_arm_s_stop_is_priced_by_that_arm_s_own_target() -> None:
-    """reblock's `OwnStake` shape, with nothing paired by hand: the target Strategy prices each arm at rate / uses /
+    """A per-arm `OwnStake` shape, with nothing paired by hand: the target Strategy prices each arm at rate / uses /
     stake from the arm's own prefix, at each decision, and the one `ValueOfInformation` reads that arm's price from its
     evidence. Every recorded reading names the price the arm's own prefix implies, the arms' prices differ, and each
     verdict re-derives from the rule's record and the reading alone."""
@@ -670,7 +670,7 @@ def test_the_calls_ask_each_arm_s_target_at_the_final_seen_and_nothing_before_th
 
 
 def test_a_policy_s_stop_compares_against_its_target_s_price_and_no_other() -> None:
-    """GeoffChurch/epistemetry#6: a stop paired by hand with a price (reblock's per-use rate beside a target whose risk
+    """GeoffChurch/epistemetry#6: a stop paired by hand with a price (a per-use rate beside a target whose risk
     is over 820 uses) let screens run past their stops. `ValueOfInformation` holds no price, so the only price a
     policy's stop can compare against is its target's: every decision's recorded reading names it, and each verdict
     is re-derived from the rule's record and that reading alone."""
@@ -808,7 +808,7 @@ def test_a_run_records_its_decisions() -> None:
         Decision(at=3, arm_units=(3, 2), live=frozenset({0}), judgment=Judgment.unjudged(STOP)))
 
 
-# ---- reblock's third replay (2026-10-16): a truth that carries its drop rule, decisions that record each arm's prefix
+# ---- a third replay (2026-10-16): a truth that carries its drop rule, decisions that record each arm's prefix
 # and the reading that decided it, runs that carry their orders, and streams a replay never advances --------------
 
 def test_the_truth_carries_its_drop_rule_and_every_run_applies_it() -> None:
@@ -983,8 +983,8 @@ def test_a_replay_whose_policy_reads_a_covariate_the_design_lacks_is_refused_bef
 # With the cost model's data on the design and the functionals a recorded matrix, the policy holds no data: it is
 # recordable, compared by value, and its record is a run's identity.
 
-def _reblock_preset() -> ValueOfMoreUnits:
-    """Built as reblock's realized-loss preset builds its policy."""
+def _realized_loss_preset() -> ValueOfMoreUnits:
+    """Built as a consumer's realized-loss preset builds its policy."""
     return ValueOfMoreUnits(belief=Bootstrap(), functionals=_identity(2),
                             target=SameTarget(target=AdoptKeepAskByStake(rates=(2e-6, 6e-6, 1.9e-5),
                                                                          weights=(0.25, 0.5, 0.25), uses=820.0)),
@@ -994,13 +994,13 @@ def _reblock_preset() -> ValueOfMoreUnits:
 
 
 def test_the_value_policy_records_and_revives_as_itself_through_strict_json() -> None:
-    policy = _reblock_preset()
+    policy = _realized_loss_preset()
     assert revive(json.loads(json.dumps(policy.record(), allow_nan=False))) == policy
-    assert policy == _reblock_preset() and policy != dataclasses.replace(policy, floor=6)
+    assert policy == _realized_loss_preset() and policy != dataclasses.replace(policy, floor=6)
 
 
 def test_a_policy_holding_a_strategy_that_cannot_record_refuses_to_record_naming_the_field() -> None:
-    policy = dataclasses.replace(_reblock_preset(), cost=_Recording())
+    policy = dataclasses.replace(_realized_loss_preset(), cost=_Recording())
     with pytest.raises(TypeError, match=r"ValueOfMoreUnits\.cost"):
         policy.record()
 
@@ -1008,4 +1008,4 @@ def test_a_policy_holding_a_strategy_that_cannot_record_refuses_to_record_naming
 def test_functionals_are_a_rectangular_finite_matrix() -> None:
     for bad in ((), ((1.0, 0.0), (1.0,)), ((math.nan,),), ((),)):
         with pytest.raises(ValueError, match="functionals"):
-            dataclasses.replace(_reblock_preset(), functionals=bad)
+            dataclasses.replace(_realized_loss_preset(), functionals=bad)

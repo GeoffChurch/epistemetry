@@ -1,4 +1,4 @@
-"""Partial centering (docs/superpowers/specs/2026-11-09-partial-centring.md §5, #19): the density in the partially
+"""Partial centering (#19): the density in the partially
 centered coordinates is the non-centered one plus its Jacobian, its gradient is its derivative, the weights center what
 the data pin and leave non-centered what they barely touch, and (slow) every parametrization samples the same posterior
 and is calibrated."""

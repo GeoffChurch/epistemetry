@@ -1,11 +1,8 @@
 """The joint pairwise model's fit, on simulated data.
 
-Ported with a consumer's prototype (its plan
-`docs/superpowers/plans/2026-09-25-benchmark-5-joint-model.md`, Task 2). The thresholds
-are the prototype's, measured on this code: a failure means the code is wrong, not the threshold.
+The thresholds were measured on this code: a failure means the code is wrong, not the threshold.
 The arithmetic under the fit (the objective's derivatives, the elimination, the evidence's
-gradient, the leverages) is the general model's, checked in `tests/test_models_laplace.py`; its
-agreement with the hand-built fit this replaced, in `tests/data/pairwise_reference/`.
+gradient, the leverages) is the general model's, checked in `tests/test_models_laplace.py`.
 """
 from __future__ import annotations
 
@@ -23,7 +20,7 @@ def _fit(data: ComparisonData[str, str]) -> PairwiseFit[str, str]:
 
 
 def test_plain_bradley_terry_data_shrink_every_spread_to_the_floor() -> None:
-    """Prototype: every spread 0.001 (the floor), order advantage 0.337 for a true 0.3."""
+    """Measured earlier: every spread 0.001 (the floor), order advantage 0.337 for a true 0.3."""
     rng = np.random.default_rng(3)
     cs, _ = simulate(rng, 40, ((0.3, 0.0, 0), (0.0, 0.0, 1)), 3000)
     f = _fit(data_of(cs, 40, 2))
@@ -32,7 +29,7 @@ def test_plain_bradley_terry_data_shrink_every_spread_to_the_floor() -> None:
 
 
 def test_known_terms_are_recovered() -> None:
-    """Prototype: order advantage 0.766/-0.486 (true 0.8/-0.4), affinity bonus 1.19 (true
+    """Measured earlier: order advantage 0.766/-0.486 (true 0.8/-0.4), affinity bonus 1.19 (true
     1.0), quality correlation 0.87."""
     rng = np.random.default_rng(1)
     cs, truth = simulate(rng, 60, ((0.8, 1.0, 0), (-0.4, 0.0, 1)), 4000, su=0.4, sv=0.3)
@@ -44,7 +41,7 @@ def test_known_terms_are_recovered() -> None:
 
 
 def test_intransitivity_and_the_pair_order_effect_are_measured() -> None:
-    """Prototype: intransitivity spread 0.829 (true 1.0), pair order spread 0.481 (true 0.5)."""
+    """Measured earlier: intransitivity spread 0.829 (true 1.0), pair order spread 0.481 (true 0.5)."""
     rng = np.random.default_rng(2)
     n = 16
     pairs = [(a, b) for a in range(n) for b in range(a + 1, n)]
@@ -65,7 +62,7 @@ def test_a_fit_is_a_function_of_its_comparisons() -> None:
 
 def test_a_fit_runs_on_one_blas_thread(monkeypatch: pytest.MonkeyPatch) -> None:
     """Whatever the caller's thread count: the thread count changes a result's last digits
-    (97 against 108 outer evaluations on consumer's store of 2026-09-25). FAULT INJECTION:
+    (97 against 108 outer evaluations on one store). FAULT INJECTION:
     drop the decorator from `fit` and this sees the caller's 8."""
     seen: list[int] = []
     real = LatentModel.evidence

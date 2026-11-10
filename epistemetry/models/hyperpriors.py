@@ -1,6 +1,5 @@
 """Priors over a model's hyperparameters that the REML search maximizes with the restricted log-likelihood
-(`lgm.ExactGaussian.of(hyperpriors=)`, `lgm.fit_reml`): the latent-model spec's open question 8, for a group of spreads
-the data measure unevenly.
+(`lgm.ExactGaussian.of(hyperpriors=)`, `lgm.fit_reml`), for a group of spreads the data measure unevenly.
 
 A `HyperPrior` is a Strategy: it names the hyperparameters it reads, those whose density it states on the log scale
 (which the search must then move on the log scale, so the density is in the coordinates it maximizes over), and
@@ -9,9 +8,9 @@ does. It has a name, what it is known by across models: one round's model may ho
 reads (made under another model, with that group's prior of the same name) did not, and the fit's prior places them
 from every member the fit measured, whether or not this round's model declares them.
 
-`ExchangeableLogNormal` is a consumer's per-pair interaction spreads' prior (its `PairsByAxes`, which won its
-held-out check against one shared spread, 2026-11-10): each member's log sd normal about a shared log scale mu at a
-stated sd tau, mu flat and integrated out. Its density is that of the log sds' deviations from their mean,
+`ExchangeableLogNormal` is a prior for spreads such as per-pair interaction spreads, each pair its own: each member's
+log sd normal about a shared log scale mu at a stated sd tau, mu flat and integrated out. Its density is that of the log
+sds' deviations from their mean,
     -(P-1)/2 log(2 pi tau^2) - 1/2 log P - sum_p (l_p - mean l)^2 / (2 tau^2)
 over the P members, so a common scale is the data's alone, a member the data barely measure is drawn toward the
 others rather than to the search's bound, and a group of one is not shrunk at all. Where `spread_priors.Pooled` learns
@@ -73,7 +72,7 @@ class ExchangeableLogNormal(Recordable, namespace="epistemetry"):
     density). `tau` is how far the members may part a priori: at 1, a member within a factor of e of their geometric
     mean at one sd. Every member is searched on the log scale. A member a fit does not hold is placed at the geometric
     mean of every member the fit holds, the shared scale's estimate under its flat prior. `name` is the group's across
-    models (consumer's pair spreads, whichever pairs a round declares)."""
+    models (a set of pair spreads, whichever pairs a round declares)."""
 
     name: str
     spreads: tuple[str, ...]

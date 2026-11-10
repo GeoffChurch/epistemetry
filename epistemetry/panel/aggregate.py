@@ -1,16 +1,14 @@
-"""The Aggregator abstraction (design doc
-docs/superpowers/specs/2026-07-18-aggregator-monoid-generalization-design.md, Task 1 of
-docs/superpowers/plans/2026-07-18-aggregator-monoid-generalization.md) -- generalizes
+"""The Aggregator abstraction -- generalizes
 `epistemetry.panel.opinion.Opinion`/`merge`'s fiber-retaining monoid to a family of `prepare`/`combine`/
 `present` aggregators that differ in what their accumulator RETAINS, not in the monoid shape
 itself. Two accumulator families live in this module:
 
-  - The COLLAPSING (moment) family (`WeightedMean`, `Confidence`, Task 1): accumulator is
+  - The COLLAPSING (moment) family (`WeightedMean`, `Confidence`): accumulator is
     `epistemetry.panel.opinion.MomentAcc`, the finite sufficient statistic (Σw, Σw·x, Σw·x²) -- a
     weighted MEAN and a Σw confidence readout ARE exact functions of it, so `prepare` reduces the
     frame axis immediately, `combine` is O(1) elementwise addition, and no per-frame fiber is ever
     retained.
-  - The RETAINING (fiber) family (`WeightedMedian`, `WeightedIQR`, `Consensus`, Task 2):
+  - The RETAINING (fiber) family (`WeightedMedian`, `WeightedIQR`, `Consensus`):
     accumulator is `epistemetry.panel.opinion.Opinion` itself -- kept because the ROBUST verdict
     functionals (weighted median/IQR) are order statistics with no finite sufficient statistic
     (not exactly mergeable in fixed dimension), so `combine` (`opinion.merge`) concatenates the
@@ -38,13 +36,11 @@ from epistemetry.panel.opinion import MomentAcc, Opinion, merge, merge_moment
 
 @dataclass(frozen=True, eq=False, kw_only=True)     # eq=False: don't autogenerate the raising __eq__
 class ConsensusResult:
-    """The cross-frame consensus verdict as a bilattice element per cell (docs/2026-06-20-scorer-codomain
-    §5): `score` is the truth coordinate (the reliability-weighted-median anomaly); `confidence` (per
-    language) is the ⊥/coverage axis — low = unobserved/ignorance; `conflict` (per cell) is the ⊤ axis =
-    reliable-frame disagreement, the inter-quartile width across frames, high ONLY when reliable frames
-    split (a lone outlier or down-weighted dissent reads ≈0). A struct, not a tuple: `conflict` was added
-    without shifting `score`/`confidence` (the old 2-tuple was unpacked `out, conf` / `out, _` at every
-    call site)."""
+    """The cross-frame consensus verdict as a bilattice element per cell: `score` is the truth coordinate (the
+    reliability-weighted-median anomaly); `confidence` (per language) is the ⊥/coverage axis — low =
+    unobserved/ignorance; `conflict` (per cell) is the ⊤ axis = reliable-frame disagreement, the inter-quartile
+    width across frames, high ONLY when reliable frames split (a lone outlier or down-weighted dissent reads ≈0).
+    A struct, not a tuple, so a field can be added without shifting the others."""
     score: np.ndarray            # (N, C) reliability-weighted-median consensus anomaly (truth)
     confidence: np.ndarray       # (N,)   REDUNDANCY-CORRECTED reliability per language -- see n_eff
     conflict: np.ndarray         # (N, C) reliability-weighted inter-quartile width across frames (⊤ when high)

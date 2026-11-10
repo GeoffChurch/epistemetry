@@ -1,14 +1,13 @@
-"""The priors on a model's spreads, as Strategies over named hyperparameters (the latent-model spec, §7; step 3's plan,
-D3): which spreads share a prior, and what that prior is, chosen once where the caller is configured.
+"""The priors on a model's spreads, as Strategies over named hyperparameters: which spreads share a prior, and what
+that prior is, chosen once where the caller is configured.
 
 A treatment claims spreads by name and owns the coordinates they are carried in: the position a sampler moves and the
 point a mode fit optimizes. It gives each claimed spread's log from its coordinates, the log prior density of the
 coordinates (every Jacobian included, every normalizing constant included, so a log evidence is a proper one), and that
 density's gradient with the gradient of the rest of a log density in the log spreads pulled back to the coordinates.
 
-- `JointDivision`: the quality's spreads under one prior (`epistemetry.stats.shares`, a consumer's
-  benchmark spec decision 36): the total W, Gamma(2) with its mode stated, and its division, the residual's
-  share Beta(2, 1) and the factors' shares of the rest Dirichlet(1).
+- `JointDivision`: the quality's spreads under one prior (`epistemetry.stats.shares`): the total W, Gamma(2) with its
+  mode stated, and its division, the residual's share Beta(2, 1) and the factors' shares of the rest Dirichlet(1).
 - `PenalizedComplexity`: independent exponential priors at a stated rate (Simpson et al., 2017): a term is off unless
   the data demand it.
 - `Pooled`: each group's log spreads drawn from a population whose mean and scale are themselves learned, so a spread
@@ -265,8 +264,8 @@ class SpreadGroup(Recordable, namespace="epistemetry"):
 class Pooled(Recordable, namespace="epistemetry"):
     """Each group's log spreads from a population: log sigma_i = m_g + s_g eps_i, m_g ~ N(mean, mean_sd^2), s_g
     half-normal with `scale`, eps_i ~ N(0, 1). A spread with little data then sits near its group's, not at a
-    penalized-complexity prior's zero (consumer's weakly informative choice: mean log 0.25, mean_sd 1.5, scale 1, each
-    term's instruments a group). Coordinates per group: m_g, log s_g, then each spread's eps, each named by the group
+    penalized-complexity prior's zero (a weakly informative choice: mean log 0.25, mean_sd 1.5, scale 1, each term's
+    instruments a group). Coordinates per group: m_g, log s_g, then each spread's eps, each named by the group
     or the spread, so a reader finds a group's coordinates by name, never by position. Starts at m_g = log
     `start_spread`, s_g = `start_scale`, eps = 0; unbounded."""
 

@@ -1,6 +1,5 @@
-"""Calibration views: each observation against the forecast that chose it
-(docs/superpowers/specs/2026-11-08-calibration-views.md; the PIT and binary forecasts,
-docs/superpowers/specs/2026-11-08-categories-pit-and-grids.md §2). numpy and the standard library only.
+"""Calibration views: each observation against the forecast that chose it, the PIT and binary forecasts among them.
+numpy and the standard library only.
 
 Not a slice: a slice reads one belief over units, and this figure reads one belief per observation, the one before it
 arrived, which chose it: prequential, each observation under the belief before it, never under the final posterior,

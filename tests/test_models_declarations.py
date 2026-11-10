@@ -1,9 +1,7 @@
-"""Declarations: attributes, implications, the tree, factors, spreads and fixed effects (the latent-model spec, §2).
+"""Declarations: attributes, implications, the tree, factors, spreads and fixed effects.
 
-Carried over from a consumer's `consumer/tests/test_factors.py` (the store's factors), re-expressed in
-the declared grammar: absent as a level, an implied factor computed and checked against what is recorded, a cycle of
-implications refused, a contradicted nesting refused, an unknown name refused. The rest of that file stays with
-consumer's own layer (reading the store, topics, the shipped `factors.yaml`, contrasts and residual factors).
+Absent as a level, an implied factor computed and checked against what is recorded, a cycle of implications refused, a
+contradicted nesting refused, an unknown name refused.
 """
 from __future__ import annotations
 
@@ -36,7 +34,7 @@ def decl(*attributes: Categorical | Ordered, implications: tuple[Implied | Tree,
                         fixed=fixed, covariates=covariates)
 
 
-# -- attributes and absent (consumer: every recorded attribute is a factor and absent is a level) --------------------
+# -- attributes and absent (every recorded attribute is a factor and absent is a level) -----------------------------
 
 def test_an_attribute_an_observation_lacks_is_absent() -> None:
     d = decl(cat("model"), cat("prompt"))
@@ -60,7 +58,7 @@ def test_observations_carry_exactly_the_declared_covariates() -> None:
         d.resolve([obs(judge="j1")])
 
 
-# -- implications (consumer: an implied factor is computed and must agree with what is recorded) ---------------------
+# -- implications (an implied factor is computed and must agree with what is recorded) ------------------------------
 
 def research() -> Implied:
     return Implied(name="research", sources=("commit",), table=((("c1",), "scripted"),),
@@ -78,19 +76,19 @@ def test_an_implied_attribute_is_computed_and_must_agree_with_what_is_recorded()
 def test_a_partial_mapping_leaves_the_implied_attribute_absent_where_it_is_undefined() -> None:
     d = decl(cat("arm"), Categorical(name="softening", absent=NotApplicable()),
              implications=(Implied(name="softening", sources=("arm",),
-                                   table=((("cap90",), "shipped"), (("softmax",), "softmax")),
+                                   table=((("a90",), "shipped"), (("softmax",), "softmax")),
                                    elsewhere=Undefined()),))
-    rows = d.resolve([obs(arm="softmax"), obs(arm="vecmap_ft")])
+    rows = d.resolve([obs(arm="softmax"), obs(arm="x_ft")])
     assert rows[0]["softening"] == "softmax" and rows[1]["softening"] == ABSENT
 
 
 def test_a_mapping_may_read_several_sources() -> None:
     code = Implied(name="training_code", sources=("commit", "family"),
-                   table=((("c1", "own"), "k1"), (("c2", "own"), "k1"), (("c2", "vecmap"), "h1")),
+                   table=((("c1", "own"), "k1"), (("c2", "own"), "k1"), (("c2", "xt"), "h1")),
                    elsewhere=Undefined())
     d = decl(cat("commit"), cat("family"), cat("training_code"), implications=(code,))
-    rows = d.resolve([obs(commit="c1", family="own"), obs(commit="c2", family="vecmap"),
-                      obs(commit="c1", family="vecmap")])
+    rows = d.resolve([obs(commit="c1", family="own"), obs(commit="c2", family="xt"),
+                      obs(commit="c1", family="xt")])
     assert [r["training_code"] for r in rows] == ["k1", "h1", ABSENT]
 
 
@@ -106,7 +104,7 @@ def test_an_attribute_implied_twice_is_refused() -> None:
         decl(cat("commit"), cat("research"), implications=(research(), research()))
 
 
-# -- nesting (consumer: a nesting the records contradict is refused) --------------------------------------------------
+# -- nesting (a nesting the records contradict is refused) -----------------------------------------------------------
 
 def test_a_nesting_the_observations_contradict_is_refused() -> None:
     d = decl(cat("model"), cat("model_digest"), nestings=(Nesting(outer="model", inner="model_digest"),))
@@ -115,7 +113,7 @@ def test_a_nesting_the_observations_contradict_is_refused() -> None:
         d.resolve([obs(model="m1", model_digest="d1"), obs(model="m2", model_digest="d1")])
 
 
-# -- names (consumer: an unknown name in the declarations is refused) -------------------------------------------------
+# -- names (an unknown name in the declarations is refused) ----------------------------------------------------------
 
 @pytest.mark.parametrize("build", [
     lambda: decl(cat("model"), factors=(main("prompt"),)),
@@ -147,7 +145,7 @@ def test_a_factor_needs_distinct_parts() -> None:
 
 def test_a_kernel_must_suit_its_attribute() -> None:
     size = Ordered(name="size", coordinate=Log2(), absent=AbsentLevel())
-    quantile = Ordered(name="quantile", coordinate=Table(values=(("row_max", 0.0),)), absent=AbsentLevel())
+    quantile = Ordered(name="quantile", coordinate=Table(values=(("floor", 0.0),)), absent=AbsentLevel())
     with pytest.raises(ValueError, match="size"):
         decl(size, factors=(Factor(name="f", parts=(Part(attribute="size", kernel=Identity()),),
                                    spread=Spread(name="s"), centering=Raw()),))
@@ -161,23 +159,23 @@ def test_a_kernel_must_suit_its_attribute() -> None:
                                        spread=Spread(name="s"), centering=Raw()),))
 
 
-# -- the tree (spec §2.2): child -> parent, compiled to one partial mapping per depth, counted from the root --------
+# -- the tree: child -> parent, compiled to one partial mapping per depth, counted from the root --------------------
 
 def arms_tree() -> Tree:
     return Tree(name="arm", source="arm",
-                parent=(("cap90", "old_kernel"), ("cap99", "cap90"), ("gated", "cap90")))
+                parent=(("a90", "origin"), ("a99", "a90"), ("gated", "a90")))
 
 
 def test_a_tree_is_counted_from_the_root() -> None:
     d = decl(cat("arm"), implications=(arms_tree(),))
     t = arms_tree()
     assert t.depths == ("arm@0", "arm@1", "arm@2")
-    rows = d.resolve([obs(arm="cap99"), obs(arm="cap90"), obs(arm="old_kernel"), obs(arm="vecmap_ft")])
+    rows = d.resolve([obs(arm="a99"), obs(arm="a90"), obs(arm="origin"), obs(arm="x_ft")])
     assert [[r[a] for a in t.depths] for r in rows] == [
-        ["old_kernel", "cap90", "cap99"],
-        ["old_kernel", "cap90", ABSENT],
-        ["old_kernel", ABSENT, ABSENT],
-        ["vecmap_ft", ABSENT, ABSENT],                  # an arm the tree does not name is its own root
+        ["origin", "a90", "a99"],
+        ["origin", "a90", ABSENT],
+        ["origin", ABSENT, ABSENT],
+        ["x_ft", ABSENT, ABSENT],                  # an arm the tree does not name is its own root
     ]
 
 
@@ -188,8 +186,8 @@ def test_a_trees_depths_are_not_applicable_past_an_arms_own() -> None:
 def test_a_tree_with_a_cycle_or_two_parents_is_refused() -> None:
     with pytest.raises(ValueError, match="cycle"):
         Tree(name="arm", source="arm", parent=(("a", "b"), ("b", "a")))
-    with pytest.raises(ValueError, match="cap99"):
-        Tree(name="arm", source="arm", parent=(("cap99", "cap90"), ("cap99", "old_kernel")))
+    with pytest.raises(ValueError, match="a99"):
+        Tree(name="arm", source="arm", parent=(("a99", "a90"), ("a99", "origin")))
 
 
 # -- spreads and fixed effects ---------------------------------------------------------------------------------------

@@ -1,8 +1,7 @@
-"""The instrument decomposition and a new instrument's forecast (docs/superpowers/specs/2026-11-08-new-and-pooled-
-instruments.md §6): `independent` is the model as it was first declared; `pooled_by` lets a judge's instruments borrow
-from each other where they agree and keeps them apart where they do not; a crossed structure reads each term by name;
-a declared new instrument is drawn from its prior, term by term, at the posterior and integrated at the mode; and an
-instrument nobody declared is refused."""
+"""The instrument decomposition and a new instrument's forecast: `independent` is the model as it was first declared;
+`pooled_by` lets a judge's instruments borrow from each other where they agree and keeps them apart where they do not;
+a crossed structure reads each term by name; a declared new instrument is drawn from its prior, term by term, at the
+posterior and integrated at the mode; and an instrument nobody declared is refused."""
 from __future__ import annotations
 
 import functools
@@ -33,7 +32,7 @@ from epistemetry.ratings.pairwise import (
 from epistemetry.ratings.posterior import Posterior, PosteriorDraws, rebuilt, sample
 from epistemetry.ratings.selection import predict as plug_in
 from epistemetry.stats.retention import Sample
-from tests.bradley_terry_toy import store
+from tests.bradley_terry_toy import toy
 from tests.pairwise_sim import (
     BIAS_SD, FITTING, INSTRUMENTS, PENALIZED_COMPLEXITY, POOLED, PRIORS, data_of, priors_with, sampled, simulate,
     simulate_judged_from_prior,
@@ -43,7 +42,7 @@ from tests.pairwise_sim import (
 TINY = Sampling(chains=1, warmup=20, draws=8, target_accept=0.9, max_depth=10, parametrization=NonCentered())
 FEW = Sampling(chains=1, warmup=50, draws=20, target_accept=0.9, max_depth=10, parametrization=NonCentered())
 SMALL = Sampling(chains=2, warmup=300, draws=300, target_accept=0.9, max_depth=10, parametrization=NonCentered())
-#: Three judges with three slots each, the shape of a consumer's item instruments.
+#: Three judges with three slots each.
 JUDGES = ("j0", "j0", "j0", "j1", "j1", "j1", "j2", "j2", "j2")
 
 
@@ -55,8 +54,8 @@ def _cand(instrument: str, a: str, b: str, *, first_affine: float = 0.0,
 # ---- `independent` is the model as first declared ---------------------------------------------------------------------
 
 def _old_declarations(decomposition: Decomposition, n_inst: int, *, bias_sd: float) -> Declarations:
-    """The model's declarations as `ratings.pairwise.declarations` stated them before the instrument decomposition
-    (ac9d115), word for word: what `independent` must compile to."""
+    """The model's declarations as `ratings.pairwise.declarations` stated them before the instrument decomposition,
+    word for word: what `independent` must compile to."""
     item = Part(attribute="item", kernel=Identity())
     instrument = Part(attribute="instrument", kernel=Identity())
     pair = Part(attribute="pair", kernel=Identity())
@@ -93,9 +92,8 @@ def _old_declarations(decomposition: Decomposition, n_inst: int, *, bias_sd: flo
 def test_independent_compiles_to_the_old_declarations_design_label_for_label(seed: int) -> None:
     """The declarations themselves are equal, and so is everything compiled from them: the fixed columns and their
     labels (`alpha[instrument=s]`, `gamma[instrument=s*affinity]`), every factor's levels and readings, and the latent
-    model's spreads, coordinates, start and design matrix. The recorded hand-built design is held to it in
-    `test_models_membership`."""
-    data = store(seed)
+    model's spreads, coordinates, start and design matrix."""
+    data = toy(seed)
     n_inst = len(data.instruments)
     old = _old_declarations(data.decomposition, n_inst, bias_sd=PRIORS.instruments.bias_sd)
     new = pairwise.declarations(data.decomposition, InstrumentDecomposition.independent(n_inst),

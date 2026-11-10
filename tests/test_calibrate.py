@@ -1,7 +1,7 @@
-"""The recalibration layer (docs/superpowers/specs/2026-10-11-decision-layer-design.md §1 and §3, step 3): pools of
+"""The recalibration layer: pools of
 standardized errors and revisions from held-out groups, and recalibrated draws (the PIT and the grouped folds it
-uses are model checks, tested in test_checks.py). The synthetic generator reproduces the failure measured on
-a consumer's learning curves: spike-and-slab errors shared by the units of one arm, against which a Gaussian
+uses are model checks, tested in test_checks.py). The synthetic generator reproduces a failure measured on
+learning curves: spike-and-slab errors shared by the units of one arm, against which a Gaussian
 predictive with the right variance is still miscalibrated."""
 from __future__ import annotations
 

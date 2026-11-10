@@ -1,14 +1,13 @@
-"""The compiled design, its drop rule, covariance and aliasing readout (the latent-model spec, §2.3, §2.4, §2.6).
+"""The compiled design, its drop rule, covariance and aliasing readout.
 
-Carried over from a consumer's `consumer/tests/test_factors.py`, re-expressed in the declared grammar:
-a design leaves out what does not vary among its units, factors of one structure merge (a tuple with a constant part
+A design leaves out what does not vary among its units, factors of one structure merge (a tuple with a constant part
 into its other parts' factor), a factor every unit lacks is left out, aliasing is read from the design, a declared
-nesting marks its aliases expected (complete and partial), and independent aliases are reported apart. consumer's declarations there (its topic, every recorded
-attribute a main factor, each main factor's tuple with the topic) are stated here by `_consumer`, as consumer will
-state them in its own declaration file.
+nesting marks its aliases expected (complete and partial), and independent aliases are reported apart. The
+declarations most of these tests use (a topic, every recorded attribute a main factor, each main factor's tuple with
+the topic) are stated by `_topic_crossed`.
 
-consumer's tree covariance and its whole cell covariance (`scheduler/factors.py`, `_tree_cov` and `cell_cov` at
-a consumer 88a31ac1) are recomputed here from their formulas, not imported, and reproduced from declarations.
+A tree covariance and a whole cell covariance over size and V are computed here from their formulas (`_tree_cov`,
+`_cell_cov`) and reproduced from declarations.
 """
 from __future__ import annotations
 
@@ -25,7 +24,7 @@ from epistemetry.models.declarations import (
 from epistemetry.models.kernels import Exponential, FinitePoolNesting, Identity, Log2, SquaredExponential, Table
 from epistemetry.models.lgm import Design, Structure, _level_components
 
-#: consumer's threshold for a partial alias, now the caller's to state (it was `factors.PARTIAL`).
+#: The threshold for a partial alias, the caller's to state.
 PARTIAL = 0.7
 
 
@@ -42,10 +41,10 @@ def joint(*names: str) -> Factor:
                   spread=Spread(name=":".join(names) + "_sd"), centering=Raw())
 
 
-def _consumer(keys: Sequence[str], *, tuples: Sequence[tuple[str, ...]] = (),
+def _topic_crossed(keys: Sequence[str], *, tuples: Sequence[tuple[str, ...]] = (),
              nestings: Sequence[Nesting] = ()) -> Declarations:
-    """consumer's declarations as its factor layer builds them: the topic and every recorded key a main factor, each
-    main factor's tuple with the topic, then the declared tuples."""
+    """The topic and every recorded key a main factor, each main factor's tuple with the topic, then the declared
+    tuples."""
     keys = sorted(keys)
     default = [(k, "topic") for k in keys]
     return Declarations(attributes=tuple(cat(n) for n in ("topic", *keys)), implications=(),
@@ -66,37 +65,36 @@ def _records() -> list[dict[str, str]]:
             {"model": "m2", "commit": "c2", "topic": "b2"}]
 
 
-# -- the drop rule (consumer's, then the generalizations) --------------------------------------------------------------
+# -- the drop rule ----------------------------------------------------------------------------------------------------
 
 def test_a_design_leaves_out_what_does_not_vary_among_its_units() -> None:
-    d = Design.of(_consumer(("model", "commit", "prompt")), units(_records()[:2]))  # one topic, commit and prompt
+    d = Design.of(_topic_crossed(("model", "commit", "prompt")), units(_records()[:2]))  # one topic, commit and prompt
     # and `model:topic`, whose part `topic` is constant, splits them as `model` does
     assert d.structure.factors == (("model", "model:topic"),)
     assert d.factors[0].levels == (("m1",), ("m2",)) and d.factors[0].level_of.tolist() == [0, 1]
 
 
 def test_a_tuple_with_a_constant_part_is_merged_into_its_other_parts() -> None:
-    """On consumer's store of 2026-09-30 `concept.draws` held one level over the rated items, and its
-    `concept.draws:topic` reproduced `topic` exactly, taking a share for nothing."""
+    """A field that holds one level over the rated items makes a tuple with the topic that reproduces `topic` exactly,
+    which would take a share for nothing."""
     rows = [{"model": ("m1", "m2")[i % 2], "prompt": "p1", "topic": ("b1", "b1", "b2", "b2")[i]} for i in range(4)]
-    d = Design.of(_consumer(("model", "prompt"), tuples=(("model", "prompt"),)), units(rows))
+    d = Design.of(_topic_crossed(("model", "prompt"), tuples=(("model", "prompt"),)), units(rows))
     # `prompt:topic` reproduces `topic`, and the declared `model:prompt` `model`
     assert d.structure == Structure(factors=(("topic", "prompt:topic"), ("model", "model:prompt"), ("model:topic",)),
                                     left_out=("prompt",))
 
 
 def test_a_factor_every_unit_lacks_is_left_out() -> None:
-    d = Design.of(_consumer(("model", "commit", "prompt", "model_digest")), units(_records()))
+    d = Design.of(_topic_crossed(("model", "commit", "prompt", "model_digest")), units(_records()))
     assert "model_digest" not in d.names
 
 
 def test_two_main_factors_with_one_partition_are_merged_and_named() -> None:
-    """The comparisons see only their sum, so one compiled factor with one spread carries both names (on consumer's
-    store of 2026-11-04, `concept.items`, `concept.k`, `concept.max_calls` and `concept.merge`), and either name
+    """The comparisons see only their sum, so one compiled factor with one spread carries both names, and either name
     reads it; the joint factors that repeat them merge into them too."""
     rows = [{"model": m, "prompt": p, "topic": t}
             for m, p, t in [("m1", "p1", "b1"), ("m1", "p1", "b2"), ("m2", "p2", "b1")]]
-    d = Design.of(_consumer(("model", "prompt")), units(rows))
+    d = Design.of(_topic_crossed(("model", "prompt")), units(rows))
     assert d.structure == Structure(factors=(("topic",), ("model", "prompt"), ("model:topic", "prompt:topic")),
                                     left_out=())
     assert d.factor("prompt") is d.factor("model") and d.factor("prompt").spreads == ("model_sd",)
@@ -128,7 +126,7 @@ def test_of_two_joint_factors_with_one_partition_the_first_declared_carries_both
 
 
 def test_the_structure_names_what_separates_nothing_and_a_readout_by_it_refuses() -> None:
-    d = Design.of(_consumer(("model", "commit", "prompt")), units(_records()[:2]))
+    d = Design.of(_topic_crossed(("model", "commit", "prompt")), units(_records()[:2]))
     assert d.structure.left_out == ("topic", "commit", "prompt", "commit:topic", "prompt:topic")
     with pytest.raises(ValueError, match="separates nothing"):
         d.factor("commit")
@@ -137,11 +135,11 @@ def test_the_structure_names_what_separates_nothing_and_a_readout_by_it_refuses(
 
 
 def test_two_compilations_with_one_structure_compare_equal() -> None:
-    """What consumer's cold check asks: whether a batch keeps the factors its last cold fit kept."""
+    """Whether a batch keeps the factors its last fit kept."""
     keys = ("model", "commit", "prompt")
-    one = Design.of(_consumer(keys), units(_records()))
-    two = Design.of(_consumer(keys), units([*_records(), _records()[0]]))
-    three = Design.of(_consumer(keys), units(_records()[:2]))
+    one = Design.of(_topic_crossed(keys), units(_records()))
+    two = Design.of(_topic_crossed(keys), units([*_records(), _records()[0]]))
+    three = Design.of(_topic_crossed(keys), units(_records()[:2]))
     assert one.structure == two.structure != three.structure
 
 
@@ -176,7 +174,7 @@ def test_factors_whose_sum_is_no_factor_of_their_form_stay_apart() -> None:
 
 
 def size_v(spread: str, *names: str) -> Factor:
-    """A factor over `names` (identity) and consumer's curve over size and V."""
+    """A factor over `names` (identity) and a curve over size and V."""
     return Factor(name=spread, parts=(*(Part(attribute=n, kernel=Identity()) for n in names),
                                       Part(attribute="size", kernel=SquaredExponential(length="size_length")),
                                       Part(attribute="V", kernel=SquaredExponential(length="v_length"))),
@@ -194,11 +192,11 @@ def test_an_ordered_part_with_one_level_drops_out_of_its_tuple_not_the_factor() 
 
 
 def test_not_applicable_separates() -> None:
-    """A depth of the tree with one applicable arm still adds its shift to that arm, as consumer's tree does."""
-    tree = Tree(name="arm", source="arm", parent=(("cap90", "old_kernel"),))
+    """A depth of the tree with one applicable arm still adds its shift to that arm."""
+    tree = Tree(name="arm", source="arm", parent=(("a90", "origin"),))
     d = Declarations(attributes=(Categorical(name="arm", absent=NotApplicable()),), implications=(tree,),
                      nestings=(), factors=tuple(main(a) for a in tree.depths), fixed=(), covariates=())
-    design = Design.of(d, units([{"arm": "old_kernel"}, {"arm": "cap90"}, {"arm": "shipped"}]))
+    design = Design.of(d, units([{"arm": "origin"}, {"arm": "a90"}, {"arm": "shipped"}]))
     assert design.names == ("arm@0", "arm@1")
     assert design.factors[1].level_of.tolist() == [-1, 0, -1]
 
@@ -208,8 +206,8 @@ def test_not_applicable_separates() -> None:
 THETA_TREE = {"arm@0_sd": 0.3, "arm@1_sd": 0.07, "arm@2_sd": 0.07}
 
 
-def _consumer_tree_cov(arms: Sequence[str], parent: dict[str, str], arm_sd: float, shift_sd: float) -> np.ndarray:
-    """consumer's `_tree_cov`: arm_sd^2 + shift_sd^2 * (common - 1) for two arms of one root, 0 otherwise."""
+def _tree_cov(arms: Sequence[str], parent: dict[str, str], arm_sd: float, shift_sd: float) -> np.ndarray:
+    """A tree covariance: arm_sd^2 + shift_sd^2 * (common - 1) for two arms of one root, 0 otherwise."""
     def path(a: str) -> list[str]:
         out = [a]
         while out[-1] in parent:
@@ -230,7 +228,7 @@ def _consumer_tree_cov(arms: Sequence[str], parent: dict[str, str], arm_sd: floa
     return t
 
 
-PARENT = {"cap90": "old_kernel", "cap99": "cap90", "gated": "cap90"}
+PARENT = {"a90": "origin", "a99": "a90", "gated": "a90"}
 
 
 def _tree_declarations() -> tuple[Declarations, Tree]:
@@ -242,17 +240,17 @@ def _tree_declarations() -> tuple[Declarations, Tree]:
                         nestings=(), factors=factors, fixed=(), covariates=()), tree
 
 
-def test_root_counted_depths_reproduce_consumers_tree_covariance() -> None:
+def test_root_counted_depths_reproduce_the_tree_covariance() -> None:
     d, _ = _tree_declarations()
-    arms = ["old_kernel", "cap90", "cap99", "gated", "shipped", "vecmap_ft", "cap99"]
+    arms = ["origin", "a90", "a99", "gated", "shipped", "x_ft", "a99"]
     design = Design.of(d, units([{"arm": a} for a in arms]))
     got = design.covariance({"arm_sd": 0.3, "shift_sd": 0.07})
-    assert np.allclose(got, _consumer_tree_cov(arms, PARENT, 0.3, 0.07), atol=1e-15)
+    assert np.allclose(got, _tree_cov(arms, PARENT, 0.3, 0.07), atol=1e-15)
 
 
-def _consumer_cell_cov(cells: Sequence[tuple[str, str, str, float, float]], own: frozenset[str],
+def _cell_cov(cells: Sequence[tuple[str, str, str, float, float]], own: frozenset[str],
                      h: dict[str, float]) -> np.ndarray:
-    """consumer's `cell_cov`, cells (arm, venue, kind, size, V): the curve over size and V times the arm's (tree),
+    """A cell covariance, cells (arm, venue, kind, size, V): the curve over size and V times the arm's (tree),
     kind's, arm-on-kind's, venue's and the interaction's (its scale by own or baseline) covariances."""
     arm = np.array([c[0] for c in cells])
     venue = np.array([c[1] for c in cells])
@@ -262,17 +260,17 @@ def _consumer_cell_cov(cells: Sequence[tuple[str, str, str, float, float]], own:
              * np.exp(-(v[:, None] - v[None, :]) ** 2 / (2 * h["v_length"] ** 2)))
     same_venue, same_arm = venue[:, None] == venue[None, :], arm[:, None] == arm[None, :]
     same_kind = kind[:, None] == kind[None, :]
-    tree = _consumer_tree_cov(list(arm), PARENT, h["arm_sd"], h["shift_sd"])
+    tree = _tree_cov(list(arm), PARENT, h["arm_sd"], h["shift_sd"])
     residual = np.where(np.isin(arm, list(own))[:, None], h["residual_own_sd"] ** 2, h["residual_sd"] ** 2)
     return curve * (tree + h["kind_sd"] ** 2 * same_kind + h["arm_kind_sd"] ** 2 * (same_kind & same_arm)
                     + h["venue_sd"] ** 2 * same_venue + residual * (same_venue & same_arm))
 
 
-def test_consumers_cell_covariance_is_a_set_of_declarations() -> None:
-    """Every factor of consumer's model a curve over size and V with tied lengths, the tree's depths with one shift
-    spread, kind a mapping from venue, and the interaction's spread grouped by own or baseline (spec §8)."""
-    own = frozenset({"old_kernel", "cap90", "cap99", "gated", "shipped"})
-    kinds = {"frnews": "mismatched", "hunews": "mismatched", "dewiki": "matched"}
+def test_a_cell_covariance_is_a_set_of_declarations() -> None:
+    """Every factor a curve over size and V with tied lengths, the tree's depths with one shift spread, kind a mapping
+    from venue, and the interaction's spread grouped by own or baseline."""
+    own = frozenset({"origin", "a90", "a99", "gated", "shipped"})
+    kinds = {"v_fr": "mismatched", "v_hu": "mismatched", "v_de": "matched"}
     tree = Tree(name="arm", source="arm", parent=tuple(PARENT.items()))
     curve = (Part(attribute="size", kernel=SquaredExponential(length="size_length")),
              Part(attribute="V", kernel=SquaredExponential(length="v_length")))
@@ -299,7 +297,7 @@ def test_consumers_cell_covariance_is_a_set_of_declarations() -> None:
                                                                      ("baseline", "residual_sd"))),
                         "arm", "venue")),
         fixed=(FixedEffect(name="mean", columns=Intercept(), prior=Flat()),), covariates=())
-    arms = ("old_kernel", "cap90", "cap99", "shipped", "vecmap_ft")
+    arms = ("origin", "a90", "a99", "shipped", "x_ft")
     cells = [(a, ven, kinds[ven], z, vv) for a in arms for ven in kinds for z in (2.0, 16.0, 128.0)
              for vv in ((5000.0, 10000.0) if z == 16.0 else (5000.0,))]
     rows = [{"arm": a, "venue": ven, "size": f"{z:g}", "V": f"{vv:g}"} for a, ven, _, z, vv in cells]
@@ -307,12 +305,12 @@ def test_consumers_cell_covariance_is_a_set_of_declarations() -> None:
          "residual_own_sd": 0.0006, "residual_sd": 0.158, "size_length": 1.7, "v_length": 2.2}
     design = Design.of(d, units(rows))
     assert design.hyperparameters == tuple(sorted(h))
-    assert np.allclose(design.covariance(h), _consumer_cell_cov(cells, own, h), atol=1e-14)
+    assert np.allclose(design.covariance(h), _cell_cov(cells, own, h), atol=1e-14)
     assert design.fixed.labels == ("mean[(intercept)]",)
 
 
 def test_a_spread_grouped_by_the_observation_scales_each_reading() -> None:
-    """The family's seed draw grouped by each observation's softening (spec §2.5's alternative): between groups the
+    """The family's seed draw grouped by each observation's softening: between groups the
     covariance is sigma_g(i) * sigma_g(j) * k, and an observation the grouping does not apply to takes the group its
     absent rule names."""
     d = Declarations(attributes=(cat("seed"), Categorical(name="softening", absent=NotApplicable())),
@@ -330,7 +328,7 @@ def test_a_spread_grouped_by_the_observation_scales_each_reading() -> None:
 
 
 def _seed_draw(scale: FinitePoolScale | PowerScale, kernel: FinitePoolNesting | Exponential) -> Declarations:
-    """consumer's family seed draw (spec §2.5): (venue, seed, family) over log size, its spread grouped by own arm or
+    """A family seed draw: (venue, seed, family) over log size, its spread grouped by own arm or
     baseline and weighted by a scale in size."""
     return Declarations(
         attributes=(cat("venue"), Categorical(name="seed", absent=NotApplicable()), cat("family"), cat("own"),
@@ -346,9 +344,9 @@ def _seed_draw(scale: FinitePoolScale | PowerScale, kernel: FinitePoolNesting | 
         fixed=(), covariates=())
 
 
-DRAW_ROWS = [{"venue": v, "seed": s, "family": f, "own": "own" if f == "softcooc" else "baseline", "size": z}
-             for v in ("frnews", "dewiki") for s in ("101", "102") for f in ("softcooc", "vecmap")
-             for z in ("2", "8", "32", "128")] + [{"venue": "frnews", "family": "softcooc", "own": "own", "size": "8"}]
+DRAW_ROWS = [{"venue": v, "seed": s, "family": f, "own": "own" if f == "ours" else "baseline", "size": z}
+             for v in ("v_fr", "v_de") for s in ("101", "102") for f in ("ours", "xt")
+             for z in ("2", "8", "32", "128")] + [{"venue": "v_fr", "family": "ours", "own": "own", "size": "8"}]
 
 
 @pytest.mark.parametrize("scale, kernel", [
@@ -439,14 +437,14 @@ def test_a_group_the_spread_does_not_name_is_refused() -> None:
 
 def test_a_factor_contributes_nothing_where_it_does_not_apply() -> None:
     d, _ = _tree_declarations()
-    c = Design.of(d, units([{"arm": "cap90"}, {"arm": "old_kernel"}, {}])).covariance({"arm_sd": 0.3,
+    c = Design.of(d, units([{"arm": "a90"}, {"arm": "origin"}, {}])).covariance({"arm_sd": 0.3,
                                                                                       "shift_sd": 0.07})
     assert c[2].tolist() == [0.0, 0.0, 0.0]
 
 
 def test_theta_names_exactly_the_declared_hyperparameters() -> None:
     d, _ = _tree_declarations()
-    design = Design.of(d, units([{"arm": "old_kernel"}, {"arm": "shipped"}]))   # no arm below a root
+    design = Design.of(d, units([{"arm": "origin"}, {"arm": "shipped"}]))   # no arm below a root
     assert design.hyperparameters == ("arm_sd", "shift_sd") and design.used == ("arm_sd",)
     with pytest.raises(ValueError, match="shift_sd"):
         design.covariance({"arm_sd": 0.3})
@@ -456,7 +454,7 @@ def test_theta_names_exactly_the_declared_hyperparameters() -> None:
         design.covariance({"arm_sd": -0.3, "shift_sd": 0.1})
 
 
-# -- fixed effects (§2.6) ----------------------------------------------------------------------------------------------
+# -- fixed effects -----------------------------------------------------------------------------------------------------
 
 def test_fixed_effects_compile_to_columns_with_their_priors() -> None:
     d = Declarations(attributes=(Categorical(name="judge", absent=NotApplicable()),), implications=(), nestings=(),
@@ -487,12 +485,12 @@ def test_flat_columns_must_be_separable() -> None:
         Design.of(d, units([{"judge": "j1"}, {"judge": "j2"}]))
 
 
-# -- aliasing (consumer's decision 37) ---------------------------------------------------------------------------------
+# -- aliasing ---------------------------------------------------------------------------------------------------------
 
 def test_aliasing_is_read_from_the_design() -> None:
     rows = [{"model": m, "prompt": p, "topic": "b1"}
             for m, p in [("m1", "p1"), ("m1", "p1"), ("m2", "p2"), ("m2", "p2")]]
-    a = Design.of(_consumer(("model", "prompt")), units(rows)).aliasing(threshold=PARTIAL)
+    a = Design.of(_topic_crossed(("model", "prompt")), units(rows)).aliasing(threshold=PARTIAL)
     assert any(set(x.levels) == {"model=m2", "prompt=p2"} for x in a.complete)
     assert any({p.a, p.b} == {"model=m1", "prompt=p1"} and abs(p.correlation) > 0.99 for p in a.partial)
 
@@ -500,14 +498,14 @@ def test_aliasing_is_read_from_the_design() -> None:
 def test_a_declared_nesting_is_an_expected_alias() -> None:
     rows = [{"model": m, "model_digest": dg, "topic": "b1"}
             for m, dg in [("m1", "d1"), ("m1", "d1"), ("m2", "d2"), ("m2", "d2")]]
-    d = _consumer(("model", "model_digest"), nestings=(Nesting(outer="model", inner="model_digest"),))
+    d = _topic_crossed(("model", "model_digest"), nestings=(Nesting(outer="model", inner="model_digest"),))
     assert all(x.expected for x in Design.of(d, units(rows)).aliasing(threshold=PARTIAL).complete)
 
 
 def test_a_declared_nesting_marks_its_partial_aliases_expected_and_no_others() -> None:
     rows = [{"model": m, "model_digest": dg, "prompt": p, "topic": "b1"}
             for m, dg, p in [("m1", "d1", "p1"), ("m1", "d1", "p1"), ("m2", "d2", "p2"), ("m2", "d2", "p2")]]
-    d = _consumer(("model", "model_digest", "prompt"), nestings=(Nesting(outer="model", inner="model_digest"),))
+    d = _topic_crossed(("model", "model_digest", "prompt"), nestings=(Nesting(outer="model", inner="model_digest"),))
     partial = Design.of(d, units(rows)).aliasing(threshold=PARTIAL).partial
     kinds = {frozenset(x.split("=")[0] for x in (p.a, p.b)): p.expected for p in partial}
     assert kinds == {frozenset({"model", "model_digest"}): True,
@@ -520,7 +518,7 @@ def test_independent_aliases_are_reported_separately() -> None:
     rows = [("m1", "p1", "c1", "d1"), ("m2", "p2", "c2", "d2"), ("m3", "p3", "c1", "d1"),
             ("m1", "p1", "c2", "d2"), ("m2", "p2", "c1", "d1"), ("m3", "p3", "c2", "d2")]
     recs = [{"model": m, "prompt": p, "commit": c, "dirty": dd, "topic": "b1"} for m, p, c, dd in rows]
-    d = _consumer(("model", "prompt", "commit", "dirty"), nestings=(Nesting(outer="model", inner="prompt"),))
+    d = _topic_crossed(("model", "prompt", "commit", "dirty"), nestings=(Nesting(outer="model", inner="prompt"),))
     complete = Design.of(d, units(recs)).aliasing(threshold=PARTIAL).complete
     assert len(complete) == 3
     assert {frozenset(a.levels): a.expected for a in complete} == {
@@ -536,7 +534,7 @@ def test_aliasing_reads_main_factors_merged_into_another() -> None:
     rows = [{"model": m, "model_digest": dg, "prompt": p, "topic": "b1"}
             for m, dg, p in [("m1", "d1", "p1"), ("m1", "d1", "p1"), ("m2", "d2", "p2")]]
     nesting = Nesting(outer="model", inner="model_digest")
-    d = Design.of(_consumer(("model", "model_digest", "prompt"), nestings=(nesting,)), units(rows))
+    d = Design.of(_topic_crossed(("model", "model_digest", "prompt"), nestings=(nesting,)), units(rows))
     # one topic, so each `(f, topic)` tuple is its `f`
     assert d.structure.factors == (("model", "model_digest", "prompt", "model:topic", "model_digest:topic",
                                     "prompt:topic"),)
@@ -547,7 +545,7 @@ def test_aliasing_reads_main_factors_merged_into_another() -> None:
 
 def test_aliasing_reads_the_main_categorical_factors_only() -> None:
     """A joint factor is aliased with its parts by construction, and an ordered factor's separability is a matter of
-    degree (spec §2.4; §11, question 5)."""
+    degree."""
     rows = [{"model": m, "topic": t} for m, t in [("m1", "b1"), ("m2", "b1"), ("m1", "b2"), ("m2", "b2")]]
-    a = Design.of(_consumer(("model",)), units(rows)).aliasing(threshold=PARTIAL)
+    a = Design.of(_topic_crossed(("model",)), units(rows)).aliasing(threshold=PARTIAL)
     assert a.complete == () and a.partial == ()

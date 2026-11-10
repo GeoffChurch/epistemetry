@@ -1,5 +1,4 @@
-"""Choosing comparisons (a consumer docs/specs/2026-09-22-benchmark-design.md
-§3, amended 2026-09-26): each candidate's effect on a target, in closed form, against a dense
+"""Choosing comparisons: each candidate's effect on a target, in closed form, against a dense
 computation of the same Laplace posterior with the candidate's Fisher information added."""
 from __future__ import annotations
 
@@ -168,7 +167,7 @@ def test_top_k_misorder_scores_as_the_dense_posterior_does() -> None:
 
 
 def test_an_item_nothing_links_is_linked_first() -> None:
-    """Spec §3: a item nothing links to has an unbounded uncertainty, so it is linked first."""
+    """An item nothing links to has an unbounded uncertainty, so it is linked first."""
     f = _complete(6, 13)
     items = (*f.data.items, "item-new")
     target = PercentileVariance(instrument=INST, items=items)

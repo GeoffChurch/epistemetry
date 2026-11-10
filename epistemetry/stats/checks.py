@@ -1,9 +1,8 @@
 """Is the model telling the truth? Checks a caller runs on its estimates.
 
-docs/superpowers/specs/2026-09-25-pairwise-priors-checks-design.md §3. a consumer runs
-`calibration` on its audit picks and a consumer on held-out claims; `log_score` scores
-held-out outcomes; `stable_across_starts` is the check consumer's decisiveness term failed (optima
-from 0.02 to 90 depending on where the optimizer began) and a consumer's ambiguity term must pass.
+`calibration` reads audit picks or held-out claims; `log_score` scores
+held-out outcomes; `stable_across_starts` is the check a weakly identified term fails (optima
+from 0.02 to 90 depending on where the optimizer began).
 
 Each takes arrays or callables a caller supplies and knows nothing about what was fitted.
 

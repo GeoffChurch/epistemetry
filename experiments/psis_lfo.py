@@ -1,5 +1,4 @@
-"""PSIS-LFO against refitting every prefix, on simulated tournament stores (GeoffChurch/epistemetry#20's "done when";
-docs/superpowers/specs/2026-11-09-psis-lfo.md, "Decided in the build").
+"""PSIS-LFO against refitting every prefix, on simulated tournament stores (GeoffChurch/epistemetry#20's "done when").
 
 A store is `tests.pairwise_sim.tournament_store`'s: a base of tournaments and one held-out tournament, each over its
 own items, so every held-out call names items no fit of the base has seen. Two shapes:

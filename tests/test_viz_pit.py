@@ -1,5 +1,5 @@
 """The PIT and binary and sampled forecasts in the calibration view: `cdf_interval` on each predictive, the `Pit` and
-`Reliability` views, and their figures (docs/superpowers/specs/2026-11-08-categories-pit-and-grids.md §2, §7)."""
+`Reliability` views, and their figures."""
 from __future__ import annotations
 
 import csv

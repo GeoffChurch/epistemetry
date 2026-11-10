@@ -1,5 +1,4 @@
-"""The `epistemetry` console script; its one verb is `plot` (the slices spec §1.3-§1.4; the calibration views spec
-§7.5).
+"""The `epistemetry` console script; its one verb is `plot`.
 
     epistemetry plot spec.yaml
     epistemetry plot spec.yaml --where V=10000

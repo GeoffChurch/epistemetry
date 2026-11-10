@@ -24,19 +24,19 @@ def _line(facet: str, series: str, level: str, center: float, *, measured: bool 
                 note="" if ends else "one observation: no interval")
 
 
-def _table(order: tuple[str, ...] = ("cap90", "pm100")) -> SliceTable:
+def _table(order: tuple[str, ...] = ("arm_a", "arm_b")) -> SliceTable:
     lines = []
-    for facet in ("dewiki", "frnews"):
+    for facet in ("east", "west"):
         for k, series in enumerate(order):
             for level, c in (("4", 10.0), ("8", 14.0), ("16", 20.0)):
                 lines.append(_line(facet, series, level, c + k, measured=level != "16"))
         lines.append(_line(facet, "chance", "4", 1.0))
         lines.append(_line(facet, "chance", "16", 1.0))
-    lines.append(_line("frnews", order[0], "32", 25.0, ends=False))
-    points = tuple(Point(facet=("dewiki",), series=order[0], level="4", x=2.0, value=10.0 + d, label=f"seed={s}")
+    lines.append(_line("west", order[0], "32", 25.0, ends=False))
+    points = tuple(Point(facet=("east",), series=order[0], level="4", x=2.0, value=10.0 + d, label=f"seed={s}")
                    for s, d in ((1, -0.4), (2, 0.3)))
     return SliceTable(x="size", coordinate="size:log2", series="arm", facets=("venue",),
-                      panels=(("dewiki",), ("frnews",)), order=order, references=("chance",),
+                      panels=(("east",), ("west",)), order=order, references=("chance",),
                       interval="credible:0.95", display="percent", center="posterior median", nominal=False,
                       levels=None, lines=tuple(lines), points=points)
 
@@ -69,11 +69,11 @@ def test_the_page_holds_every_series_in_its_legend_and_panels(tmp_path: Path) ->
     Html().draw(compose.slice(table, title=None, y_label=None), path)
     c = _parsed(path.read_text())
     legend = [a["data-series"] for t, a in c.tags if t == "span" and "data-series" in a]
-    assert legend == ["cap90", "pm100", "chance"]
+    assert legend == ["arm_a", "arm_b", "chance"]
     panels = [a for t, a in c.tags if t == "figure"]
     assert len(panels) == 2
     groups = [(a["class"], a["data-series"]) for t, a in c.tags if t == "g" and "data-series" in a]
-    assert groups == [("series s0", "cap90"), ("series s1", "pm100"), ("series ref", "chance")] * 2
+    assert groups == [("series s0", "arm_a"), ("series s1", "arm_b"), ("series ref", "chance")] * 2
     assert "credible:0.95" in "".join(c.text) and "posterior median" in "".join(c.text)
 
 
@@ -95,12 +95,12 @@ def test_the_palette_is_both_themes_by_level_and_references_are_apart() -> None:
         assert light in html and dark in html
     assert "prefers-color-scheme: dark" in html
     # A level keeps its color when the other is filtered out.
-    assert color(_table(("cap90", "pm100")), "pm100") == 1
-    assert color(_table(("cap90", "pm100")), "chance") is None
+    assert color(_table(("arm_a", "arm_b")), "arm_b") == 1
+    assert color(_table(("arm_a", "arm_b")), "chance") is None
     c = _parsed(html)
     assert any(t == "path" and a["class"] == "line dotted" for t, a in c.tags)   # the unmeasured 8 -> 16 segment
-    # frnews's cap90 at 32 has a center and no interval (one observation): on the line, outside the band.
-    starts = [i for i, (t, a) in enumerate(c.tags) if t == "g" and a.get("data-series") == "cap90"]
+    # west's arm_a at 32 has a center and no interval (one observation): on the line, outside the band.
+    starts = [i for i, (t, a) in enumerate(c.tags) if t == "g" and a.get("data-series") == "arm_a"]
     band = next(a for t, a in c.tags[starts[1]:] if t == "polygon")
     assert len((band["points"] or "").split()) == 6
     assert sum(1 for t, a in c.tags[starts[1]:] if t == "circle" and a["class"] == "hit") >= 4

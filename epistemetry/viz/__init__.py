@@ -1,5 +1,4 @@
-"""viz: a belief's slice and its figures (docs/superpowers/specs/2026-11-01-belief-slices-and-plots.md), and each
-observation against the forecast that chose it (docs/superpowers/specs/2026-11-08-calibration-views.md).
+"""viz: a belief's slice and its figures, and each observation against the forecast that chose it.
 
 - `slice`: a source's units, belief and observations, cut by a spec into a table of lines with intervals and the
   observations as points, and that table as CSV. numpy alone.
@@ -8,7 +7,7 @@ observation against the forecast that chose it (docs/superpowers/specs/2026-11-0
   themselves, and that table as CSV. numpy alone.
 - `grid`: a matrix of cells shaded on a declared scale, read by a `GridReading` (rank probabilities from joint draws,
   or observed against predicted by cell). numpy alone.
-- `readings`: what turns a fit into a table's numbers, each computed once (the categories spec §0): a belief at
+- `readings`: what turns a fit into a table's numbers, each computed once: a belief at
   units (`Marginal`), forecasts scored against their outcomes (`Scored`), scored observations by a window (the
   running rms), grouped (`Grouped`: the PIT's histogram, reliability's groups), draws by rank, and the quantiles they
   need, without scipy.

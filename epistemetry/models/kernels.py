@@ -1,13 +1,13 @@
-"""A kernel per (factor, attribute), and the coordinates ordered attributes sit at (the latent-model spec, §2.3).
+"""A kernel per (factor, attribute), and the coordinates ordered attributes sit at.
 
 A factor's covariance over its levels is the product of its parts' kernels, each declared with the factor, so one
-attribute can bring a squared-exponential to one factor and a Markov kernel to another (consumer's size: smooth in its
-cell factors, Markov in its seed draws, §2.5). A kernel reads one value per level: a categorical part's level codes,
-an ordered part's coordinates. A level held apart (§2.1) has no coordinate (NaN): an ordered kernel relates it to
+attribute can bring a squared-exponential to one factor and a Markov kernel to another (a size that is smooth in the
+cell factors and Markov in the seed draws). A kernel reads one value per level: a categorical part's level codes,
+an ordered part's coordinates. A level held apart has no coordinate (NaN): an ordered kernel relates it to
 itself and to nothing else.
 
 Every kernel here is a correlation (its diagonal 1): a factor's spread scales it (``declarations.Spread``). A kernel's
-length is a hyperparameter named in the declaration, so two kernels naming one length share it (tying, §2.3), and
+length is a hyperparameter named in the declaration, so two kernels naming one length share it (tying), and
 the caller supplies its value; nothing here has a default.
 """
 from __future__ import annotations
@@ -32,7 +32,7 @@ class Coordinate(Protocol):
 
 @dataclass(frozen=True, kw_only=True)
 class Log2:
-    """The base-2 logarithm of a level spelled as a positive number: consumer's sizes in MiB and vocabulary sizes."""
+    """The base-2 logarithm of a level spelled as a positive number: sizes in MiB, vocabulary sizes."""
 
     def of(self, level: str) -> float:
         try:
@@ -46,7 +46,7 @@ class Log2:
 
 @dataclass(frozen=True, kw_only=True)
 class Table:
-    """Each level's coordinate, declared (consumer's kernel quantile: row_max 0.0, cap90 0.9, ...)."""
+    """Each level's coordinate, declared (a quantile setting, say: floor 0.0, a90 0.9, ...)."""
 
     values: tuple[tuple[str, float], ...]
 
@@ -140,7 +140,7 @@ class _Elementwise(ABC):
 
 @dataclass(frozen=True, kw_only=True)
 class Identity(_Elementwise):
-    """Independent levels: a categorical attribute's kernel, consumer's only case."""
+    """Independent levels: a categorical attribute's kernel."""
 
     @property
     def hyperparameters(self) -> tuple[str, ...]:
@@ -183,7 +183,7 @@ def _ordered(coordinate: Coordinate | None, kernel: str) -> None:
 
 @dataclass(frozen=True, kw_only=True)
 class SquaredExponential(_Elementwise):
-    """exp(-d^2 / (2 l^2)) on the coordinate: consumer's size and V kernels."""
+    """exp(-d^2 / (2 l^2)) on the coordinate: a smooth curve over size, say."""
 
     length: str
 
@@ -210,7 +210,7 @@ class SquaredExponential(_Elementwise):
 @dataclass(frozen=True, kw_only=True)
 class Exponential(_Elementwise):
     """exp(-|d| / l) on the coordinate (Ornstein-Uhlenbeck): Markov, so its precision over ordered levels is
-    tridiagonal; one of the seed draw's two kernels in log size (spec §2.5)."""
+    tridiagonal; one of a seed draw's two kernels in log size."""
 
     length: str
 
@@ -238,7 +238,7 @@ class Exponential(_Elementwise):
 class FinitePoolNesting(_Elementwise):
     """Nested prefixes of one shuffled pool of `pool` (in the levels' own units): the run at size z reads the first z
     of the pool, so two sizes of one draw share the smaller's lines, and with the finite-population correction
-    corr = sqrt((1/z2 - 1/Z) / (1/z1 - 1/Z)) for z1 < z2 (spec §2.5; 0.51 between 64 and 128 MiB of 200). The form
+    corr = sqrt((1/z2 - 1/Z) / (1/z1 - 1/Z)) for z1 < z2 (0.51 between 64 and 128 MiB of 200). The form
     and the length are fixed by the mechanism, so it has no hyperparameter. Reads a log2 coordinate."""
 
     pool: float

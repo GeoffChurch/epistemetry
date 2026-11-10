@@ -1,29 +1,14 @@
 """Tests for epistemetry.panel.coherence -- GENERATOR 3 (telephone retention/dispersion/half-life +
-collision/fidelity), relocated VERBATIM from two consumer repo sources (Task 1.6 of
-a consumer's docs/superpowers/specs/2026-07-04-kernelcore-refactor-design.md, in the consumer repo):
+collision/fidelity): the three numpy-only telephone helpers (mean_pairwise_dispersion, half_life,
+hop0_pca_project), and `Fidelity` and `CollisionFidelityEstimator`.
 
-  - consumer/telephone.py (~19-47): ONLY the three numpy-only numeric helpers --
-    mean_pairwise_dispersion, half_life, hop0_pca_project. NOT relocated: `load_originals`
-    (~50-54, FLORES-corpus IO -- belongs to panel/Task 1.11) and `telephone_trajectory` (~57-126,
-    orchestrates a translator/embedder/index -- run machinery, stays in `consumer`). Neither
-    left-behind symbol is referenced by the three relocated functions (verified by reading the
-    whole file), so telephone.py's original `from consumer.estimator import
-    CollisionFidelityEstimator` and `from consumer.frame import draw_order, load_flores` import
-    lines are both correctly absent from epistemetry.panel.coherence.
-  - consumer/estimator.py (ALL of it, ~1-89): `Fidelity` and `CollisionFidelityEstimator`.
-    stdlib-only (`dataclasses`, `math.comb`), copied whole.
-
-Following Task 1.2-1.5's precedent, epistemetry is a STANDALONE repo: this file deliberately does
-NOT import `consumer` anywhere in its required (non-skippable) tests -- that would couple the
-two repos and break at the Task-1.12 flip, when the consumer's own copies of these functions are
-deleted. Instead every `expected` literal below is FROZEN, captured from consumer.telephone's /
-consumer.estimator's real functions -- the SOURCE OF TRUTH -- on the exact fixed inputs given
-in the same test, via a throwaway (uncommitted) script equivalent to:
+Every `expected` literal below is FROZEN: these functions' output on the exact fixed inputs given in
+the same test, printed (numpy 1.26.4, python 3.12.9) by a script equivalent to:
 
     import dataclasses, math
     import numpy as np
-    from epistemetry import mean_pairwise_dispersion, half_life, hop0_pca_project
-    from consumer.estimator import Fidelity, CollisionFidelityEstimator
+    from epistemetry.panel.coherence import (CollisionFidelityEstimator, Fidelity, half_life,
+                                             hop0_pca_project, mean_pairwise_dispersion)
 
     # -- mean_pairwise_dispersion --
     print(mean_pairwise_dispersion(np.zeros((0, 4))))                      # n=0
@@ -34,7 +19,6 @@ in the same test, via a throwaway (uncommitted) script equivalent to:
     print(mean_pairwise_dispersion(V / np.linalg.norm(V, axis=1, keepdims=True)))
 
     # -- half_life --
-    hops = [{"hop": k, "mrr": m} for k, m in zip(range(5), [1.0, 0.8, 0.55, 0.4, 0.2])]
     print(half_life([1.0, 0.8, 0.55, 0.4, 0.2], range(5), threshold=0.5))  # crosses at hop 3
     print(half_life([1.0], [0], threshold=0.5))                            # never crosses -> None
     print(half_life([0.9, 0.3], ["a", "b"]))                               # default threshold
@@ -57,21 +41,12 @@ in the same test, via a throwaway (uncommitted) script equivalent to:
         est.update(i, ids, dists, g)
     print(est.collision(), dataclasses.asdict(est.fidelity()))
 
-which printed (numpy 1.26.4, python 3.12.9) the literals embedded in the tests below. The
-CollisionFidelityEstimator fixtures mirror consumer/tests/test_estimator.py's own scenarios
-(known_histogram, mrr_and_distance_ratio, escape_when_top1_is_doping) plus one new "mixed_branches"
-fixture exercising two branches those didn't cover: the golden-is-nn1-at-zero-distance dist_ratio
-case and the "true ratio is +inf -> skip" case (both in `update`'s d_nn1==0 handling).
+The CollisionFidelityEstimator fixtures cover a known histogram, MRR and distance ratio, escape when
+top-1 is doping, and a "mixed_branches" fixture exercising the golden-is-nn1-at-zero-distance
+dist_ratio case and the "true ratio is +inf -> skip" case (both in `update`'s d_nn1==0 handling).
 
-Comparisons are exact (atol=0): identical numpy/stdlib ops on identical inputs are bit-reproducible
-on the same numpy version/hardware (already validated in-repo by Tasks 1.4/1.5), so any drift from
-a byte-identical copy shows up immediately.
-
-NOTE on cross-module dataclass equality (same issue as Task 1.5's spectral.py): comparing
-`epistemetry.panel.coherence.Fidelity` instances directly against `consumer.estimator.Fidelity`
-instances would NOT work even for identical field values -- the generated `__eq__` short-circuits
-on `other.__class__ is self.__class__`, False for two independently-defined dataclasses of the
-same shape -- so every cross-module comparison below goes through `dataclasses.asdict()` first.
+Comparisons are exact (atol=0) except where routed through `tests._frozen`: identical numpy/stdlib
+ops on identical inputs are bit-reproducible on the same numpy version/hardware.
 """
 from __future__ import annotations
 
@@ -97,28 +72,28 @@ from tests._frozen import assert_frozen_array
 
 
 def test_mean_pairwise_dispersion_n0_is_zero():
-    # captured: consumer.telephone.mean_pairwise_dispersion(np.zeros((0, 4)))
+    # frozen: mean_pairwise_dispersion(np.zeros((0, 4)))
     assert mean_pairwise_dispersion(np.zeros((0, 4))) == 0.0
 
 
 def test_mean_pairwise_dispersion_n1_is_zero():
-    # captured: consumer.telephone.mean_pairwise_dispersion(np.array([[1.0, 0.0, 0.0, 0.0]]))
+    # frozen: mean_pairwise_dispersion(np.array([[1.0, 0.0, 0.0, 0.0]]))
     assert mean_pairwise_dispersion(np.array([[1.0, 0.0, 0.0, 0.0]])) == 0.0
 
 
 def test_mean_pairwise_dispersion_identical_rows_exact_zero():
-    # captured: consumer.telephone.mean_pairwise_dispersion(4 copies of the same unit vector)
+    # frozen: mean_pairwise_dispersion(4 copies of the same unit vector)
     same = np.tile(np.array([1.0, 0.0, 0.0, 0.0]), (4, 1))
     assert mean_pairwise_dispersion(same) == 0.0
 
 
 def test_mean_pairwise_dispersion_orthonormal_rows_exact_one():
-    # captured: consumer.telephone.mean_pairwise_dispersion(np.eye(3))
+    # frozen: mean_pairwise_dispersion(np.eye(3))
     assert mean_pairwise_dispersion(np.eye(3)) == 1.0
 
 
-def test_mean_pairwise_dispersion_generic_matches_translation():
-    # captured: consumer.telephone.mean_pairwise_dispersion(V) with V = rng(1).standard_normal
+def test_mean_pairwise_dispersion_generic_matches_frozen():
+    # frozen: mean_pairwise_dispersion(V) with V = rng(1).standard_normal
     # ((5, 6)) L2-row-normalized
     rng = np.random.default_rng(1)
     V = rng.standard_normal((5, 6))
@@ -127,7 +102,7 @@ def test_mean_pairwise_dispersion_generic_matches_translation():
 
 
 def test_mean_pairwise_dispersion_tight_cluster_below_distinct_cloud():
-    # captured: consumer.telephone.mean_pairwise_dispersion on a tight cluster (small isotropic
+    # frozen: mean_pairwise_dispersion on a tight cluster (small isotropic
     # perturbation around a fixed vector, seed 0) vs a distinct/near-orthogonal cloud (seed 2) --
     # the measure must order expansion above contraction.
     rng2 = np.random.default_rng(0)
@@ -190,12 +165,12 @@ _EXPECTED_PROJ0 = [
     [1.8317281964257073, 0.7667349927665127], [1.1292885173712022, -0.20008214824804063],
     [0.3141540851881291, -0.1700813699233771], [-1.1749542773458939, 0.5665700099958773],
 ]
-# The out-of-plane shift is invisible: proj1 equals proj0 (consumer.telephone confirms too).
+# The out-of-plane shift is invisible: proj1 equals proj0.
 _EXPECTED_PROJ1 = _EXPECTED_PROJ0
 
 
 def test_hop0_pca_project_fits_frame_on_hop0_shift_invisible():
-    # captured: consumer.telephone.hop0_pca_project([_EMB0, _EMBK])
+    # frozen: hop0_pca_project([_EMB0, _EMBK])
     proj = hop0_pca_project([_EMB0, _EMBK])
     assert proj[0].shape == (_N, 2) and proj[1].shape == (_N, 2)
     assert_frozen_array(proj[0], _EXPECTED_PROJ0)
@@ -221,7 +196,7 @@ _EXPECTED_SMALL_PROJ1 = [
 
 
 def test_hop0_pca_project_minimal_n2_d2_boundary_matches_frozen():
-    # captured: consumer.telephone.hop0_pca_project([_SMALL0, _SMALL1]) -- n=3, d=2 (just above
+    # frozen: hop0_pca_project([_SMALL0, _SMALL1]) -- n=3, d=2 (just above
     # the n>=2/d>=2 floor), second hop perturbed rather than shifted out-of-plane.
     proj = hop0_pca_project([_SMALL0, _SMALL1])
     assert_frozen_array(proj[0], _EXPECTED_SMALL_PROJ0)
@@ -229,14 +204,14 @@ def test_hop0_pca_project_minimal_n2_d2_boundary_matches_frozen():
 
 
 def test_hop0_pca_project_raises_on_n_lt_2():
-    # captured: consumer.telephone.hop0_pca_project([np.zeros((1, 3))]) -> ValueError
+    # frozen: hop0_pca_project([np.zeros((1, 3))]) -> ValueError
     with pytest.raises(ValueError) as exc:
         hop0_pca_project([np.zeros((1, 3))])
     assert str(exc.value) == "hop0_pca_project needs n>=2 and d>=2; got (1, 3)"
 
 
 def test_hop0_pca_project_raises_on_d_lt_2():
-    # captured: consumer.telephone.hop0_pca_project([np.zeros((5, 1))]) -> ValueError
+    # frozen: hop0_pca_project([np.zeros((5, 1))]) -> ValueError
     with pytest.raises(ValueError) as exc:
         hop0_pca_project([np.zeros((5, 1))])
     assert str(exc.value) == "hop0_pca_project needs n>=2 and d>=2; got (5, 1)"
@@ -247,15 +222,14 @@ def test_hop0_pca_project_raises_on_d_lt_2():
 # =================================================================================================
 
 
-def test_fidelity_fields_match_translation():
-    # captured: dataclasses.asdict(consumer.estimator.Fidelity(mrr=0.42, dist_ratio=1.5,
-    # escape_rate=0.1, n=7))
+def test_fidelity_fields_match_frozen():
+    # frozen: dataclasses.asdict(Fidelity(mrr=0.42, dist_ratio=1.5, escape_rate=0.1, n=7))
     f = Fidelity(mrr=0.42, dist_ratio=1.5, escape_rate=0.1, n=7)
     assert dataclasses.asdict(f) == {"mrr": 0.42, "dist_ratio": 1.5, "escape_rate": 0.1, "n": 7}
 
 
 def test_fidelity_is_frozen_dataclass():
-    # captured: consumer.estimator.Fidelity(...).n = 999 -> raises FrozenInstanceError
+    # frozen: Fidelity(...).n = 999 -> raises FrozenInstanceError
     # ("cannot assign to field 'n'")
     f = Fidelity(mrr=0.42, dist_ratio=1.5, escape_rate=0.1, n=7)
     with pytest.raises(dataclasses.FrozenInstanceError):
@@ -273,7 +247,7 @@ def _feed(est, rows):
 
 
 def test_collision_fidelity_fresh_estimator_zero_updates():
-    # captured: est = consumer.estimator.CollisionFidelityEstimator(golden_ids={0}); no updates
+    # frozen: est = CollisionFidelityEstimator(golden_ids={0}); no updates
     # -> collision() == (0.0, 0.0); fidelity(): mrr=0.0, escape_rate=0.0, n=0, dist_ratio=nan (the
     # `n = max(1, self._n)` div-by-zero guard and the dist_ratio_k==0 -> nan branch).
     est = CollisionFidelityEstimator(golden_ids={0})
@@ -283,9 +257,8 @@ def test_collision_fidelity_fresh_estimator_zero_updates():
     assert math.isnan(fid.dist_ratio)
 
 
-def test_collision_fidelity_known_histogram_matches_translation():
-    # captured: mirrors consumer/tests/test_estimator.py::test_collision_known_histogram, plus
-    # the full fidelity() readout.
+def test_collision_fidelity_known_histogram_matches_frozen():
+    # frozen: a known collision histogram, plus the full fidelity() readout.
     est = CollisionFidelityEstimator(golden_ids={0, 1, 2})
     _feed(est, [
         ([0, 9], [0.1, 0.5], 0),
@@ -299,9 +272,8 @@ def test_collision_fidelity_known_histogram_matches_translation():
     }
 
 
-def test_collision_fidelity_mrr_and_distance_ratio_matches_translation():
-    # captured: mirrors consumer/tests/test_estimator.py::test_mrr_and_distance_ratio; n=1 also
-    # exercises collision()'s `self._n < 2` short-circuit.
+def test_collision_fidelity_mrr_and_distance_ratio_matches_frozen():
+    # frozen: MRR and distance ratio; n=1 also exercises collision()'s `self._n < 2` short-circuit.
     est = CollisionFidelityEstimator(golden_ids={0, 1})
     _feed(est, [([0, 1], [0.2, 0.4], 1)])
     assert est.collision() == (0.0, 0.0)
@@ -310,8 +282,8 @@ def test_collision_fidelity_mrr_and_distance_ratio_matches_translation():
     }
 
 
-def test_collision_fidelity_escape_when_top1_is_doping_matches_translation():
-    # captured: mirrors consumer/tests/test_estimator.py::test_escape_when_top1_is_doping.
+def test_collision_fidelity_escape_when_top1_is_doping_matches_frozen():
+    # frozen: escape when top-1 is doping.
     est = CollisionFidelityEstimator(golden_ids={0, 1})
     _feed(est, [([99, 0], [0.1, 0.2], 0)])
     assert est.collision() == (0.0, 0.0)
@@ -320,12 +292,11 @@ def test_collision_fidelity_escape_when_top1_is_doping_matches_translation():
     }
 
 
-def test_collision_fidelity_mixed_branches_matches_translation():
-    # captured: a fixture new relative to consumer/tests/test_estimator.py, exercising two
-    # `update()` branches those tests never hit: golden-IS-nn1-at-zero-distance (dist_ratio_sum +=
-    # 1.0 via the `elif d_gold == 0` arm) and the "true ratio is +inf -> skip" arm (neither
-    # dist_ratio branch fires). Also n=3 exercises `_collision_var`'s full formula (n>=3), not the
-    # n<3 -> 0.0 short-circuit.
+def test_collision_fidelity_mixed_branches_matches_frozen():
+    # frozen: a fixture exercising two `update()` branches the others never hit: golden-IS-nn1-at-zero-distance
+    # (dist_ratio_sum += 1.0 via the `elif d_gold == 0` arm) and the "true ratio is +inf -> skip" arm (neither
+    # dist_ratio branch fires). Also n=3 exercises `_collision_var`'s full formula (n>=3), not the n<3 -> 0.0
+    # short-circuit.
     est = CollisionFidelityEstimator(golden_ids={5, 6, 7})
     _feed(est, [
         ([5], [0.0], 5),        # nn==golden==5, both at distance 0 -> dist_ratio_sum += 1.0
@@ -341,10 +312,8 @@ def test_collision_fidelity_mixed_branches_matches_translation():
 def test_collision_fidelity_order_independent_and_mutable_dataclass():
     # Structural check (bonus, not a frozen-literal gate): CollisionFidelityEstimator is a plain
     # (non-frozen) @dataclass in the source -- mutating a field directly must succeed, unlike
-    # Fidelity above. Also re-confirms order-independence of the final histogram-based values
-    # (consumer/tests/test_estimator.py::test_collision_order_independent_final /
-    # test_var_order_independent), which the relocated `collision()`/`_collision_var()` bodies
-    # preserve unchanged.
+    # Fidelity above. Also confirms order-independence of the final histogram-based values of
+    # `collision()`/`_collision_var()`.
     rows = [([0], [0.1], 0), ([0], [0.1], 0), ([1], [0.1], 1)]
     a = CollisionFidelityEstimator(golden_ids={0, 1})
     _feed(a, rows)

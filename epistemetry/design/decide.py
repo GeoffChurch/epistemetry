@@ -1,4 +1,4 @@
-"""Deciding what to measure next, and when to stop (docs/superpowers/specs/2026-10-11-decision-layer-design.md §1-2).
+"""Deciding what to measure next, and when to stop.
 
 TARGETS ARE RISKS ON JOINT DRAWS of the functionals a decision reads (an arm's realized mean, a contrast, a grid
 value), vectorized over leading axes: `risk(draws)` takes (..., d, p) and returns (...). An action's VALUE is the
@@ -36,10 +36,9 @@ every valuation, which is what a stopping rule reads and a ledger records. Where
 (`Serial`, or `Threads`: numpy's array work releases the GIL, so a menu's valuations run in parallel), which changes
 no valuation: each is computed from its own copy of the generator, made before any is valued.
 
-STOPPING turns evidence into a flat READING and decides from the reading alone (a consumer's
-`consumer/stopping.py`, generalized from value per call to value per unit cost), so a live run and a replay of its
-recorded readings cannot disagree about a rule. Every result-affecting number (price, level, margin, blocks) is
-required.
+STOPPING turns evidence into a flat READING (value per unit cost) and decides from the reading alone, so a live run
+and a replay of its recorded readings cannot disagree about a rule. Every result-affecting number (price, level,
+margin, blocks) is required.
 """
 from __future__ import annotations
 
@@ -243,7 +242,7 @@ class AdoptKeepAskByStake(Recordable, namespace="epistemetry"):
     where they differ. A near-tie risks little whichever way it goes, which `AdoptKeepAsk`'s probability of a wrong
     call cannot see.
 
-    The call governs `uses` future uses (reblock's FUTURE: the block runs a default serves), and a wrong call loses on
+    The call governs `uses` future uses (for example, the runs a default serves), and a wrong call loses on
     each, so the risk and the regret are the loss over all of them, in the gain's units. So is a measurement's value
     (the risk now minus the expected risk after), and the target carries its own price (`price`), the exchange a
     stopping rule needs: what a unit of cost is worth in that gain. At the owner's rate r it is r, by the rate's
@@ -253,8 +252,8 @@ class AdoptKeepAskByStake(Recordable, namespace="epistemetry"):
     derived, not stated beside the target, so the loss and its exchange cannot disagree.
 
     The rates are gain per unit of the costs' unit, which is three things at once: the extra-cost functionals', the
-    actions' (what measuring costs), and the rates'. A rate in another unit (per GPU-hour against GPU-second costs:
-    reblock's slip) moves the calls and the price together, consistently and wrongly, which nothing here can see:
+    actions' (what measuring costs), and the rates'. A rate in another unit (per GPU-hour against GPU-second costs)
+    moves the calls and the price together, consistently and wrongly, which nothing here can see:
     state the unit in the name of the constant the rates come from."""
 
     rates: tuple[float, ...]
@@ -460,7 +459,7 @@ class Evidence(ByValue):
 
 @dataclass(frozen=True, kw_only=True)
 class StandardErrors(Recordable, namespace="epistemetry"):
-    """A reading must clear its threshold by `k` Monte Carlo standard errors (consumer's rule: k = 2)."""
+    """A reading must clear its threshold by `k` Monte Carlo standard errors (k = 2 is a common choice)."""
 
     k: float
 
@@ -586,7 +585,7 @@ class Observed(Recordable, namespace="epistemetry"):
         return False
 
 
-# --- screening by Pandora's-box indices (the spec's GittinsIndex) ------------------------------------------------------
+# --- screening by Pandora's-box indices -------------------------------------------------------------------------------
 
 def pandora_index(draws: Float[np.ndarray, "n d"], costs: Float[np.ndarray, "n"]) -> np.ndarray:
     """Each unit's reservation value (Weitzman, Econometrica 1979): the sigma solving E[(X - sigma)^+] = cost, X the
@@ -613,10 +612,10 @@ def pandora_index(draws: Float[np.ndarray, "n d"], costs: Float[np.ndarray, "n"]
 
 @dataclass(frozen=True, kw_only=True)
 class GittinsIndex(Recordable, namespace="epistemetry"):
-    """Screening by Pandora's-box indices (the spec's §2): open the unit whose reservation value is highest while it
+    """Screening by Pandora's-box indices: open the unit whose reservation value is highest while it
     beats the best value found, and stop once the best found beats every unopened unit's index. For units whose
     values are independent this order is optimal among adaptive searches (Weitzman 1979). `price` converts the
-    consumer's cost unit (consumer: a GPU-second) into a unit's value, the units' own scale, which is not a target's
+    consumer's cost unit (a GPU-second, say) into a unit's value, the units' own scale, which is not a target's
     risk: a search over units has no `PricedTarget`, so its price is its own and stays here. Compared with `kg_star` in
     the consumer's replay before either becomes its default."""
 

@@ -1,11 +1,11 @@
-"""The exact Gaussian Strategy over a compiled design (the latent-model spec, §5, §10 step 2): REML with the flat-prior
+"""The exact Gaussian Strategy over a compiled design: REML with the flat-prior
 fixed effects restricted out, the block likelihood of shared draws, conditioning at target units, and the REML fit.
 
 Every number is checked against the dense formulas over the observations, computed here from the design's own
 covariance (`Design.covariance`), so the Woodbury algebra (latent cells, block-diagonal noise, the symmetric
 B = I + L^T A L) is tested against the plain one. Folding a shared draw into the noise must change nothing, at a
-non-zero draw spread (spec §5); at zero spread the likelihood is consumer's collapse of each cell's seeds to their
-precision-weighted mean, recomputed here from its formula (`scheduler/factors.py`, `_collapse` and `_reml`)."""
+non-zero draw spread; at zero spread the likelihood is the collapse of each cell's seeds to their precision-weighted
+mean, computed here from its own formula (`_collapsed_reml`)."""
 from __future__ import annotations
 
 import dataclasses
@@ -161,7 +161,7 @@ def test_the_posterior_at_targets_matches_dense_conditioning(folding: CarryAll |
 
 def test_folding_changes_nothing_at_a_non_zero_draw_spread() -> None:
     """Whatever the cheapest structure folds into block noise, carried as latent units instead every number is the
-    same (spec §5), the shared draw's spread non-zero."""
+    same, the shared draw's spread non-zero."""
     folded, targets = _model(draw=True, normal=True, folding=FoldCheapest())
     carried, _ = _model(draw=True, normal=True, folding=CarryAll())
     assert folded.folded and folded.blocks
@@ -175,7 +175,7 @@ def test_folding_changes_nothing_at_a_non_zero_draw_spread() -> None:
         assert np.allclose(a, b, rtol=1e-10, atol=1e-13)
 
 
-#: A design shaped like consumer's: each arm run at many venues, so an arm's observations are many and folding a
+#: A wide design: each arm run at many venues, so an arm's observations are many and folding a
 #: population factor would make large noise blocks, while the seed draw splits every cell by seed.
 WIDE_ROWS = [{"arm": a, "venue": v, "size": z, "seed": s}
              for a in ("a", "b", "c") for v in ("v1", "v2", "v3", "v4", "v5", "v6") for z in ("2", "8", "32")
@@ -235,7 +235,7 @@ class _FoldTheDraw:
 
 def _scaled(scale: FinitePoolScale | PowerScale, kernel: FinitePoolNesting | Exponential,
             folding: CarryAll | _FoldTheDraw) -> tuple[ExactGaussian, np.ndarray]:
-    """`_model`'s design with the draw's spread weighted by a scale in size (spec §2.5's two seed kernels)."""
+    """`_model`'s design with the draw's spread weighted by a scale in size (a seed draw's two kernels)."""
     base = _declarations(draw=False, normal=True)
     draw = Factor(name="draw", parts=(Part(attribute="venue", kernel=Identity()), Part(attribute="seed", kernel=Identity()),
                                       Part(attribute="size", kernel=kernel)),
@@ -365,9 +365,9 @@ def test_a_model_pickles_to_one_that_computes_the_same_numbers() -> None:
 
 
 def _collapsed_reml(model: ExactGaussian, rows: Sequence[Mapping[str, str]], theta: Mapping[str, float]) -> float:
-    """consumer's `_reml` (scheduler/factors.py): each cell's seeds collapsed to their precision-weighted mean and a
-    within-cell term, Gaussian algebra over cells, the constant mean restricted out; it omits the (p/2) log 2 pi a
-    standard REML carries, so that is added back."""
+    """REML by collapse: each cell's seeds collapsed to their precision-weighted mean and a within-cell term, Gaussian
+    algebra over cells, the constant mean restricted out; it omits the (p/2) log 2 pi a standard REML carries, so that
+    is added back."""
     latent, noise, _, _, _ = _dense(model, theta)
     o = model.observed
     keys = [tuple(sorted((k, v) for k, v in rows[u].items() if k != "seed")) for u in o]
@@ -404,7 +404,7 @@ def _bump(level: np.ndarray) -> np.ndarray:
 
 
 def _bump_noise() -> VarianceFunction:
-    """consumer's seed noise in small: floor^2 + peak^2 bump(level), each observation's level a covariate."""
+    """A seed noise in small: floor^2 + peak^2 bump(level), each observation's level a covariate."""
     level = np.random.default_rng(11).uniform(0.0, 0.8, len(OBSERVED_ROWS))
     return VarianceFunction(hyperparameters=("floor", "peak"), covariates={"level": level},
                             function=lambda t, c: t["floor"] ** 2 + t["peak"] ** 2 * _bump(c["level"]),
@@ -413,7 +413,7 @@ def _bump_noise() -> VarianceFunction:
 
 
 def test_a_variance_function_is_fitted_with_the_spreads() -> None:
-    """The noise variance as a function of hyperparameters and covariates (consumer's seed noise): its hyperparameters
+    """The noise variance as a function of hyperparameters and covariates (a seed noise): its hyperparameters
     join the model's, and the likelihood reads them."""
     noise = _bump_noise()
     model, _ = _model(draw=False, normal=False, folding=FoldCheapest(), noise=noise)
@@ -561,8 +561,7 @@ def test_the_unique_rows_are_numpy_s_row_unique_in_its_order(seed: int) -> None:
 def test_an_observation_alone_under_a_folded_factor_keeps_the_factors_variance() -> None:
     """One observation at a seed of its own reads the folded draw alone: a block of one, whose noise still holds the
     draw's variance. Left out of the blocks, the restricted log-likelihood read -179.006 where carrying the draw and
-    the dense formula both give -178.709 (found on a consumer's fit, 184 of whose 6,175 observations are
-    such)."""
+    the dense formula both give -178.709 (found on a fit 184 of whose 6,175 observations are such)."""
     rows = [*OBSERVED_ROWS, {"arm": "a", "venue": "v1", "size": "2", "seed": "9"}]
     design = Design.of(_declarations(draw=True, normal=False), _units(rows, normal=False))
     observed = np.arange(len(rows))

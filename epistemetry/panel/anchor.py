@@ -1,30 +1,22 @@
-"""THE ANCHOR AXIS -- two first-class anchored outputs, kept DISTINCT (docs/superpowers/specs/
-2026-07-04-kernelcore-refactor-design.md, in the consumer repo, §2 anchor.py + §1 red-team
-Option-B correction; Task 1.7). BUILD-NEW: both functions currently live as inline script logic in
-the consumer repo, not as named, importable functions -- this module is their first promotion
-to first-class functionals. Unlike residual.py/spectral.py/coherence.py (verbatim relocations of
-already-named symbols), there is no existing `def` to copy byte-for-byte here.
+"""THE ANCHOR AXIS -- two first-class anchored outputs, kept DISTINCT.
 
-  - `forward_accuracy(hyp, gold)` -- THE ABSOLUTE-QUALITY LOCATION (one-way distance-to-anchor).
-    Lifted from `scripts/concept_space.py:21`:  fwd_acc = np.sum(fwd * gold, axis=2)
-    Rows are L2-normalized (LaBSE embeddings), so the elementwise-product-then-sum IS cosine
-    similarity. This is the r≈0.86-vs-NLLB-chrF externally-validated headline scalar (Option B,
-    §1 of the design spec): it is NOT a functional of the three deviation generators (residual/
-    spectral/coherence) -- `scripts/anomaly_field.py` designs ABS/GEO/LOCAL as decoupled axes, and
-    a uniformly-weak language is flagged by ABS but not by GEO (GEO is a within-direction
-    robust-z, blind to a uniform shift by construction) -- so absolute location is a first-class
-    generator the three-deviation-generator basis was missing.
+  - `forward_accuracy(hyp, gold)` -- THE ABSOLUTE-QUALITY LOCATION (one-way distance-to-anchor):
+    fwd_acc = np.sum(fwd * gold, axis=2). Rows are L2-normalized (e.g. LaBSE embeddings), so the
+    elementwise-product-then-sum IS cosine similarity. It is NOT a functional of the three deviation
+    generators (residual/spectral/coherence): absolute quality and relative anomaly are decoupled axes, and
+    a uniformly-weak language is flagged by absolute location but not by a within-direction robust-z, which
+    is blind to a uniform shift by construction -- so absolute location is a first-class generator the
+    three-deviation-generator basis was missing.
 
-  - `anchored_confirm(dg, df)` -- THE ROUND-TRIP GAUGE-REPAIR ANOMALY (cycle-against-anchor).
-    Lifted from `scripts/badref_translator_confirm.py:37`:
+  - `anchored_confirm(dg, df)` -- THE ROUND-TRIP GAUGE-REPAIR ANOMALY (cycle-against-anchor):
       confirm = two_way_spike(dg) * (dg - df > 0.2) * frame_reliability(np.median(dg, 1))[:, None]
     `dg` = a golden frame's row-discrepancy vs the gold consensus; `df` = an independent forward
     translator's row-discrepancy vs that SAME consensus. High only where the golden looks like a
     relational outlier (two_way_spike(dg)) AND is markedly worse than the independent translator
     (dg - df > 0.2) AND the golden frame is otherwise reliable (frame_reliability of its own
     median discrepancy) -- soft-weighted, no hard gate beyond the literal 0.2 threshold.
-    `two_way_spike` (epistemetry.panel.residual, Task 1.4) and `frame_reliability` (epistemetry.panel.moments,
-    Task 1.2) are imported, not re-implemented.
+    `two_way_spike` (epistemetry.panel.residual) and `frame_reliability` (epistemetry.panel.moments) are
+    imported, not re-implemented.
 
 These are DIFFERENT functionals over different inputs (raw embeddings vs. discrepancy fields) and
 must NOT be folded into one: forward_accuracy flags absolute mistranslation regardless of cause;

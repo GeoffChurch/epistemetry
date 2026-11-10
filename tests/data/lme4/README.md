@@ -1,6 +1,6 @@
 # The lme4 reference fixture
 
-The exact Gaussian path's REML against lme4's on small cases with categorical factors only (the latent-model spec, §9), recorded once offline so no test needs R at run time.
+The exact Gaussian path's REML against lme4's on small cases with categorical factors only, recorded once offline so no test needs R at run time.
 `tests/test_models_lme4_reference.py` reads it.
 
 ## What is here

@@ -1,5 +1,5 @@
 """A quality factor's main effect with its interactions averaged out, under a named weighting, draw by draw, from either
-centering (the step 5 plan's 7e; E10, amended).
+centering.
 
 For a factor F over attributes S and another attribute T, the factors read are F and every declared quality factor H
 with S a proper subset of H's attributes, and those within S and T: F's interactions with T. A cell is a level a of F

@@ -1,33 +1,20 @@
-"""Tests for epistemetry.panel.spectral -- GENERATOR 2 (the difference-spectrum affine-fit + SVD read),
-relocated 1:1 VERBATIM from consumer/geometry.py (Task 1.5 of
-a consumer's docs/superpowers/specs/2026-07-04-kernelcore-refactor-design.md, in the consumer repo). Unlike
-residual.py (Task 1.4, which combined two source files and so earned a new provenance docstring),
-spectral.py is a byte-for-byte copy of the WHOLE of geometry.py -- every top-level def/class,
-including the original module docstring, unchanged. Naturalization (the difference_spectrum
-rename/API cleanup floated in the design spec's Sec 7) is explicitly DEFERRED here; this task moves
-the code, nothing else.
+"""Tests for epistemetry.panel.spectral -- GENERATOR 2 (the difference-spectrum affine-fit + SVD read).
 
-geometry.py's only public callable is `difference_spectrum`, which returns a single
-`DifferenceSpectrum` dataclass whose FIELDS are the "spectrum-ratio/block functionals" the task
-brief names by example (nuclear_ratio, thickness_pr_ratio, radial_r2, attractor_offcentroid,
-offset_norm, ...) -- there are no separate top-level functions by those names. So the gate below is
-fixture coverage of `difference_spectrum` broad enough that every one of those fields is exercised
-in a non-trivial regime at least once, including three edge branches (exact hyp==gold degeneracy,
+The module's only public callable is `difference_spectrum`, which returns a single
+`DifferenceSpectrum` dataclass whose FIELDS are the spectrum-ratio/block functionals
+(nuclear_ratio, thickness_pr_ratio, radial_r2, attractor_offcentroid, offset_norm, ...) -- there are
+no separate top-level functions by those names. So the gate below is fixture coverage of
+`difference_spectrum` broad enough that every one of those fields is exercised in a non-trivial
+regime at least once, including three edge branches (exact hyp==gold degeneracy,
 zero-difference-energy, and a gross-outlier residual case), plus a direct capture of the private
-`_participation_ratio` helper for extra rigor (it directly feeds thickness_pr_ratio; not part of
-the "public function" gate itself, but copied byte-for-byte too and worth pinning independently --
-mirrors Task 1.4's precedent of separately pinning fit_psd_lowrank alongside coembedding_em).
+`_participation_ratio` helper (it directly feeds thickness_pr_ratio).
 
-Following Task 1.2-1.4's precedent, epistemetry is a STANDALONE repo: this file deliberately does
-NOT import `consumer` anywhere in its required (non-skippable) tests -- that would couple the
-two repos and break at the Task-1.12 flip, when the consumer's own copies of these functions are
-deleted. Instead every `expected` literal below is FROZEN, captured from consumer.geometry's
-real `difference_spectrum` / `_participation_ratio` -- the SOURCE OF TRUTH -- on the exact fixed
-inputs given in the same test, via a throwaway (uncommitted) script equivalent to:
+Every `expected` literal below is FROZEN: these functions' output on the exact fixed inputs given in
+the same test, printed by a script equivalent to:
 
     import dataclasses
     import numpy as np
-    from consumer.geometry import difference_spectrum, _participation_ratio
+    from epistemetry.panel.spectral import difference_spectrum, _participation_ratio
 
     def _mat(n, d, seed):
         rng = np.random.default_rng(seed)
@@ -64,15 +51,8 @@ inputs given in the same test, via a throwaway (uncommitted) script equivalent t
 
 which printed (numpy 1.26.4) the literals embedded in the tests below.
 
-Comparisons are exact equality on `dataclasses.asdict(result)` dicts (atol=0): identical numpy ops
-on identical inputs are bit-reproducible on the same numpy version/hardware (already validated
-in-repo by Task 1.4's coembedding_em test, which pins raw np.linalg.eigh output the same way), so
-any drift from a byte-identical copy shows up immediately. NOTE: comparing DATACLASS INSTANCES
-directly across the two modules (epistemetry.panel.spectral.DifferenceSpectrum vs
-consumer.geometry.DifferenceSpectrum) would NOT work even for identical field values -- the
-generated `__eq__` short-circuits on `other.__class__ is self.__class__`, which is False for two
-independently-defined dataclasses of the same shape -- so every comparison below goes through
-`dataclasses.asdict()` first (plain dicts compare by value, not identity).
+Comparisons go through `dataclasses.asdict(result)` and `tests._frozen.assert_frozen`, whose tolerance
+is explained there (these quantities pass through LAPACK decompositions).
 """
 from __future__ import annotations
 
@@ -112,15 +92,14 @@ _EXPECTED_A = {
 
 
 def test_difference_spectrum_exact_match_hits_none_and_zero_energy_branches():
-    # captured: consumer.geometry.difference_spectrum(_FIX_A_H, _FIX_A_G)
+    # frozen: difference_spectrum(_FIX_A_H, _FIX_A_G)
     result = difference_spectrum(_FIX_A_H, _FIX_A_G)
     assert isinstance(result, DifferenceSpectrum)
     assert_frozen(dataclasses.asdict(result), _EXPECTED_A)
 
 
 # ---------------------------------------------------------------------------------------------
-# Fixture B -- pure centroid mean-reversion (consumer/tests/test_geometry.py's
-# test_mean_reversion_recovered scenario): radial_r2/aligned_energy ~1, attractor == centroid,
+# Fixture B -- pure centroid mean-reversion: radial_r2/aligned_energy ~1, attractor == centroid,
 # nuclear_ratio == 1-eps (scale shrinks by exactly the contraction).
 # ---------------------------------------------------------------------------------------------
 
@@ -141,14 +120,13 @@ _EXPECTED_B = {
 
 
 def test_difference_spectrum_pure_mean_reversion_matches_frozen():
-    # captured: consumer.geometry.difference_spectrum(_FIX_B_H, _FIX_B_G)
+    # frozen: difference_spectrum(_FIX_B_H, _FIX_B_G)
     result = difference_spectrum(_FIX_B_H, _FIX_B_G)
     assert_frozen(dataclasses.asdict(result), _EXPECTED_B)
 
 
 # ---------------------------------------------------------------------------------------------
-# Fixture C -- off-center attractor (consumer/tests/test_geometry.py's
-# test_offcenter_attractor_located scenario): nonzero offset_norm, attractor_offcentroid large
+# Fixture C -- off-center attractor: nonzero offset_norm, attractor_offcentroid large
 # (the constant-offset component the module docstring says centering would destroy).
 # ---------------------------------------------------------------------------------------------
 
@@ -171,14 +149,13 @@ _EXPECTED_C = {
 
 
 def test_difference_spectrum_offcenter_attractor_matches_frozen():
-    # captured: consumer.geometry.difference_spectrum(_FIX_C_H, _FIX_C_G)
+    # frozen: difference_spectrum(_FIX_C_H, _FIX_C_G)
     result = difference_spectrum(_FIX_C_H, _FIX_C_G)
     assert_frozen(dataclasses.asdict(result), _EXPECTED_C)
 
 
 # ---------------------------------------------------------------------------------------------
-# Fixture D -- isotropic per-sentence noise, no systematic collapse (consumer/tests/
-# test_geometry.py's test_honest_noise_is_not_collapse scenario): low radial_r2 (errors aren't
+# Fixture D -- isotropic per-sentence noise, no systematic collapse: low radial_r2 (errors aren't
 # radial), r2/nuclear_ratio/thickness_pr_ratio all land near-but-not-exactly 1 -- a qualitatively
 # different numeric regime from the exact-affine fixtures above.
 # ---------------------------------------------------------------------------------------------
@@ -199,14 +176,13 @@ _EXPECTED_D = {
 
 
 def test_difference_spectrum_isotropic_noise_matches_frozen():
-    # captured: consumer.geometry.difference_spectrum(_FIX_D_H, _FIX_D_G)
+    # frozen: difference_spectrum(_FIX_D_H, _FIX_D_G)
     result = difference_spectrum(_FIX_D_H, _FIX_D_G)
     assert_frozen(dataclasses.asdict(result), _EXPECTED_D)
 
 
 # ---------------------------------------------------------------------------------------------
-# Fixture E -- a single gross-error row (consumer/tests/test_geometry.py's
-# test_residual_flags_outlier scenario): exercises resid_p95 >> resid_mean and resid_max_id
+# Fixture E -- a single gross-error row: exercises resid_p95 >> resid_mean and resid_max_id
 # correctly locating the corrupted row (index 3).
 # ---------------------------------------------------------------------------------------------
 
@@ -227,7 +203,7 @@ _EXPECTED_E = {
 
 
 def test_difference_spectrum_gross_outlier_matches_frozen():
-    # captured: consumer.geometry.difference_spectrum(_FIX_E_H, _FIX_E_G)
+    # frozen: difference_spectrum(_FIX_E_H, _FIX_E_G)
     result = difference_spectrum(_FIX_E_H, _FIX_E_G)
     assert_frozen(dataclasses.asdict(result), _EXPECTED_E)
     # sanity-anchor beyond the frozen literal: the corrupted row really is the flagged one
@@ -236,9 +212,8 @@ def test_difference_spectrum_gross_outlier_matches_frozen():
 
 
 # ---------------------------------------------------------------------------------------------
-# DifferenceSpectrum -- structural check that the class itself (not just the function) was copied
-# verbatim: it must stay a FROZEN dataclass (mutating a field must raise), matching geometry.py's
-# `@dataclass(frozen=True)` decorator.
+# DifferenceSpectrum -- structural check on the class itself (not just the function): it must stay a
+# FROZEN dataclass (mutating a field must raise).
 # ---------------------------------------------------------------------------------------------
 
 
@@ -256,10 +231,10 @@ def test_difference_spectrum_is_frozen_dataclass():
 
 
 def test_participation_ratio_matches_frozen():
-    # captured: consumer.geometry._participation_ratio(np.array([5.0, 3.0, 1.0, 0.5]))
+    # frozen: _participation_ratio(np.array([5.0, 3.0, 1.0, 0.5]))
     assert _participation_ratio(np.array([5.0, 3.0, 1.0, 0.5])) == 1.7573587907716786
 
 
 def test_participation_ratio_zero_singular_values_matches_frozen():
-    # captured: consumer.geometry._participation_ratio(np.zeros(3))  -- the denom<=0 guard
+    # frozen: _participation_ratio(np.zeros(3))  -- the denom<=0 guard
     assert _participation_ratio(np.zeros(3)) == 0.0

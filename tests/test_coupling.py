@@ -1,6 +1,6 @@
 """Coupling between functionals in `recalibrated_draws` (decided 2026-10-12). A decision's functionals are exchangeable
 members of a group (arms against one base, at one rung), and their errors share a component (an arm correlation of
-0.54 on a consumer's curves). A joint error record is one held-out group's standardized errors at one state;
+0.54 on measured learning curves). A joint error record is one held-out group's standardized errors at one state;
 a coupled draw takes one record and distinct members of it, which keeps the within-group dependence and each
 member's marginal. The error source is a Strategy: `ErrorPool` draws each functional independently, `JointErrorPool`
 draws them coupled, and `recalibrated_draws` reads whichever it is given."""
@@ -68,7 +68,7 @@ def test_recalibrated_draws_take_their_inner_errors_from_the_source_they_are_giv
 
 
 def test_one_functional_draws_exactly_as_before() -> None:
-    """consumer's replays read one functional: its random stream is unchanged by the error source becoming a Strategy
+    """A replay reading one functional: its random stream is unchanged by the error source becoming a Strategy
     (the revisions first, then the errors)."""
     rev = RevisionPool.build([("k", 0.0, 1.0, float(m), 0.5) for m in range(7)], fallback={}, min_count=1)
     err = ErrorPool.build([("k", float(e), 0.0, 1.0) for e in range(9)], fallback={}, min_count=1)

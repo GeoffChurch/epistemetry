@@ -1,6 +1,6 @@
 """Shifted parts: an ordered attribute each group of units reads moved by the group's own offset, the offsets
-hyperparameters under a normal prior fitted with the rest (consumer's venues, each at its own place along the size
-curves its factors share: a free shift per venue raised its REML by 66.5 over none).
+hyperparameters under a normal prior fitted with the rest (venues, each at its own place along the size curves its
+factors share).
 
 With every offset at 0 a shifted part is the plain one; an offset is the same as moving the group's coordinates in
 the declarations; the groups split the levels; the prior's log density is the normal one and the fit adds it to the
@@ -35,7 +35,7 @@ def size_part(*, shifted: bool, kernel: SquaredExponential | Exponential) -> Par
 
 
 def _declarations(*, shifted: bool, coordinate: Coordinate) -> Declarations:
-    """consumer's cell factors in small: an arm's curve over size (its group not a part), the arm-and-venue interaction
+    """Cell factors in small: an arm's curve over size (its group not a part), the arm-and-venue interaction
     over size (its group a part), a seed draw Markov in size, and the venue; every size part shifted by venue or
     none."""
     se = SquaredExponential(length="size_length")

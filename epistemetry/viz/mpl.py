@@ -1,6 +1,5 @@
-"""A composition of marks (`epistemetry.viz.marks`) as a vector figure for a paper (the slices spec §1.2; the
-calibration views spec §7.4; the categories spec §0), through matplotlib, which the optional `viz` extra installs and
-nothing else in the package imports.
+"""A composition of marks (`epistemetry.viz.marks`) as a vector figure for a paper, through matplotlib, which the
+optional `viz` extra installs and nothing else in the package imports.
 
 The same compositions as `epistemetry.viz.html` draws, each mark drawn here once: one panel per facet combination on
 shared axes, as many to a row, a strip under each panel when the figure has one, in the light palette by level; the

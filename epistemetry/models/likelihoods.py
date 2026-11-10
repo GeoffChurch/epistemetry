@@ -1,28 +1,27 @@
-"""The likelihood Strategies (the latent-model spec, §3): a link plus a sampling distribution, chosen per observation
-kind.
+"""The likelihood Strategies: a link plus a sampling distribution, chosen per observation kind.
 
-Built so far, for the exact Gaussian path (§5, §10 step 2):
+Built so far, for the exact Gaussian path:
 - the Gaussian sampling distribution's variance, a Strategy of its own. It is known per observation (a forecast's
   error), or a declared function of hyperparameters and per-observation covariates whose parameters are fitted with the
-  spreads: consumer's seed noise, floor^2 + peak^2 * bump(level), with each observation's level and its arm's peak as
-  covariates, is one (§4's candidate 1);
-- a finite mixture of Gaussian components per observation (§3's mixture row), each component's mean the latent
-  predictor (tied) or a location of its own, fitted by variational EM through the exact path (§11 question 7's EM
-  over the components). Given each observation's responsibilities q(z), the evidence lower bound is the exact
-  Gaussian likelihood at the tied components' effective variance, 1 / sum_j r_j / v_j over the tied ones, plus what the
-  noise adds (`bound`); an E-step (`GaussianMixture.updated`) sets q(z) from the latent's posterior marginals. A
-  location mixture (a seed converges, tied, or fails to a level of its own) and a scale mixture (two tied components
-  of different variance) are both of this form (consumer's external methods, whose seeds converge or collapse, §4).
+  spreads: a seed noise floor^2 + peak^2 * bump(level), with each observation's level and its arm's peak as
+  covariates, is one;
+- a finite mixture of Gaussian components per observation, each component's mean the latent predictor (tied) or a
+  location of its own, fitted by variational EM over the components through the exact path. Given each
+  observation's responsibilities q(z), the evidence lower bound is the exact Gaussian likelihood at the tied
+  components' effective variance, 1 / sum_j r_j / v_j over the tied ones, plus what the noise adds (`bound`); an
+  E-step (`GaussianMixture.updated`) sets q(z) from the latent's posterior marginals. A location mixture (a seed
+  converges, tied, or fails to a level of its own) and a scale mixture (two tied components of different variance)
+  are both of this form (methods whose seeds converge or collapse).
 
 Every noise also gives the density of observations whose latent predictor has a stated Gaussian distribution
-(`log_predictive`), exactly, and the CDF of their mean (`mean_cdf`): what a held-out check scores. The binomial,
-Poisson-binomial Strategies are later steps' (§10).
+(`log_predictive`), exactly, and the CDF of their mean (`mean_cdf`): what a held-out check scores. Binomial and
+Poisson-binomial Strategies are not built.
 
-For the non-Gaussian paths (step 3: mode plus Laplace, NUTS), a `Likelihood` gives each observation's log density
+For the non-Gaussian paths (mode plus Laplace, NUTS), a `Likelihood` gives each observation's log density
 given its linear predictor eta, and its first three derivatives in eta: Newton reads the first two, the Laplace
 evidence's exact gradient the third (the weights' dependence on the mode). Built: the Bernoulli contrast (a
-Bradley-Terry verdict, logistic, y in {0, 1}). A link's own parameters (a learned ceiling) are step 4's: the Protocol
-names them as hyperparameters, read from theta, with their own partials then.
+Bradley-Terry verdict, logistic, y in {0, 1}). A link's own parameters (a learned ceiling) are not built: the
+Protocol names them as hyperparameters, read from theta, with their own partials then.
 """
 from __future__ import annotations
 
@@ -462,7 +461,7 @@ class GaussianMixture:
         return out
 
 
-# -- likelihoods for the non-Gaussian paths (step 3) ------------------------------------------------------------------
+# -- likelihoods for the non-Gaussian paths ---------------------------------------------------------------------------
 
 class Derivatives(NamedTuple):
     """Each observation's log density's derivatives in its linear predictor."""

@@ -212,7 +212,7 @@ def outcome(before: LinearGaussian, after: LinearGaussian, take: np.ndarray, *,
     partial learning curve carries its forecast variance; an exact one 0), and `before` is read with it added to those
     measurements' noise (`LinearGaussian.with_measurement_var`), for z and for the preposterior alike: added to z's
     denominator alone, the levels after the belief predicted would be an exact reading's, narrower than the one found,
-    and `RiskRise`'s tail would not be exact (a consumer, 2026-11-08; the calibration-views spec, §4). `after`
+    and `RiskRise`'s tail would not be exact. `after`
     must have conditioned on the same noise: its noise over every measurement present after is `before`'s with the
     variance added, or the outcome is refused.
 

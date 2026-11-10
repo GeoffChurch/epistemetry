@@ -1,6 +1,5 @@
-"""Each figure as a composition of marks, built once from its table (docs/superpowers/specs/
-2026-11-08-categories-pit-and-grids.md §0), which every renderer draws: so a page and a paper's figure cannot draw one
-table differently, and a new figure costs no renderer code.
+"""Each figure as a composition of marks, built once from its table, which every renderer draws: so a page and a
+paper's figure cannot draw one table differently, and a new figure costs no renderer code.
 
 A slice (`slice`): small multiples, one panel per facet combination on shared axes; each series its interval as a band
 and its center as a line, dotted across a unit no observation measured, a lone unit's interval as a bar; the

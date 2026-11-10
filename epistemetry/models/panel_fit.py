@@ -1,4 +1,4 @@
-"""The jointly fitted first-order panel model, `E-fit` (the panel-evaluation spec, §6).
+"""The jointly fitted first-order panel model.
 
 F instruments score N items. Instrument f's score of item i is
 
@@ -13,7 +13,7 @@ marginal N(m_f, v_f) whatever the item (a broken reading carries nothing about q
 logit pi_fi = a_f + b_i + c, a_f ~ N(0, s_a^2) the instrument's propensity to fail and b_i ~ N(0, s_b^2) the item's
 propensity to defeat instruments.
 
-**Contested is not hard** (the spec's §6). An item the instruments split on along an axis the panel shows on other
+**Contested is not hard.** An item the instruments split on along an axis the panel shows on other
 items has a large residual weight e_i: that is its conflict. An item they scatter on with no axis has a large d_i: that
 is its difficulty. A model with no residual factor (K = 0) cannot tell the two apart and reports conflict as
 `NotIdentified`; one with residual factors says on its own data whether they are supported
@@ -656,8 +656,8 @@ class PositiveOn:
 class Model:
     """The model's structure: its residual rank K (the free residual factors over every instrument; 0 for none), its
     declared families (each a residual factor on its members only), its noise and its difficulty, each resolved here
-    once. Conflict is the item's weight on the free residual factors, so a model of rank 0 cannot report it (the spec's
-    "Contested is not hard"), whatever families it declares."""
+    once. Conflict is the item's weight on the free residual factors, so a model of rank 0 cannot report it
+    ("Contested is not hard", above), whatever families it declares."""
 
     residual: int
     families: Families
@@ -992,7 +992,7 @@ class CleanSupport(Recordable, namespace="epistemetry"):
     score off a declared bound), counted as their mean clean responsibility 1 - r_fi. Below it the instrument is not
     identified (`flagged`): its clean component sits where its interior scores are not, and those are all read as
     contamination, so its loading, noise and propensity describe the roles of its two components swapped, not the
-    instrument. The state it names is a ridge, not a point (spec §8, decision 15): on a declared bound the clean offset
+    instrument. The state it names is a ridge, not a point: on a declared bound the clean offset
     drifts past it without limit, the top marks' interval probability tending to 1, and the EM ran to its step cap on
     11 of 63 WMT22 panels. It also names an instrument all of whose readings are read as junk (REUSE broken on every
     cell, at a share of 0.013): with no clean reading it has no clean parameters to report either. On those panels the
@@ -1036,7 +1036,7 @@ class UndeclaredStart(Recordable, namespace="epistemetry"):
     ties are a cluster of equal scores a finite normal must hold (or contamination), so the clean component cannot
     leave the scale there; declaring the bound then lets it reach past it from inside. A continuation from the model
     without censoring, not a random restart. On a panel with nothing censored it is the data's start (`fit` runs
-    identical starts once). What it finds on WMT22 (spec §8, decision 15) is mostly not the data's start's mode with
+    identical starts once). What it finds on WMT22 is mostly not the data's start's mode with
     a swap undone but a different one, contamination absorbing more of the neural metrics' cells: at a higher
     objective on 43 of 63 panels, and a worse held-out score on 4 of the 7 checked where the two ends differ."""
 
@@ -1327,8 +1327,9 @@ def _held_out_scores(train: Panel, state: _State, test: Panel, model: Model) -> 
 
 
 class Identification(NamedTuple):
-    """How far this panel tells conflict from difficulty (the spec's "Contested is not hard"): conflict is identified
-    only where the instruments' disagreement has structure that persists across items, a residual factor.
+    """How far this panel tells conflict from difficulty ("Contested is not hard", in the module's docstring): conflict
+    is identified only where the instruments' disagreement has structure that persists across items, a residual
+    factor.
 
     `rule` names the rule that decided; `gain` is what the residual factors add (the held-out items' summed log
     predictive density over the rank-0 fit's, or the objective's gain), `threshold` what it must exceed, and
@@ -1447,7 +1448,7 @@ def fit(panel: Panel, *, model: Model, orientation: Orientation, identification:
     M-steps). It stops when no identified loading, noise variance, log difficulty or responsibility moves by more than
     `tolerance` in an iteration (standardized units) and the instruments `support` finds not identified hold still
     (`_em`), or after `max_iterations`. It runs from each of `starts` and keeps the end with the highest objective
-    (`FitRecord.start`); the likelihood has more than one mode where a bound is declared (spec §8, decision 15), and
+    (`FitRecord.start`); the likelihood has more than one mode where a bound is declared, and
     which is higher varies by panel.
 
     A model with residual factors is also fitted without them (rank 0, the same noise and difficulty, starts and
@@ -1494,7 +1495,7 @@ MODE_INTERVALS = NotCalibrated(reason="the mode's intervals hold its hyperparame
 @dataclass(frozen=True, eq=False, kw_only=True)
 class PanelVerdict:
     """The panel's verdict on each item, and what it says of each instrument and cell: the arm `panel.Consensus` is
-    compared against (the panel-evaluation spec, §3). Per item, `score` is the posterior mean of its quality q_i (the
+    compared against. Per item, `score` is the posterior mean of its quality q_i (the
     unit prior variance's scale), `lower` and `upper` its central interval at `level`, `confidence` its posterior
     precision, `conflict` its weight on the residual factors, the posterior mean of |e_i|^2 (the instruments split
     along an axis the panel shows on other items; 1 per factor on a typical item), or `NotIdentified` where the model
@@ -2144,7 +2145,7 @@ class PanelPosterior:
                             not_identified={})
 
     def conflict_difficulty_correlation(self) -> float:
-        """The posterior correlation of |e_i|^2 with d_i, averaged over items (the spec's check of how far this panel
+        """The posterior correlation of |e_i|^2 with d_i, averaged over items (a check of how far this panel
         tells conflict from difficulty: near 1, one readout); NaN for a model without both."""
         if not self.layout.conflicting or not self.layout.difficulty:
             return math.nan

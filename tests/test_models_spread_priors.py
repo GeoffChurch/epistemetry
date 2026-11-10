@@ -1,4 +1,4 @@
-"""The spread treatments (step 3's plan, D3; `epistemetry.models.spread_priors`): each log prior's gradient, the joint
+"""The spread treatments (`epistemetry.models.spread_priors`): each log prior's gradient, the joint
 division against `epistemetry.stats.shares` and the pairwise model's quality terms, the penalized-complexity and pooled
 densities against independent evaluations, the mode fit's prior against the old pairwise evidence's terms, and the
 draws."""

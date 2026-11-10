@@ -1,7 +1,7 @@
 """A simulator for the joint pairwise model: known terms, drawn comparisons (no decisiveness).
 
 An item is affine to an instrument when they share a group: `group[item] == the instrument's
-group`, consumer's "its judge's own model family wrote this item" in the abstract.
+group`: "its judge's own model family wrote this document" in the abstract.
 """
 from __future__ import annotations
 
@@ -22,12 +22,12 @@ from epistemetry.stats import shares
 from epistemetry.stats.diagnostics import Gate
 from epistemetry.stats.priors import PC_RATE
 
-#: The priors these tests fit under: a consumer's stored ratings' (the order advantage's sd 2 on the logit
+#: The priors these tests fit under (the order advantage's sd 2 on the logit
 #: scale; the quality total's mode 1; the spreads in [0.001, 10], starting at 0.1 and the total at 1; the
 #: instruments' spreads, and a learned instrument term's, penalized-complexity at P(spread > 1) = 0.05).
 FLOOR, CAP = 1e-3, 10.0
 PENALIZED_COMPLEXITY = PenalizedComplexitySpreads(rate=PC_RATE, floor=FLOOR, cap=CAP, start_spread=0.1)
-#: The pooled alternative at consumer's weakly informative hyperparameters.
+#: The pooled alternative at weakly informative hyperparameters.
 POOLED = PooledSpreads(by=(), mean=float(np.log(0.25)), mean_sd=1.5, scale=1.0, start_spread=0.1, start_scale=0.5)
 QUALITY = QualityPrior(total_mode=1.0, floor=FLOOR, cap=CAP, start_total=1.0)
 BIAS_SD = 2.0
@@ -260,7 +260,7 @@ class ItemTruth(NamedTuple):
 def item_store(seed: int, *, truth: ItemTruth, n: int, groups: int, slots: int, models: int, judges: int,
                   judge_slots: int, instrument_spread: float, bias_sd: float, within_slot: bool
                   ) -> tuple[ComparisonData[str, str], Truth]:
-    """A store shaped like a consumer's item store (#19): `groups` groups of `slots` items each, one per
+    """A store of items (#19): `groups` groups of `slots` items each, one per
     slot, so the item factor `group` holds `slots` items per level, crossed with `slot` and with `model` (group b written
     by model `b % models`); `judges` judges of `judge_slots` instrument slots each, every instrument its own terms
     (`InstrumentDecomposition.independent`), affine to its judge's model's items, its offset, sensitivity and pair
@@ -296,13 +296,13 @@ class Tournaments(NamedTuple):
 def tournament_store(seed: int, *, tournaments: int, items: int, calls: int, judges: Sequence[str],
                      base_instruments: Sequence[int], held_out_instruments: Sequence[int], quality_spread: float,
                      judge_sd: float, deviation_spread: float, instrument_spread: float) -> Tournaments:
-    """A store shaped like a consumer's sequence of tournaments (GeoffChurch/epistemetry#20): `tournaments`
-    tournaments of `calls` calls each, every one over its own `items` items, a call a uniformly drawn pair in a random
-    order. Instrument s is judge `judges[s]`'s under `pooled_by("judge", judges)`: its order advantage and affinity
-    bonus its judge's N(0, judge_sd^2) plus its own N(0, deviation_spread^2), its offsets, sensitivities and pair terms
-    at `instrument_spread`; it is affine to items of group `s % 2`. Every tournament but the last is judged by
-    `base_instruments`, uniformly, and the last by `held_out_instruments`: one of those the base does not hold is new
-    to every fit of the base. The qualities are N(0, quality_spread^2)."""
+    """A sequence of tournaments (GeoffChurch/epistemetry#20): `tournaments` tournaments of `calls` calls each, every
+    one over its own `items` items, a call a uniformly drawn pair in a random order. Instrument s is judge
+    `judges[s]`'s under `pooled_by("judge", judges)`: its order advantage and affinity bonus its judge's N(0,
+    judge_sd^2) plus its own N(0, deviation_spread^2), its offsets, sensitivities and pair terms at `instrument_spread`;
+    it is affine to items of group `s % 2`. Every tournament but the last is judged by `base_instruments`, uniformly,
+    and the last by `held_out_instruments`: one of those the base does not hold is new to every fit of the base. The
+    qualities are N(0, quality_spread^2)."""
     rng = np.random.default_rng(seed)
     n_item, S = tournaments * items, len(judges)
     names = sorted(set(judges))
@@ -340,7 +340,7 @@ PARTIALLY_CENTERED = PartiallyCentered(fitting=FITTING)
 #: Every parametrization, by the name a test is parametrized with.
 PARAMETRIZATIONS: dict[str, Parametrization] = {"non_centered": NonCentered(), "partially_centered": PARTIALLY_CENTERED}
 
-#: The gate a stored rating must pass (a consumer's): what these tests mean by a fit that mixed.
+#: The gate a stored rating must pass: what these tests mean by a fit that mixed.
 GATE = Gate(r_hat_max=1.05, ess_min=100.0, max_divergences=0)
 
 

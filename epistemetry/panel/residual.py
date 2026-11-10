@@ -1,42 +1,18 @@
-"""GENERATOR 1 -- the residual field `disc = row_discrepancy(M, K*)` and its functionals (docs
-/superpowers/specs/2026-07-04-kernelcore-refactor-design.md §2, in the consumer repo). Relocated
-VERBATIM from two consumer repo sources (Task 1.4):
+"""GENERATOR 1 -- the residual field `disc = row_discrepancy(M, K*)` and its functionals: EmbedderScorer,
+AnomalyResult, stack_matrices, row_discrepancy, fit_psd_lowrank (coembedding_em's M-step), relational_anomaly,
+coembedding_em, anomaly_from_stack, and the intra-module helpers weighted_pearson_rows and two_way_spike. The
+cross-FRAME reducer `consensus_anomaly` lives in verdict.py.
 
-  - consumer/scorer.py (~20-118): EmbedderScorer, AnomalyResult, stack_matrices,
-    row_discrepancy, fit_psd_lowrank, relational_anomaly, coembedding_em, anomaly_from_stack.
-    `fit_psd_lowrank` (~78-84) is coembedding_em's M-step helper -- it is not separately named in
-    the task brief's function list, but coembedding_em calls it directly (`consensus =
-    fit_psd_lowrank(Wk, rank)`), so it is pulled in alongside it: leaving it out would make the
-    explicitly-requested coembedding_em non-functional above iters=0. It depends on nothing but
-    numpy.
-    NOT relocated: `ConsensusResult` / `consensus_anomaly` (scorer.py ~121-161) -- traced per the
-    task brief's dependency-graph check: neither ConsensusResult nor consensus_anomaly is
-    referenced by EmbedderScorer, AnomalyResult, stack_matrices, row_discrepancy, fit_psd_lowrank,
-    relational_anomaly, coembedding_em, or anomaly_from_stack (verified by reading every line of
-    scorer.py ~20-118). consensus_anomaly is a separate, standalone cross-FRAME reducer with its
-    own callers elsewhere (scripts/scorer_em_multi.py) -- it belongs to verdict.py (Task 1.8), not
-    here. No reorder risk: residual.py does not depend on not-yet-extracted verdict code.
-  - consumer/relational.py (~11-20, ~73-80): weighted_pearson_rows, two_way_spike -- now LOCAL
-    to this module (intra-module helpers; no longer imported from a shared relational module).
+`frame_reliability` and `robust_z` (used by relational_anomaly/coembedding_em and two_way_spike respectively) come
+from epistemetry.panel.moments. Only numpy + epistemetry.panel.moments + stdlib dataclasses are imported here.
 
-`frame_reliability` and `robust_z` (used by relational_anomaly/coembedding_em and two_way_spike
-respectively) now come from epistemetry.panel.moments (Task 1.2), resolving frame_reliability's former
-dual-home. `weighted_quantile` is NOT imported here: reading every relocated function confirms
-none of them call it (only consensus_anomaly does, which stays in verdict.py). Only numpy +
-epistemetry.panel.moments + stdlib dataclasses are imported here.
-
-Post-relocation, the relational generator was further made rank-polymorphic over LEADING (batch)
-axes, mirroring P2.1's precedent for the reduction generator (moments.py/verdict.py's last-axis
-convention): `weighted_pearson_rows`, `row_discrepancy`, `two_way_spike` now operate on the
-TRAILING axes of any-rank input, `relational_anomaly` gained an ndarray overload (a pre-stacked
-(...,F,C,C) of kernel matrices, batched or single-panel, alongside the original list[EmbedderScorer]
-path), and `AnomalyResult.__post_init__`'s shape checks were relaxed to trailing dims -- so a BATCH
-of panels can be scored in one relational_anomaly call. Every edit is an axis substitution (or a
-shape-check relaxation) that is a no-op for the pre-existing rank-2/rank-3 usage -- byte-identical,
-verified atol=0 both against epistemetry/tests/test_residual.py's own frozen literals and against
-the consumer repo's certifier (epistemetry_cert baseline, also atol=0). The per-concept
-`for i in range(C)` loop in row_discrepancy stays (unrolling it would reorder float summation --
-not byte-identical; P2.6 backlog), as does the torch/GPU backend (P2.6 backlog).
+The relational generator is rank-polymorphic over LEADING (batch) axes, as moments.py/verdict.py's reductions are
+over their last axis: `weighted_pearson_rows`, `row_discrepancy`, `two_way_spike` operate on the TRAILING axes of
+any-rank input, `relational_anomaly` takes either a pre-stacked (...,F,C,C) ndarray of kernel matrices, batched or
+single-panel, or a list[EmbedderScorer], and `AnomalyResult.__post_init__` checks trailing dims -- so a BATCH of
+panels can be scored in one relational_anomaly call, identically (atol=0, tests/test_residual.py's frozen literals)
+to scoring each panel alone. The per-concept `for i in range(C)` loop in row_discrepancy stays: unrolling it would
+reorder float summation.
 """
 from __future__ import annotations
 
@@ -49,14 +25,14 @@ from epistemetry.panel.scope import ReliabilityScope
 
 
 # ---------------------------------------------------------------------------------------------
-# Relocated verbatim from consumer/relational.py (~11-20, ~73-80) -- now local to residual.py.
+# Relational helpers.
 # ---------------------------------------------------------------------------------------------
 
 
 def weighted_pearson_rows(Dr: np.ndarray, db: np.ndarray, w: np.ndarray) -> np.ndarray:
     """Per-frame weighted Pearson corr of each row Dr[...,l,:] against the consensus profile db,
     weighted by w (consensus similarity -> emphasize the near-cluster). Dr:(...,N,M) db,w:(...,M);
-    leading axes are batch/panel axes, kept intact (rank-polymorphic, P2.1-style -- mirrors
+    leading axes are batch/panel axes, kept intact (rank-polymorphic -- mirrors
     epistemetry.panel.moments.weighted_quantile's own last-axis convention). `w`/`db` are reduced over
     their own last axis (M) with an explicit inserted row-axis (`w[..., None, :]`) rather than bare
     numpy broadcasting: bare `Dr * w` would (for batched input) align `w`'s BATCH axes against
@@ -80,7 +56,7 @@ def two_way_spike(disc: np.ndarray) -> np.ndarray:
     concept's frames (2nd-to-last axis). A diffuse/unstable concept lifts many frames mildly -> low
     per-concept z -> suppressed; a correlated erratum is a few sharp outliers on an otherwise-normal
     column -> kept. disc:(...,F,C); leading axes are batch/panel axes, scored independently
-    (rank-polymorphic, P2.1-style). `floor_axis=(-2, -1)` (this panel's own two axes, whatever batch
+    (rank-polymorphic). `floor_axis=(-2, -1)` (this panel's own two axes, whatever batch
     depth precedes them) keeps robust_z's degenerate-cell floor scoped PER PANEL -- without it, a
     batch's floor would flatten across every panel and let one panel's scale leak into another's."""
     zl = np.clip(robust_z(disc, axis=-1, floor_axis=(-2, -1)), 0, None)
@@ -89,7 +65,7 @@ def two_way_spike(disc: np.ndarray) -> np.ndarray:
 
 
 # ---------------------------------------------------------------------------------------------
-# Relocated verbatim from consumer/scorer.py (~20-118).
+# The residual generator.
 # ---------------------------------------------------------------------------------------------
 
 
@@ -131,7 +107,7 @@ class EmbedderScorer:
 class AnomalyResult:
     """Output of the relational engine. A struct, not a positional tuple — adding a field never shifts
     an existing one (the 5-tuple it replaced was routinely unpacked with `_` at positions 2 and 4).
-    Rank-polymorphic (P2.1-style): every field may carry identical leading batch axes -- score/
+    Rank-polymorphic: every field may carry identical leading batch axes -- score/
     discrepancy (...,F,C), noise_floor/reliability (...,F), consensus (...,C,C) -- for a batch of
     panels scored in one relational_anomaly call. The shapes below are the un-batched (batch=())
     case; __post_init__ checks trailing dims against whatever leading batch shape `score` carries."""
@@ -158,8 +134,7 @@ class AnomalyResult:
         two) — the ordering is stable and either bound would do. Wide (+32% at F=5, Spearman 0.53)
         — the ordering is substantially arbitrary, and a caller leaning on these weights should
         know. No single number can report that about itself, which is why the bound is a field and
-        not an internal. Numbers: a consumer's
-        `experiments/loo_consensus_probe-results.md`."""
+        not an internal."""
         return self.noise_floor - self.noise_floor_incl
 
     def __post_init__(self) -> None:
@@ -200,9 +175,8 @@ def row_discrepancy(matrices: np.ndarray, consensus: np.ndarray) -> np.ndarray:
     """Per-frame symmetric row-discrepancy of each frame matrix vs the consensus matrix
     (1 − consensus-weighted Pearson of concept i's similarity row, leave-one-out on the diagonal).
     matrices:(...,F,C,C) consensus:(...,C,C) -> (...,F,C); leading axes are batch/panel axes, kept
-    intact (rank-polymorphic, P2.1-style) so a BATCH of panels can be scored in one call. The
-    per-concept loop stays (unrolling it would change float-summation order -> not byte-identical;
-    P2.6 backlog)."""
+    intact (rank-polymorphic) so a BATCH of panels can be scored in one call. The
+    per-concept loop stays (unrolling it would change float-summation order -> not byte-identical)."""
     *batch, F, C, _ = matrices.shape
     disc = np.zeros((*batch, F, C))
     for i in range(C):
@@ -230,7 +204,7 @@ def loo_median(a: np.ndarray, axis: int = -3) -> np.ndarray:
     subject's RDM against the group mean "either including (upper bound) or excluding (lower bound)
     that participant's data"). Measured, the including-self ranking recovers a large-panel target
     worse than leave-one-out at every panel size -- 0.465 against 0.693 at F=5, 0.708 against 0.814
-    at F=14 (a consumer's `experiments/loo_vs_incl_probe-results.md`)."""
+    at F=14."""
     a = np.moveaxis(a, axis, 0)
     F = a.shape[0]
     if F < 2:
@@ -291,7 +265,7 @@ def relational_anomaly(
     """The unified relational QC engine. Accepts either a list of EmbedderScorer (stacked via
     stack_matrices -- the original path) OR a pre-stacked ndarray of kernel matrices directly:
     (F,C,C) for a single panel, or (...,F,C,C) for a BATCH of panels scored independently in one
-    call (leading axes are batch axes, kept intact -- rank-polymorphic, P2.1-style). Form (or
+    call (leading axes are batch axes, kept intact -- rank-polymorphic). Form (or
     accept) a consensus kernel, score each cell by the two-way spike of its row-discrepancy, with a
     CONTINUOUS per-frame reliability (no hard gate). Pass `consensus` to score one scorer set (e.g.
     a translator's forward kernels) against a DIFFERENT reference (e.g. the golden consensus); for
@@ -302,7 +276,7 @@ def relational_anomaly(
     it. The self-inclusive form is the optimistic bound of a pair RSA has reported since Nili et al.
     2014, and measurably the worse of the two: its reliability ranking recovers a large-panel target
     at Spearman 0.465 against leave-one-out's 0.693 at F=5, and 0.708 against 0.814 at F=14, winning
-    65-88% of draws (a consumer's `experiments/loo_vs_incl_probe-results.md`).
+    65-88% of draws.
     `discrepancy`/`noise_floor`/`reliability`/`score` are all the leave-one-out reading; the
     self-inclusive floor is kept as `noise_floor_incl`, because the WIDTH between them is the only
     signal a caller has that a small panel's reliability ordering is not determined at all -- see
@@ -311,7 +285,7 @@ def relational_anomaly(
     A caller-supplied `consensus` is external to the panel by construction, so there is no frame to
     leave out and the two readings coincide exactly (`identification_gap` is zero).
 
-    Re-blessed against the certifier when this became the default: REAL 0.9964 / ARTIFACT 0.5164 /
+    Checked against the injection battery when this became the default: REAL 0.9964 / ARTIFACT 0.5164 /
     SPLIT-top 0.9922, all inside their pre-registered bands, and ABS/chrF r=0.8615 unmoved.
 
     THE NOISE FLOOR IS SCOPED by the caller's `scope` (`epistemetry.panel.scope`): for a batch of panels, each
@@ -325,13 +299,12 @@ def relational_anomaly(
         # consensus exits the cone, but mildly — λ_min median −0.36 (worst −1.10, asm_Beng) vs
         # λ_max ≈ 59, i.e. ~−0.5% (worst −1.9%) relative negative eigenmass. Harmless here because
         # downstream reads only ROWS of it (weighted Pearson needs no PSD-ness), and the entrywise
-        # robustness is the certified artifact filter (ARTIFACT AUC 0.52 vs the mean's 0.89 leak).
+        # robustness is the validated artifact filter (ARTIFACT AUC 0.52 vs the mean's 0.89 leak).
         # Do NOT consume `consensus` as a Gram/kernel (Cholesky, kernel methods, embedding) without
         # projecting via fit_psd_lowrank — the sanctioned PSD-ification (coembedding_em's M-step).
         # A cone-respecting robust center (Frobenius geometric median / Bures–Wasserstein median)
-        # is a backlogged OPTION, not a fix — swapping it re-blesses the certifier and must re-earn
-        # the injection-battery credentials (consumer repo,
-        # a consumer's docs/plans/2026-07-02-kernelcore-refactor-backlog.md §P2.5).
+        # is an OPTION, not a fix — swapping it must re-earn the injection-battery credentials
+        # (REAL / ARTIFACT / SPLIT bands) this center holds.
         consensus = np.median(M, axis=-3)          # the F axis -- 3rd-from-last, batch-agnostic
         disc = row_discrepancy_loo(M)              # each frame vs the consensus of the OTHERS
     else:
@@ -348,7 +321,7 @@ def relational_anomaly(
 
 def coembedding_em(scorers: list[EmbedderScorer], *, rank: int, iters: int,
                    scope: ReliabilityScope) -> AnomalyResult:
-    """The general co-embedding estimator (docs §4). `iters=0` returns EXACTLY relational_anomaly(scorers)
+    """The general co-embedding estimator. `iters=0` returns EXACTLY relational_anomaly(scorers)
     — the bad-ref corner / multi-embedder corner. `iters>0` alternately refits a rank-`rank` PSD consensus
     (M-step) and re-weights frames by reliability (E-step). Frames may be embedder-frames OR
     (embedder,language) frames — the single- and multi-embedder EMs are THIS one function with more

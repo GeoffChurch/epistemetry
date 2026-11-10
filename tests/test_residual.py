@@ -1,21 +1,14 @@
-"""Tests for epistemetry.panel.residual -- GENERATOR 1 (the residual field + its functionals), relocated
-VERBATIM from two consumer repo sources (Task 1.4 of
-a consumer's docs/superpowers/specs/2026-07-04-kernelcore-refactor-design.md, in the consumer repo):
-consumer/scorer.py (EmbedderScorer, AnomalyResult, stack_matrices, row_discrepancy,
-fit_psd_lowrank, relational_anomaly, coembedding_em, anomaly_from_stack) and
-consumer/relational.py (weighted_pearson_rows, two_way_spike -- now LOCAL to residual.py).
+"""Tests for epistemetry.panel.residual -- GENERATOR 1 (the residual field + its functionals): EmbedderScorer,
+AnomalyResult, stack_matrices, row_discrepancy, fit_psd_lowrank, relational_anomaly, coembedding_em,
+anomaly_from_stack, weighted_pearson_rows, two_way_spike.
 
-Following Task 1.2/1.3's precedent, epistemetry is a STANDALONE repo: this file deliberately does
-NOT import `consumer` anywhere in its required (non-skippable) tests -- that would couple the
-two repos and break at the Task-1.12 flip, when the consumer's own copies of these functions are
-deleted. Instead every `expected` literal below is FROZEN, captured from consumer.scorer /
-consumer.relational's real functions -- the SOURCE OF TRUTH -- on the exact fixed inputs given
-in the same test, via a throwaway (uncommitted) script equivalent to:
+Every `expected` literal below is FROZEN: these functions' output on the exact fixed inputs given in the same
+test, printed by a script equivalent to:
 
     import numpy as np
-    from consumer.relational import weighted_pearson_rows, two_way_spike
-    from consumer.scorer import (
-        EmbedderScorer, row_discrepancy, relational_anomaly, anomaly_from_stack, coembedding_em,
+    from epistemetry.panel.residual import (
+        EmbedderScorer, anomaly_from_stack, coembedding_em, relational_anomaly, row_discrepancy, two_way_spike,
+        weighted_pearson_rows,
     )
 
     # -- weighted_pearson_rows --
@@ -57,8 +50,8 @@ in the same test, via a throwaway (uncommitted) script equivalent to:
 which printed (numpy 1.26.4) the literals embedded in the tests below.
 
 Comparisons are exact (np.testing.assert_array_equal, atol=0): identical numpy ops on identical
-inputs are bit-reproducible on the same numpy version/hardware, so any drift from a byte-identical
-copy shows up immediately -- this is the golden per-cell gate the injection AUCs depend on.
+inputs are bit-reproducible on the same numpy version/hardware, so any drift shows up immediately -- this is the
+golden per-cell gate the injection AUCs depend on.
 """
 from __future__ import annotations
 
@@ -99,8 +92,8 @@ _WPR_DB = np.array([10.0, 20.0, 40.0])
 _WPR_W = np.array([1.0, 2.0, 1.0])
 
 
-def test_weighted_pearson_rows_matches_translation():
-    # captured: consumer.relational.weighted_pearson_rows(_WPR_DR, _WPR_DB, _WPR_W)
+def test_weighted_pearson_rows_matches_frozen():
+    # frozen: weighted_pearson_rows(_WPR_DR, _WPR_DB, _WPR_W)
     expected = np.array([0.973328526784567, -0.973328526784567, 0.0, 0.20751433915982112])
     np.testing.assert_array_equal(weighted_pearson_rows(_WPR_DR, _WPR_DB, _WPR_W), expected)
     # rows 0/1 are exact mirror images of each other (reversed order) -> exact-negation sanity check
@@ -122,8 +115,8 @@ _TWS_DISC = np.array(
 )
 
 
-def test_two_way_spike_matches_translation():
-    # captured: consumer.relational.two_way_spike(_TWS_DISC)
+def test_two_way_spike_matches_frozen():
+    # frozen: two_way_spike(_TWS_DISC)
     expected = np.array(
         [
             [0.0, 0.33724537973829805, 0.0, 0.4769369898735656],
@@ -138,7 +131,7 @@ def test_two_way_spike_matches_translation():
 
 
 # -------------------------------------------------------------------------------------------
-# Rank-polymorphism (batch over leading axes), P2.1-style: two_way_spike(disc) for disc:(...,F,C)
+# Rank-polymorphism (batch over leading axes): two_way_spike(disc) for disc:(...,F,C)
 # must equal looping the un-batched function over each leading (panel) index, atol=0.
 # -------------------------------------------------------------------------------------------
 
@@ -199,8 +192,8 @@ _RD_FRAME_BAD = np.array(
 _RD_MATRICES = np.stack([_RD_CONSENSUS.copy(), _RD_FRAME_BAD])
 
 
-def test_row_discrepancy_matches_translation():
-    # captured: consumer.scorer.row_discrepancy(_RD_MATRICES, _RD_CONSENSUS)
+def test_row_discrepancy_matches_frozen():
+    # frozen: row_discrepancy(_RD_MATRICES, _RD_CONSENSUS)
     expected = np.array(
         [
             [6.922660222841159e-10, 2.054569181453303e-09, 1.3121999598020295e-08, 2.449999980669304e-09],
@@ -211,7 +204,7 @@ def test_row_discrepancy_matches_translation():
 
 
 # -------------------------------------------------------------------------------------------
-# Rank-polymorphism (batch over leading axes), P2.1-style: row_discrepancy(matrices, consensus)
+# Rank-polymorphism (batch over leading axes): row_discrepancy(matrices, consensus)
 # for matrices:(...,F,C,C) consensus:(...,C,C) must equal looping the un-batched function over
 # each leading (panel) index, atol=0.
 # -------------------------------------------------------------------------------------------
@@ -234,8 +227,7 @@ def test_row_discrepancy_batch_equals_loop_over_panels():
 
 # ---------------------------------------------------------------------------------------------
 # End-to-end: EmbedderScorer + relational_anomaly + anomaly_from_stack + coembedding_em
-# (Fixture mirrors consumer/tests/test_scorer.py's own `_frame` RNG-fixture convention for
-# EmbedderScorer inputs -- np.random.default_rng's PCG64 stream is a documented-stable bit
+# (EmbedderScorer inputs come from a seeded `_frame` -- np.random.default_rng's PCG64 stream is a documented-stable bit
 # sequence, so reconstructing it here at test time is exactly as reproducible as a literal array.)
 # ---------------------------------------------------------------------------------------------
 
@@ -327,10 +319,8 @@ def test_coembedding_em_iters0_matches_frozen_corner():
 
 
 def test_coembedding_em_iters_gt0_matches_frozen():
-    # exercises fit_psd_lowrank (the M-step helper coembedding_em needs but the task brief doesn't
-    # separately name -- pulled in because coembedding_em calls it directly; see residual.py's
-    # module docstring + kc-task-1.4-report.md for the dependency-graph note).
-    # captured: consumer.scorer.coembedding_em(scorers, rank=3, iters=2)
+    # exercises fit_psd_lowrank (coembedding_em's M-step helper).
+    # frozen: coembedding_em(scorers, rank=3, iters=2)
     scorers = _build_scorers()
     em2 = coembedding_em(scorers, rank=3, iters=2, scope=AUDITING)
     expected_score = np.array(
@@ -363,7 +353,7 @@ def test_coembedding_em_iters_gt0_matches_frozen():
 
 
 # -------------------------------------------------------------------------------------------
-# Rank-polymorphism (batch over leading axes), P2.1-style: relational_anomaly gains an ndarray
+# Rank-polymorphism (batch over leading axes): relational_anomaly has an ndarray
 # overload (a pre-stacked (...,F,C,C) of kernel matrices, batched or single-panel) alongside the
 # original list[EmbedderScorer] path. Two properties: (a) the ndarray path batched == the ndarray
 # path looped over panels, atol=0; (b) the ndarray overload must not perturb the pre-existing list
@@ -395,8 +385,7 @@ def test_relational_anomaly_batch_equals_loop_and_matches_list_path():
 # ---------------------------------------------------------------------------------------------
 # EmbedderScorer / AnomalyResult / stack_matrices -- structural + validation behavior. These are
 # NOT anti-tautology numeric captures (there is no "expected value" to freeze for "raises
-# ValueError" / "is symmetric"); they exercise real control flow in the relocated code directly,
-# mirroring consumer/tests/test_scorer.py's own coverage of these same classes.
+# ValueError" / "is symmetric"); they exercise real control flow directly.
 # ---------------------------------------------------------------------------------------------
 
 
@@ -420,7 +409,7 @@ def test_embedder_scorer_rejects_non_2d():
 
 
 # -------------------------------------------------------------------------------------------
-# `==` must be content equality (P2.2 ndarray-dataclass eq footgun): the dataclass-DEFAULT
+# `==` must be content equality (the ndarray-dataclass eq footgun): the dataclass-DEFAULT
 # field-tuple `==` raises on the ndarray `emb` field. Mirrors epistemetry.panel.opinion.Opinion.__eq__
 # (isinstance guard + np.array_equal per ndarray field, plain `==` per scalar field). Compatible
 # with EmbedderScorer's `slots=True` -- a custom __eq__ is just another class-body method.
@@ -484,7 +473,7 @@ def test_anomaly_result_post_init_validates_shapes(field, bad_value):
 
 
 # -------------------------------------------------------------------------------------------
-# `==` must be content equality (P2.2 ndarray-dataclass eq footgun): the dataclass-DEFAULT
+# `==` must be content equality (the ndarray-dataclass eq footgun): the dataclass-DEFAULT
 # field-tuple `==` raises on AnomalyResult's ndarray fields. Mirrors
 # epistemetry.panel.opinion.Opinion.__eq__ (isinstance guard + np.array_equal per field).
 # -------------------------------------------------------------------------------------------

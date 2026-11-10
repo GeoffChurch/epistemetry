@@ -1,7 +1,7 @@
 """How many INDEPENDENT frames a panel really has, and why that needs the fiber.
 
 `Opinion`'s `sum_w` is a count of frames weighted by reliability, and a panel of correlated frames
-reports more evidence than it has. On a consumer's pinned-14 embedder panel, appending
+reports more evidence than it has. On a fixed 14-embedder panel (the "pinned-14" grid below), appending
 exact duplicates makes `sum_w` RISE (slope +0.5552) although a duplicate carries no information,
 and consensus variance falls as only `F**-0.79` where independence would give `F**-1`.
 
@@ -36,9 +36,8 @@ and bias `r_i` up, `n_eff` down. Uncorrected, F=14 read n_eff/F = 0.75 at 200 ce
 0.972 at 30000 -- a 25% spurious discount on a panel with no redundancy at all.
 
 `clip_bias` gives that excess a closed form and `debias_multiplicity` subtracts it, which
-`estimate_multiplicity` -- the production path -- applies. Re-validated against the full battery
-(a consumer's `experiments/redundancy_revalidation_probe-results.md`): the null goes
-from 0.737 to 0.990 of F at the worst point (F=14, 150 cells), the Phase-A gate is unchanged at
+`estimate_multiplicity` -- the production path -- applies. Re-validated against the full battery: the null goes
+from 0.737 to 0.990 of F at the worst point (F=14, 150 cells), the validity gate is unchanged at
 1.0867 +- 0.0015 (identical by construction -- the ratio is a property of K, computed before any
 multiplicity), the duplication ladder stays flat (-0.034 against the Sigma-w defect's +0.555), and
 the calibration slope holds at -1.134, CI [-1.319, -0.950], against -1.150 before.
@@ -52,9 +51,9 @@ panel", which is backwards: at EQUAL cell count a smaller panel is BETTER behave
 are fewer off-diagonal entries for the clip to bias. Independent synthetic frames at 200 cells read
 n_eff/F = 0.919 at F=5 against 0.754 at F=14; at 1000 cells, 0.965 against 0.878. So the quantity to
 check before trusting a discount is the CELL COUNT (`N*C`), and it is worth checking because for
-some consumers it is a caller's choice per call rather than a property of the panel --
-a consumer's `metrics/consensus_quality.py` scores whatever batch it is handed, so its
-cell count is `len(hyps)`: ~10% spurious discount at 150 sentences, ~4% at 1000.
+some consumers it is a caller's choice per call rather than a property of the panel -- a quality metric that
+scores whatever batch it is handed has cell count `len(hyps)`: ~10% spurious discount at 150 sentences, ~4% at
+1000.
 
 COMPOSITION PRECISION: +-0.5 EFFECTIVE MEMBERS, roughly independent of F and of cell count. An
 exact duplicate adds no independent members, so inserting one must leave `n_eff` unchanged -- but
@@ -68,7 +67,7 @@ that width: the pinned-14 panel is 7.35 +- 0.47, not 7.35.
 
 PLUS A SMALL PANEL-SPECIFIC BIAS, sign not predictable. The mean delta -- averaged over which frame
 is duplicated -- is NOT universally zero, and an earlier version of this paragraph claimed it was.
-Pinned-grid subsets read -0.077 to +0.029 across F=4..14, but a consumer's real 5-frame
+Pinned-grid subsets read -0.077 to +0.029 across F=4..14, but a real 5-frame
 MT-quality panel reads **+0.167**, with a without-replacement subsample interval of [+0.020, +0.280]
 that excludes zero, at every cell count from 40 to 150 (it GROWS with cells, so it is not
 finite-sample). Same estimator, opposite sign: the duplication response depends on a panel's own
@@ -78,20 +77,18 @@ WHY A SMALL PANEL SHOULD STILL CORRECT. Total error budget ~0.7 members against 
 1.27 on that panel (n_eff 3.73 against an uncorrected assertion of 5), so the correction is about
 twice its own uncertainty. And on that panel the bias is POSITIVE -- the estimator under-detects
 redundancy, hence UNDER-discounts, the same direction as the uncorrected `sum_w` -- so the residual
-error points the same way as the error being removed rather than overshooting past it. Numbers:
-that repo's `experiments/consensus_quality_gate_probe-results.md`.
+error points the same way as the error being removed rather than overshooting past it.
 
 Three independent tests, and only this combination clears all of them: the validity gate (is the
 estimate confounded), a duplication ladder (does the discount respond correctly -- +0.0063 against
 the defect's +0.5552), and calibration (is the MAGNITUDE right -- log-log variance slope -1.150,
 CI [-1.333, -0.969], against the naive count's -0.787 and the raw-correlation count's -1.623, whose
-CIs both exclude -1). Full numbers: that repo's `experiments/decorr_common_factor_probe-results.md`
-and `experiments/confidence_calibration_probe-results.md`.
+CIs both exclude -1).
 
 WHAT TO FEED IT, AND THIS IS LOAD-BEARING. Every function here takes per-frame **row-discrepancy**
 arrays -- the PRE-`two_way_spike` field, `AnomalyResult.discrepancy`. It must NOT be fed the
 post-spike `score`. `two_way_spike` is a clipped double-robust-z on both margins, so it destroys the
-linear common-factor structure fix (1) depends on: re-running the Phase-A validity gate on
+linear common-factor structure fix (1) depends on: re-running the validity gate on
 score-derived K reads **1.5072 +- 0.0187** against a <=1.3 band -- no better than the confounded
 form it replaces -- while the same estimator on discrepancies reads **1.0867 +- 0.0015**. The
 estimate is only validated on discrepancies.

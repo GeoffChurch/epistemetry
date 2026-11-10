@@ -1,4 +1,4 @@
-"""Wilson's stopping rule (NeurIPS 2024, the spec's `ProbabilisticRegret`): stop when the posterior probability that the
+"""Wilson's stopping rule (NeurIPS 2024, `ProbabilisticRegret`): stop when the posterior probability that the
 decision's regret exceeds epsilon is at most delta, by Monte Carlo over the decision's joint draws, which `Evidence`
 carries. A target's regret is each draw's loss from the decision the draws imply, and its risk is that regret's mean."""
 from __future__ import annotations

@@ -1,8 +1,8 @@
 """epistemetry's NUTS Strategy over the general model against CmdStan's posterior of the same Bradley-Terry model,
-stated independently in `tests/data/stan_bradley_terry/model.stan` and sampled offline by its `make.py` (step 3's plan,
-D9): every quantity's posterior mean within 4 combined Monte Carlo standard errors of Stan's. At 4 SE, two-sided, a
-quantity exceeds by chance with probability 6.3e-5, and there are 28. Under every parametrization
-(docs/superpowers/specs/2026-11-09-partial-centring.md §5): each samples the same posterior."""
+stated independently in `tests/data/stan_bradley_terry/model.stan` and sampled offline by its `make.py`: every
+quantity's posterior mean within 4 combined Monte Carlo standard errors of Stan's. At 4 SE, two-sided, a quantity
+exceeds by chance with probability 6.3e-5, and there are 28. Under every parametrization: each samples the same
+posterior."""
 from __future__ import annotations
 
 import json

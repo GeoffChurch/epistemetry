@@ -1,6 +1,5 @@
 """A belief's slice: a source's units, cut by a spec into one table of lines with intervals and the observations as
-points (docs/superpowers/specs/2026-11-01-belief-slices-and-plots.md §1.1-§4; categorical x and estimates,
-docs/superpowers/specs/2026-11-08-categories-pit-and-grids.md §1). numpy and the standard library only.
+points, x continuous or categorical, a belief or per-unit estimates. numpy and the standard library only.
 
 A source (`SliceSource`, which a consumer implements, or the plain `Source`) gives its units, each a mapping from
 attribute name to level; its belief over them (`UnitBelief`: `Moments` for a Gaussian, read through
@@ -15,7 +14,7 @@ only its own kind of source), the display transform, and the series to draw in p
 
 The source decides which units exist and the slice never invents one: a unit no observation names is read from the
 belief like any other (`moments` on its row) and marked unmeasured (`Line.measured`), so a renderer can draw the
-model's extrapolation apart from what was measured (the spec's §6.3). A cell two units share (an attribute neither
+model's extrapolation apart from what was measured. A cell two units share (an attribute neither
 faceted nor filtered that varies) is refused, naming the attribute, rather than drawn twice.
 
 The display transform is applied last, to the center, the interval's ends and the points. It must be monotone over
@@ -111,7 +110,7 @@ def _check_noise(rows: np.ndarray, noise: np.ndarray) -> None:
 
 @dataclass(frozen=True, eq=False, kw_only=True)
 class Estimates(ByValue):
-    """What a source gives in place of a belief when each unit's number is an estimate (the categories spec §1.3): one
+    """What a source gives in place of a belief when each unit's number is an estimate: one
     estimate and its standard error per unit, a Monte Carlo value's (`design.kg_star`'s `Valuation`, value and
     standard error), read by `Estimated` and by no belief's interval."""
 
@@ -357,7 +356,7 @@ class Sorted:
 
 
 class Interval(Protocol):
-    """Which interval a figure draws, and how a source's units are read for it (§2)."""
+    """Which interval a figure draws, and how a source's units are read for it."""
 
     @property
     def spelled(self) -> str:
@@ -545,7 +544,7 @@ _COLUMNS = ("kind", "coordinate", "center", "lo", "hi", "value", "measured", "no
 
 @dataclass(frozen=True, kw_only=True)
 class Slice:
-    """What a figure draws (§1.1): `x`'s attribute along the axis, one line per level of `series`, one panel per
+    """What a figure draws: `x`'s attribute along the axis, one line per level of `series`, one panel per
     combination of the `facets`' levels, the units whose levels `where` keeps (attribute to the levels kept), the
     `interval`, the `display` transform, and the series drawn, `order` (the palette's order; None for every level
     `where` keeps of the series attribute, or else every level among the source's units, sorted) and `references`

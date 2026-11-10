@@ -1,7 +1,5 @@
-"""Tests for `epistemetry.panel`'s re-export surface (Task 1.9 of a consumer's
-docs/superpowers/specs/2026-07-04-kernelcore-refactor-design.md). The design goal: the consumer's importers name a QC
-symbol off the panel without knowing which of its modules houses it (`from epistemetry.panel import X`). Until the
-package split into parts, this surface was its top level.
+"""Tests for `epistemetry.panel`'s re-export surface. The design goal: a caller names a QC symbol off the panel
+without knowing which of its modules houses it (`from epistemetry.panel import X`).
 
 Three checks:
   1. `test_api_surface_complete` -- every name in `panel.__all__` is bound on `epistemetry.panel` and is callable or
@@ -10,12 +8,9 @@ Three checks:
      namespace (excluding dunders and the implicitly-bound submodule objects, e.g. `epistemetry.panel.moments`:
      Python binds a package's submodules as attributes of the package as a side effect of importing from them,
      regardless of `__all__`). Catches drift either way: a name re-exported but not listed, or listed but unbound.
-  3. `test_covers_dependent_imports` -- a hardcoded (golden) union of every name the consumer's dependent files
-     (`scripts/*.py`, `tests/*.py`, `consumer/*.py`) imported from
-     `consumer.{scorer,geometry,telephone,estimator,relational}`, grepped 2026-07-04, MINUS the two documented
-     left-behind IO/orchestration names (`load_originals`, `telephone_trajectory`). If a future edit to
-     `__init__.py` drops one of these names, this catches it, though `test_api_surface_complete` only checks
-     `__all__` against itself.
+  3. `test_covers_dependent_imports` -- a hardcoded (golden) set of the names dependent code imports from the
+     panel. If a future edit to `__init__.py` drops one of these names, this catches it, though
+     `test_api_surface_complete` only checks `__all__` against itself.
 """
 from __future__ import annotations
 
@@ -25,16 +20,9 @@ import types
 import epistemetry.panel as panel
 
 # ---------------------------------------------------------------------------------------------
-# Golden: the union of names the consumer's dependent files import from consumer.{scorer,
-# geometry,telephone,estimator,relational}, grepped 2026-07-04 across scripts/*.py, tests/*.py,
-# and consumer/*.py in the consumer repo (including the QC modules' own cross-imports of
-# each other, e.g. scorer.py importing from relational.py -- also part of the union). Excludes
-# `load_originals` and `telephone_trajectory` (consumer.telephone): FLORES-corpus IO and
-# translator/embedder/index run-orchestration, deliberately left behind (epistemetry/panel/coherence.py's
-# own module docstring documents both as NOT relocated) -- panel/orchestration territory for Task
-# 1.11/1.12, not the numpy-only core this task re-exports.
+# Golden: the names dependent code imports from the panel, by the module that houses each.
 DEPENDENT_IMPORTS = {
-    # consumer.scorer
+    # residual / verdict / aggregate
     "consensus_anomaly",
     "relational_anomaly",
     "coembedding_em",
@@ -42,19 +30,19 @@ DEPENDENT_IMPORTS = {
     "ConsensusResult",
     "EmbedderScorer",
     "stack_matrices",
-    # consumer.geometry
+    # spectral
     "difference_spectrum",
-    # consumer.telephone (load_originals, telephone_trajectory excluded -- see module docstring)
+    # coherence
     "half_life",
     "mean_pairwise_dispersion",
     "hop0_pca_project",
-    # consumer.relational
+    # moments / residual
     "frame_reliability",
     "weighted_median",
     "weighted_quantile",
     "weighted_pearson_rows",
     "two_way_spike",
-    # consumer.estimator
+    # coherence
     "CollisionFidelityEstimator",
 }
 
@@ -95,13 +83,12 @@ def test_all_matches_reexports():
 def test_covers_dependent_imports():
     missing = DEPENDENT_IMPORTS - set(panel.__all__)
     assert not missing, (
-        f"panel.__all__ is missing symbols the consumer's dependent files import: {missing}"
+        f"panel.__all__ is missing symbols dependent code imports: {missing}"
     )
 
 
 def test_init_reexports_aggregate():
-    """Task 4 (plan docs/superpowers/plans/2026-07-18-aggregator-monoid-generalization.md), the
-    KNOWN gap Task 3 flagged: the `epistemetry.panel.aggregate`/`epistemetry.panel.opinion` public surface must be
+    """The `epistemetry.panel.aggregate`/`epistemetry.panel.opinion` public surface must be
     reachable directly off `epistemetry.panel`, same as every other panel module's surface (this file's
     own header docstring) -- not just off `epistemetry.panel.aggregate`/`epistemetry.panel.opinion` themselves."""
     from epistemetry.panel import Consensus, MomentAcc, WeightedMean, moment_prior

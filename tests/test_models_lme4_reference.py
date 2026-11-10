@@ -1,5 +1,5 @@
-"""The exact Gaussian path against lme4 (the latent-model spec, §9: "on small cases each library can express, the
-exact Gaussian path's REML fit matches lme4's (categorical factors only)").
+"""The exact Gaussian path against lme4: on small cases each library can express (categorical factors only), the exact
+Gaussian path's REML fit matches lme4's.
 
 The fixture `tests/data/lme4/` holds six synthetic cases (`make_cases.py`) and lme4's REML fits of them
 (`fit_lme4.R`, recorded once offline; its README says how), so nothing here needs R. Each case is declared in
@@ -57,7 +57,7 @@ RESIDUAL = "residual_sd"
 REML_RTOL = 1e-12
 LINEAR_ATOL = 1e-11
 
-#: Our own fit against lme4's: L-BFGS-B with finite differences (as consumer's fit runs) stopped within 7.2e-9 of lme4's
+#: Our own fit against lme4's: L-BFGS-B with finite differences stopped within 7.2e-9 of lme4's
 #: REML on these cases and within a relative 4.7e-5 of its spreads (a flat likelihood moves the argument more than the
 #: value); the bounds sit about ten times above.
 FIT_REML_ATOL = 1e-7

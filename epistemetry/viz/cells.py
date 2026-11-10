@@ -1,5 +1,5 @@
-"""Grids: a matrix of cells, each a number shaded on a declared scale with a short text over it
-(docs/superpowers/specs/2026-11-08-categories-pit-and-grids.md §3). numpy and the standard library only.
+"""Grids: a matrix of cells, each a number shaded on a declared scale with a short text over it. numpy and the
+standard library only.
 
 The figure where a slice would need a line per row and a series per column. A reading (`GridReading`, a Strategy)
 turns its source into the table (`GridTable`), one row per cell:

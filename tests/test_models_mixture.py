@@ -1,5 +1,5 @@
-"""A noise that is a finite mixture of Gaussian components per observation (the latent-model spec, §3's mixture row, and
-§11 question 7's EM over the components): each component's mean the latent predictor (tied) or a location of its own,
+"""A noise that is a finite mixture of Gaussian components per observation, fitted by EM over the components: each
+component's mean the latent predictor (tied) or a location of its own,
 fitted by variational EM through the exact Gaussian path.
 
 Given each observation's responsibilities (its q over components), the bound on the likelihood is the exact Gaussian

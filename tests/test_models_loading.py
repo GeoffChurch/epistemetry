@@ -1,5 +1,5 @@
-"""A factor read with a signed weight per group of units, its loading (the panel-evaluation spec, §6: a factor-analytic
-covariance lambda_f lambda_g k(i, i') between two instruments' readings of one shared factor).
+"""A factor read with a signed weight per group of units, its loading (a factor-analytic covariance lambda_f lambda_g
+k(i, i') between two instruments' readings of one shared factor).
 
 A loading is a grouped spread whose values may be negative: an instrument whose scale runs against the shared quality
 (an error count) reads it with a negative weight. With every value positive it is the grouped spread exactly, bit for

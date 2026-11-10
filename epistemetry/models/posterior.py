@@ -1,5 +1,4 @@
-"""The posterior by NUTS (the latent-model spec, §5, §10 step 3; step 3's plan, D5): the latent field and the spreads
-together, sampled by `epistemetry.stats.nuts`.
+"""The posterior by NUTS: the latent field and the spreads together, sampled by `epistemetry.stats.nuts`.
 
 **Partially centered.** The position is [the treatments' coordinates | phi]. Each latent column j holds its effect at a
 power of its scale s_j (a factor level's spread, a fixed effect's prior sd), between the non-centered and the centered
@@ -16,14 +15,13 @@ gradient in the treatments' coordinates is the treatments' own with the likeliho
 log spread pulled back, so a new factor costs a bincount. A fixed effect's scale is a constant, so its weight would
 only rescale its coordinate, which the mass matrix already does: fixed columns stay at w = 0.
 
-**Which weights** is a Strategy, `Parametrization`, stated in `Sampling` (docs/superpowers/specs/2026-11-09-partial-
-centring.md, #19): `NonCentered` puts every w at 0, the sampler as it was; `PartiallyCentered` gives each factor column
-the share of its effect's precision the data supply, one less the Laplace posterior variance over the prior's at the
-fit at the mode (`models.laplace.fit`). That share is marginal, the other columns integrated out: given its neighbors
-the data pin even a level of a factor with few levels whose spread they barely determine, and a weight read from that
-conditional information centers it, a centered funnel (the spec's "Decided in the build"). The weights are settled
-before the chains, the same for every chain; `Target` and `Draws` read a weight vector and never ask which Strategy
-made it.
+**Which weights** is a Strategy, `Parametrization`, stated in `Sampling` (#19): `NonCentered` puts every w at 0, the
+sampler as it was; `PartiallyCentered` gives each factor column the share of its effect's precision the data supply, one
+less the Laplace posterior variance over the prior's at the fit at the mode (`models.laplace.fit`). That share is
+marginal, the other columns integrated out: given its neighbors the data pin even a level of a factor with few levels
+whose spread they barely determine, and a weight read from that conditional information centers it, a centered funnel.
+The weights are settled before the chains, the same for every chain; `Target` and `Draws` read a weight vector and never
+ask which Strategy made it.
 
 `Sampling` is how the chains run, every field stated where the caller is configured.
 """
@@ -96,7 +94,7 @@ class PartiallyCentered(Recordable, namespace="epistemetry"):
 class Sampling(Recordable, namespace="epistemetry"):
     """How the posterior is sampled: chains, warmup and draws per chain, NUTS's target acceptance and maximum tree
     depth, and the coordinates it moves in. Every field changes a fit, so every one is stated where the caller is
-    configured (consumer's stored ratings: 4 chains of 1000 warmup and 1000 draws, at 0.9 and depth 10, non-centered).
+    configured (for example, 4 chains of 1000 warmup and 1000 draws, at 0.9 and depth 10, non-centered).
     Its record is in a fit's digest (`ratings.posterior.input_digest`)."""
 
     chains: int

@@ -1,4 +1,4 @@
-"""A kernel per (factor, attribute) (the latent-model spec, §2.3; §2.5 for the seed draw's two kernels)."""
+"""A kernel per (factor, attribute), and the seed draw's two kernels."""
 from __future__ import annotations
 
 import math
@@ -18,8 +18,8 @@ def test_identity_relates_equal_levels_only() -> None:
     assert Identity().hyperparameters == ()
 
 
-def test_squared_exponential_is_consumers_size_kernel() -> None:
-    """consumer's `size_kernel`: exp(-(log2 a - log2 b)^2 / (2 l^2)) on the log2 coordinate."""
+def test_squared_exponential_is_the_size_kernel() -> None:
+    """A size kernel: exp(-(log2 a - log2 b)^2 / (2 l^2)) on the log2 coordinate."""
     a, b = np.log2([2.0, 16.0]), np.log2([4.0, 128.0])
     k = SquaredExponential(length="size_length").matrix(a, b, theta={"size_length": 1.5})
     want = np.exp(-(a[:, None] - b[None, :]) ** 2 / (2 * 1.5 ** 2))
@@ -40,7 +40,7 @@ def test_a_length_must_be_positive() -> None:
 
 def test_finite_pool_nesting_is_the_nested_draws_correlation() -> None:
     """Nested prefixes of one shuffled pool of Z: corr = sqrt((1/z2 - 1/Z) / (1/z1 - 1/Z)) for z1 < z2, 0.51 between
-    64 and 128 MiB of a 200 MiB pool (spec §2.5); with no pool it is sqrt(z1/z2) = exp(-|d ln z| / 2)."""
+    64 and 128 MiB of a 200 MiB pool; with no pool it is sqrt(z1/z2) = exp(-|d ln z| / 2)."""
     k = FinitePoolNesting(pool=200.0)
     m = k.matrix(np.log2([64.0, 128.0]), np.log2([64.0, 128.0]), theta={})
     assert np.allclose(np.diag(m), 1.0) and np.allclose(m, m.T)
@@ -72,7 +72,7 @@ def test_identity_is_for_categorical_attributes_and_the_others_for_ordered_ones(
 @pytest.mark.parametrize("kernel", [SquaredExponential(length="l"), Exponential(length="l"),
                                     FinitePoolNesting(pool=200.0)])
 def test_an_absent_level_is_held_apart_from_every_coordinate(kernel: SquaredExponential) -> None:
-    """A held-apart level (spec §2.1) relates to itself and to no coordinate."""
+    """A held-apart level relates to itself and to no coordinate."""
     a = np.array([np.nan, 3.0])
     m = kernel.matrix(a, a, theta={"l": 1.0})
     assert m[0, 0] == 1.0 and m[0, 1] == 0.0 and m[1, 0] == 0.0 and m[1, 1] == 1.0
@@ -80,11 +80,11 @@ def test_an_absent_level_is_held_apart_from_every_coordinate(kernel: SquaredExpo
 
 def test_coordinates() -> None:
     assert Log2().of("16") == 4.0 and Log2().of("0.5") == -1.0
-    with pytest.raises(ValueError, match="cap90"):
-        Log2().of("cap90")
-    assert Table(values=(("row_max", 0.0), ("cap90", 0.9))).of("cap90") == 0.9
-    with pytest.raises(ValueError, match="cap95"):
-        Table(values=(("row_max", 0.0),)).of("cap95")
+    with pytest.raises(ValueError, match="a90"):
+        Log2().of("a90")
+    assert Table(values=(("floor", 0.0), ("a90", 0.9))).of("a90") == 0.9
+    with pytest.raises(ValueError, match="a95"):
+        Table(values=(("floor", 0.0),)).of("a95")
 
 
 @pytest.mark.parametrize("kernel, theta, a, b", [

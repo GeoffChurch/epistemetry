@@ -1,16 +1,12 @@
-"""Tests for epistemetry.panel.opinion -- the mergeable Opinion object (BUILD-NEW: the per-cell
-facet-fiber that consumer.scorer.consensus_anomaly builds transiently and discards becomes a
-stored, mergeable Opinion). Design doc: docs/superpowers/specs/2026-07-04-kernelcore-refactor-
-design.md §2 opinion.py / neural-free-mt.md §12.3 (both in the consumer repo).
+"""Tests for epistemetry.panel.opinion -- the mergeable Opinion object (the per-cell facet-fiber that
+consensus_anomaly builds transiently and discards becomes a stored, mergeable Opinion).
 
-Following Task 1.2's precedent, epistemetry is a STANDALONE repo: the reproduction test below does
-NOT import `consumer` in its required path -- `expected_*` is a FROZEN literal captured from
-`consumer.scorer.consensus_anomaly` (the SOURCE OF TRUTH) on the exact fixture used below, via a
-throwaway (uncommitted) script:
+The reproduction test below compares against `expected_*`, a FROZEN literal of `consensus_anomaly`'s
+output on the exact fixture used below:
 
     import numpy as np
-    from consumer.relational import frame_reliability
-    from consumer.scorer import consensus_anomaly
+    from epistemetry.panel.moments import frame_reliability
+    from epistemetry.panel.verdict import consensus_anomaly
 
     scores = [
         np.array([[1.0, 10.0], [5.0, 50.0], [100.0, 200.0]]),
@@ -49,7 +45,7 @@ from epistemetry.panel.opinion import EMPTY, Opinion, merge
 # -------------------------------------------------------------------------------------------
 # 1. Reproduction -- the hard gate: Opinion's stored fiber must reproduce consensus_anomaly's
 #    (score, confidence, conflict) exactly (atol=0), via epistemetry.panel.moments primitives applied
-#    inline (the verdict()-style reduction itself is Task 1.8's job, not opinion.py's).
+#    inline (the verdict()-style reduction itself is verdict.py's job, not opinion.py's).
 # -------------------------------------------------------------------------------------------
 
 # lang0: a genuine 2/2 split per concept (reuses test_moments.py's own verified [1,1,9,9] shape,
@@ -76,7 +72,7 @@ _NOISE_FLOORS = np.array(
 def _reduce_like_consensus_anomaly(opinion: Opinion):
     """Re-derives consensus_anomaly's per-language reduction (weighted-median score / IQR
     conflict / Σw confidence) from a stored Opinion via epistemetry.panel.moments. This inline
-    reduction is what Task 1.8's verdict.py will own permanently; it is reproduced here only to
+    reduction is what verdict.py owns; it is reproduced here only to
     prove Opinion's stored fiber is sufficient, not to pre-build verdict.py."""
     _, N, _ = opinion.values.shape
     score = np.full(opinion.sum_wx.shape, np.nan)
@@ -96,8 +92,7 @@ def test_opinion_from_fiber_reproduces_consensus_anomaly():
     expected_confidence = np.array([4.0, 4.0, 0.0])
     expected_conflict = np.array([[8.0, 80.0], [0.0, 0.0], [np.nan, np.nan]])
 
-    # epistemetry.panel.moments.frame_reliability, NOT the consumer's -- Task 1.2 proved them byte-
-    # identical, and this committed test must not import consumer.
+    # epistemetry.panel.moments.frame_reliability, the weights consensus_anomaly applies.
     weights = frame_reliability(_NOISE_FLOORS)
     opinion = Opinion.from_fiber(_SCORES, weights)
 

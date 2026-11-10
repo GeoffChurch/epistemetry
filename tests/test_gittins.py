@@ -1,4 +1,4 @@
-"""Weitzman's Pandora's-box index (`GittinsIndex`, the decision-layer spec's §2): a unit's reservation value from its
+"""Weitzman's Pandora's-box index (`GittinsIndex`): a unit's reservation value from its
 predictive draws, and the screening policy that opens units in decreasing index while one beats the best value found
 (Weitzman, Econometrica 1979). The policy's optimality is checked against an exhaustive search on small instances."""
 from __future__ import annotations

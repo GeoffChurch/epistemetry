@@ -6,14 +6,14 @@ windows; and the step size by dual averaging. It knows nothing of the pairwise m
 a function returning a log density and its gradient.
 
 WHY NUMPY. epistemetry has numpy, scipy and threadpoolctl and no other dependency. On
-a consumer's store (several thousand effects) this took 47 to 64 s for 4 chains of 1000 + 1000
+a pairwise store of several thousand effects this took 47 to 64 s for 4 chains of 1000 + 1000
 warmup and draws, against 85 to 88 s for the same model in JAX/NumPyro, whose gather and scatter
 are slower on CPU than a sparse matrix-vector product; and it mixed as well (minimum effective
 sample size 154 to 183 over 89 spreads, against 86 to 195). Measured 2026-09-28.
 
 `models.jax_nuts` is the same algorithm compiled whole in JAX, for a density JAX traces: panel_fit's posterior, where
 this sampler's Python cost ~20 us a gradient over a density that cost less (2026-11-07). The pairwise model stays
-here: on a consumer's store (several thousand comparisons, several thousand coordinates, a design of many nonzeros) its numpy
+here: on a pairwise store (several thousand comparisons, several thousand coordinates, a design of many nonzeros) its numpy
 density cost 472 us a gradient, against 880 us for the same density in JAX called from here and 1,875 us inside a
 compiled loop, XLA's gather and segment sum on CPU slower than scipy's sparse product (and 1,085 us with the
 product's gradient a second sorted segment sum over the transpose); the sampler's own ~20 us is noise there

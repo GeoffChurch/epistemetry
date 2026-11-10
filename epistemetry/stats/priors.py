@@ -1,19 +1,17 @@
 """Shrinkage: penalized-complexity priors on spreads, and Dirichlet/beta pooling toward a parent.
 
-Three consumers need the same few lines (docs/superpowers/specs/2026-09-25-pairwise-priors-checks-
-design.md §2): a consumer's grader profiles, the random-effect spreads of
-`epistemetry.ratings.pairwise` (and through it a consumer's joint rating model), and this
-package's own reliability weight, which the README lists as unvalidated -- a plug-in estimated
-without shrinkage.
+Several callers need the same few lines: per-grader profiles, the random-effect spreads of
+`epistemetry.ratings.pairwise`, and this package's own reliability weight, which the README lists as unvalidated --
+a plug-in estimated without shrinkage.
 
-WHY A PC PRIOR AND NOT EMPIRICAL BAYES for a spread or a pooling strength. consumer found the
-pair-level likelihood nearly flat at about one judgment per pair, so a marginal-likelihood
-estimate sat wherever the optimizer started. The penalized-complexity prior (Simpson et al.,
+WHY A PC PRIOR AND NOT EMPIRICAL BAYES for a spread or a pooling strength. A pair-level
+likelihood is nearly flat at about one judgment per pair, so a marginal-likelihood
+estimate sits wherever the optimizer starts. The penalized-complexity prior (Simpson et al.,
 2017) shrinks toward the simpler model -- the term absent, a spread of zero -- unless the data
 demand otherwise, and it is set by one statement a reader can check: P(spread > u) = alpha.
 
 `shrink` is the Dirichlet posterior mean of a row of counts toward a parent distribution, and
-`shrink_chain` applies it down a parent chain (a consumer's prior -> population -> base -> self is one
+`shrink_chain` applies it down a parent chain (prior -> population -> base -> self is one
 call). `beta_shrink` is the two-outcome case for a scalar rate.
 """
 from __future__ import annotations
@@ -73,7 +71,7 @@ def shrink_chain(counts_by_level: Sequence[Real[np.ndarray, "*rows K"]],
     level above, its strength)`, the first level's parent being `top`. Returns one estimate per
     level, in the same order, so the last is the most specific.
 
-    a consumer's grader profile is one call: `shrink_chain([population, base, self], prior, strengths)`.
+    A grader's profile is one call: `shrink_chain([population, base, self], prior, strengths)`.
     """
     if len(counts_by_level) != len(strengths):
         raise ValueError(f"{len(counts_by_level)} levels of counts against {len(strengths)} strengths")

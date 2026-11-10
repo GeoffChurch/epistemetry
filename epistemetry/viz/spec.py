@@ -1,5 +1,4 @@
-"""A figure as a spec (the slices spec §1.3-§1.4; the calibration views spec §7.5; the categories spec §1-§3): one
-schema per figure, spelled three ways, read by one parser.
+"""A figure as a spec: one schema per figure, spelled three ways, read by one parser.
 
 Every spec names its `figure`, required in every text spelling: `slice` (a belief's slice, `epistemetry.viz.slice`),
 `calibration` (each observation against the forecast that chose it, `epistemetry.viz.forecast`) or `grid` (a matrix

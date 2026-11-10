@@ -1,7 +1,6 @@
 """The posterior of `epistemetry.ratings.pairwise`'s model, sampled.
 
-a consumer's docs/specs/2026-09-22-benchmark-design.md §5 (amended 2026-09-28) says why.
-`PairwiseFit` plugs the spreads in at their mode, and where the data are thin that mode is the floor, where a term
+Why: `PairwiseFit` plugs the spreads in at their mode, and where the data are thin that mode is the floor, where a term
 adds no uncertainty: its 95% intervals covered x of true percentiles at about 40 judgments per judge, against
 y for the posterior. Here every effect and every spread is sampled together, so an interval carries the
 uncertainty about the spreads too.
@@ -9,16 +8,14 @@ uncertainty about the spreads too.
 The model is `pairwise.BradleyTerry`'s latent model, exactly, sampled by `epistemetry.models.posterior`: NUTS over
 the treatments' coordinates and the latent field in the coordinates `Sampling.parametrization` states: at unit scale
 (`NonCentered`, the right geometry where the data are weak: there a centered effect and its spread form a funnel), or each
-effect partially centered by how much the data determine it (`PartiallyCentered`, the right geometry where they pin it,
-docs/superpowers/specs/2026-11-09-partial-centring.md). The draws of the effects and the spreads do not depend on
-which. `Posterior` reads every estimand off those draws by label, through the model's columns. The Stan reference fixture (`tests/data/stan_bradley_terry/`) and simulation-based
-calibration check the sampler; `tests/data/pairwise_reference/` records the old hand-built sampler's log density,
-which the general one equals at mapped positions.
+effect partially centered by how much the data determine it (`PartiallyCentered`, the right geometry where they pin
+it). The draws of the effects and the spreads do not depend on
+which. `Posterior` reads every estimand off those draws by label, through the model's columns. The Stan reference
+fixture (`tests/data/stan_bradley_terry/`) and simulation-based calibration check the sampler.
 
 An effect the posterior holds no column for is read at its prior, drawn once per effect from a stream seeded by the
-digest: an item's order sensitivity under an instrument that never showed it first (the old design held a column for
-it that no comparison read), and in `win_draws` every effect a candidate names that the data never touched, a declared
-new instrument's terms and spreads among them (docs/superpowers/specs/2026-11-08-new-and-pooled-instruments.md §3).
+digest: an item's order sensitivity under an instrument that never showed it first, and in `win_draws` every effect a
+candidate names that the data never touched, a declared new instrument's terms and spreads among them.
 """
 from __future__ import annotations
 
@@ -60,7 +57,7 @@ from epistemetry.stats.retention import Sample
 
 #: Bumped whenever the sampler or the model changes what a seed produces, so a stored fit under
 #: an older sampler is not mistaken for current (`input_digest`). 3: the general model's
-#: position (step 3 of the latent-model spec).
+#: position.
 SAMPLER_VERSION = 3
 #: Draws of the prior, for `Posterior.spread_prior_mass`.
 _PRIOR_DRAWS = 20000

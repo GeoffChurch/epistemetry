@@ -18,7 +18,7 @@ from epistemetry.stats.diagnostics import (
     r_hat,
 )
 
-#: The gate a stored rating must pass (a consumer's).
+#: The gate a stored rating must pass.
 GATE = Gate(r_hat_max=1.05, ess_min=100.0, max_divergences=0)
 
 
@@ -130,7 +130,7 @@ def test_ranks_average_ties_down_each_column() -> None:
 
 
 def test_chains_that_differ_only_in_scale_fail_the_folded_r_hat() -> None:
-    """Measured while writing the plan: plain split R-hat 1.0002, folded 1.184."""
+    """Measured: plain split R-hat 1.0002, folded 1.184."""
     rng = np.random.default_rng(0)
     x = rng.standard_normal((4, 1000))
     x[2:] *= 3.0

@@ -1,6 +1,5 @@
-"""A composition of marks (`epistemetry.viz.marks`) as one self-contained HTML page (the slices spec §1.2; the
-calibration views spec §7.4; the categories spec §0): inline SVG and a few lines of script, nothing fetched, so the
-page opens anywhere and keeps.
+"""A composition of marks (`epistemetry.viz.marks`) as one self-contained HTML page: inline SVG and a few lines of
+script, nothing fetched, so the page opens anywhere and keeps.
 
 Each mark is drawn here once, whichever figure it is of (`epistemetry.viz.compose`): a panel's plots as SVG, a
 series' marks in a group colored by its place in the palette through CSS, an item's tags as data attributes (hover

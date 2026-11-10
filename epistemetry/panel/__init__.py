@@ -1,14 +1,11 @@
 """Many disagreeing instruments over the same items: per item a score, a confidence and a conflict.
 
 The Scorer basis (deviation generators: residual / spectral / coherence, plus anchor/ABS, the opinion object, the
-aggregators and the verdict readout) extracted from a consumer's validated QC modules (that repo's
-docs/superpowers/specs/2026-07-04-kernelcore-refactor-design.md; its injection/golden certifier is
-the consumer's ``epistemetry_cert/``), and ``redundancy``: how many independent instruments a panel really has.
+aggregators and the verdict readout), and ``redundancy``: how many independent instruments a panel really has.
 
 This module is a PURE re-export surface: every public name of the panel's modules is reachable directly off
 ``epistemetry.panel`` (``from epistemetry.panel import consensus_anomaly``), so callers need not know which module
-houses a name. ``__all__`` is the authoritative surface; ``tests/test_api.py`` pins it against the names
-the consumer imports. numpy only.
+houses a name. ``__all__`` is the authoritative surface; ``tests/test_api.py`` pins it. numpy only.
 """
 from __future__ import annotations
 

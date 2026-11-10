@@ -1,32 +1,30 @@
-"""What a model is built from, declared once (the latent-model spec, §2): attributes, implications and nesting,
-factors with a kernel per (factor, attribute) and a spread, and fixed effects.
+"""What a model is built from, declared once: attributes, implications and nesting, factors with a kernel per
+(factor, attribute) and a spread, and fixed effects.
 
-Moved from a consumer's factor layer (`consumer/eval/factors.py`: `Implied`, `Nesting`, tuples, absent as
-a level) and generalized:
-
-- **Attributes** are categorical or ordered (levels at declared coordinates), and each declares what `absent` means
-  (§2.1): a level of its own, related to no other under any kernel (consumer's rule for a categorical attribute, held
-  apart for an ordered one), or not applicable, so a factor reading it contributes nothing for that observation.
+- **Attributes** are categorical or ordered (levels at declared coordinates), and each declares what `absent` means:
+  a level of its own, related to no other under any kernel (held apart, for an ordered one), or not applicable, so a
+  factor reading it contributes nothing for that observation.
 - **Implications** are Strategies applied in dependency order: a mapping from one or more sources, total through
-  `Otherwise` (consumer's `Implied`) or partial through `Undefined`; and a tree declared child -> parent, compiled to
-  one attribute per depth counted from the root (§2.2), not applicable past an arm's own depth.
-- **Factors** are declared tuples with no constituents added for them (§2.3); a spread is one named hyperparameter or
+  `Otherwise` or partial through `Undefined`; and a tree declared child -> parent, compiled to one attribute per depth
+  counted from the root, not applicable past an arm's own depth.
+- **Factors** are declared tuples with no constituents added for them; a spread is one named hyperparameter or
   grouped by an attribute of the observation, either weighted per observation by a scale over an ordered attribute
-  (§1, §2.5: a seed draw's spread shrinking with size), and a name shared by two declarations is one hyperparameter
-  (tying). A loading is a grouped spread that may be negative: each group's signed weight on a shared factor (the
-  panel-evaluation spec's instruments, each with its loading on the items' quality). An ordered part may be shifted: each group of units reads its coordinate moved by the group's own offset,
-  a hyperparameter under a normal prior (consumer's venues along shared size curves).
-- **Centering** is declared per factor (E10): `Raw`, centered at zero and free to overlap its constituents, or
+  (a seed draw's spread shrinking with size), and a name shared by two declarations is one hyperparameter (tying). A
+  loading is a grouped spread that may be negative: each group's signed weight on a shared factor (a panel's
+  instruments, each with its loading on the items' quality). An ordered part may be shifted: each group of units reads
+  its coordinate moved by the group's own offset, a hyperparameter under a normal prior (venues along shared size
+  curves).
+- **Centering** is declared per factor: `Raw`, centered at zero and free to overlap its constituents, or
   `Orthogonal`, its effects averaging to zero over each constituent's levels under stated weights (a level's rows,
   or its distinct units of an attribute), the functional ANOVA's decomposition.
-- **Fixed effects** are design columns with a required prior (§2.6).
+- **Fixed effects** are design columns with a required prior.
 - **Reads**: an observation may read several units (a Bradley-Terry verdict reads its two items, with weights +1 and
   -1), declared per factor as which rows it reads and with what weight (brms's `mm()`). A plain `Factor` reads its
   observation's own row with weight 1; a `Composed` one reads the rows it names, each a member's levels joined with the
   observation's own (`Member`) or the observation's own (`Itself`), each weighted by a constant or by a covariate of
   the observation. A `Composite` observation carries its members' levels by name.
 
-Nothing here knows a item, a run or a word: attribute names and levels are the caller's labels. The design these
+Nothing here knows a document, a run or a word: attribute names and levels are the caller's labels. The design these
 compile to over a caller's units, and its aliasing readout, are `epistemetry.models.lgm`'s.
 """
 from __future__ import annotations
@@ -59,8 +57,8 @@ class AbsentRule(Protocol):
 
 @dataclass(frozen=True, kw_only=True)
 class AbsentLevel:
-    """`absent` is a level of its own, related to no other level under any kernel: consumer's rule for an attribute a
-    record lacks, and "held apart" for an ordered one (spec §2.1)."""
+    """`absent` is a level of its own, related to no other level under any kernel: for an attribute a record lacks,
+    and "held apart" for an ordered one."""
 
     @property
     def applies(self) -> bool:
@@ -152,7 +150,7 @@ class Elsewhere(Protocol):
 
 @dataclass(frozen=True, kw_only=True)
 class Otherwise:
-    """Every combination the table does not name implies `level`: the mapping is total (consumer's `otherwise`)."""
+    """Every combination the table does not name implies `level`: the mapping is total."""
 
     level: str
 
@@ -210,10 +208,10 @@ class Implied:
 
 @dataclass(frozen=True, kw_only=True)
 class Tree:
-    """A hierarchy over `source`'s levels, declared child -> parent and counted from the root (spec §2.2): one
+    """A hierarchy over `source`'s levels, declared child -> parent and counted from the root: one
     attribute per depth, `{name}@{d}`, each level's ancestor at depth d, not applicable past its own depth. A level
     the tree does not name is its own root. With one spread at depth 0 and one tied across the deeper depths, the
-    depth factors reproduce consumer's tree covariance, arm_sd^2 + shift_sd^2 * (common depth - 1)."""
+    depth factors reproduce a tree covariance, arm_sd^2 + shift_sd^2 * (common depth - 1)."""
 
     name: str
     source: str
@@ -312,8 +310,8 @@ class Spread:
 
 @dataclass(frozen=True, kw_only=True)
 class GroupedSpread:
-    """A spread per group of observations, the group the observation's level of `by` (spec §2.3): consumer's
-    interaction scale for its own arms and for the baselines. Between two groups the covariance is
+    """A spread per group of observations, the group the observation's level of `by`: an interaction scale for one's
+    own arms and another for the baselines, say. Between two groups the covariance is
     sigma_g(i) * sigma_g(j) * k, so a draw one group feels more strongly is a grouped spread too. `names` maps each
     group to its spread; an observation whose group it does not name is refused, `ABSENT` included."""
 
@@ -346,10 +344,10 @@ class GroupedSpread:
 @dataclass(frozen=True, kw_only=True)
 class Loading:
     """A signed weight per group of observations, the group the observation's level of `by`: the factor-analytic
-    covariance lambda_g(i) * lambda_g(j) * k between two observations' readings of one shared factor (the
-    panel-evaluation spec, §6: each instrument's loading on the items' latent quality). A `GroupedSpread` whose values
-    may be negative, since an instrument whose scale runs against the factor (an error count) reads it with a negative
-    weight; with every value positive the two are the same factor. `names` maps each group to its loading's
+    covariance lambda_g(i) * lambda_g(j) * k between two observations' readings of one shared factor (a panel's
+    instruments, each one's loading on the items' latent quality). A `GroupedSpread` whose values may be negative,
+    since an instrument whose scale runs against the factor (an error count) reads it with a negative weight; with
+    every value positive the two are the same factor. `names` maps each group to its loading's
     hyperparameter; an observation whose group it does not name is refused, `ABSENT` included. A name is a loading or
     a spread, never both (`Declarations` refuses it)."""
 
@@ -381,7 +379,7 @@ class Loading:
 
 @runtime_checkable
 class Scale(Protocol):
-    """A spread that varies with an ordered attribute of the observation (spec §1, §2.5): each observation's reading
+    """A spread that varies with an ordered attribute of the observation: each observation's reading
     of the factor is weighted by `weight` at its level's coordinate, a weight in A_F, so the factor's variance there is
     the spread squared times the weight squared. Not a kernel: the kernel stays a correlation."""
 
@@ -410,8 +408,8 @@ class Scale(Protocol):
 @dataclass(frozen=True, kw_only=True)
 class FinitePoolScale:
     """sqrt(1/z - 1/Z): a mean over the first z of one shuffled pool of `pool` (in the levels' own units), whose
-    variance is proportional to 1/z - 1/Z by the finite-population correction (spec §2.5: consumer's line draw, a seed's
-    first z MiB of a 200 MiB pool). The spread is then the sd of one unit's worth of the pool. It fixes the form from
+    variance is proportional to 1/z - 1/Z by the finite-population correction (a seed's line draw, its first z MiB of
+    a 200 MiB pool). The spread is then the sd of one unit's worth of the pool. It fixes the form from
     the mechanism, so it has no hyperparameter; the finite-pool nesting kernel is its correlation. Reads a log2
     coordinate."""
 
@@ -445,8 +443,8 @@ class FinitePoolScale:
 @dataclass(frozen=True, kw_only=True)
 class PowerScale:
     """2^(-g (c - at) / 2) at coordinate c, g the hyperparameter `exponent`: on a log2 coordinate the variance is
-    (z / 2^at)^-g, a power of the size fitted rather than fixed (spec §2.5's exponential seed kernel, "a fitted
-    size-dependent spread"; g = 1 is infinite nesting's 1/z). The weight is 1 at `at`, so the spread is the sd
+    (z / 2^at)^-g, a power of the size fitted rather than fixed (a fitted size-dependent spread; g = 1 is infinite
+    nesting's 1/z). The weight is 1 at `at`, so the spread is the sd
     there."""
 
     attribute: str
@@ -479,8 +477,8 @@ class PowerScale:
 
 @dataclass(frozen=True, kw_only=True)
 class ScaledSpread:
-    """`spread` (one, or grouped) weighted per observation by `scale` at its level of an ordered attribute (spec §1:
-    sigma_F varying with the observation, a function of log size, entering as a weight in A_F). Between two
+    """`spread` (one, or grouped) weighted per observation by `scale` at its level of an ordered attribute (sigma_F
+    varying with the observation, a function of log size, entering as a weight in A_F). Between two
     observations the covariance is sigma_g(i) w(i) sigma_g(j) w(j) k. An observation the factor applies to must
     record the scale's attribute."""
 
@@ -520,7 +518,7 @@ class Part:
 class ShiftedPart:
     """An ordered attribute of a factor whose coordinate each group of units reads moved by the group's own offset: a
     unit in group g (its level of the categorical attribute `by`) reads the kernel at coordinate(level) + offset_g
-    (consumer's venues, each at its own place along the size curves its factors share). With every offset at 0 the
+    (venues, each at its own place along the size curves its factors share). With every offset at 0 the
     factor's covariance is the one a `Part` gives.
 
     The offsets are hyperparameters fitted with the rest, one per group among the units the factor applies to, each
@@ -580,7 +578,7 @@ class PerRow:
 @dataclass(frozen=True, kw_only=True)
 class PerDistinct:
     """A level weighs its count of distinct values of `attribute` among its rows: an item read by many verdicts
-    counts once (E10 amended: the average is over the rated items, not the comparisons)."""
+    counts once (the average is over the rated items, not the comparisons)."""
 
     attribute: str
 
@@ -598,7 +596,7 @@ class Projection(NamedTuple):
     spread's square is the prior's expected weighted mean square of the effects (their weighted variance: the constant
     is a constituent), as a raw factor's is to within its levels' weights' sum of squares. Without it the spread
     overstates the effects' variance by about L / rank, which inflates the total the prior divides and with it every
-    other factor's spread (measured on consumer's store, 2026-11-05: up to 24 times). At rank 0 the gain is 0."""
+    other factor's spread (up to 24 times, measured on one store of pairwise judgments). At rank 0 the gain is 0."""
 
     projector: Float[np.ndarray, "L L"]
     gain: float
@@ -684,7 +682,7 @@ class Orthogonal:
 
 @dataclass(frozen=True, kw_only=True)
 class Factor:
-    """A declared tuple of attributes (spec §2.3): a main factor is a tuple of one, a joint factor of several, centered
+    """A declared tuple of attributes: a main factor is a tuple of one, a joint factor of several, centered
     at zero with its own spread and no constituents added for it. Its covariance over its levels is the product of
     its parts' kernels, scaled by its spread, and constrained by its centering (`Raw` or `Orthogonal`)."""
 
@@ -808,7 +806,7 @@ class Read:
 @dataclass(frozen=True, kw_only=True)
 class Composed:
     """`factor` read at the rows `reads` names, each weighted: an observation's reading of it is the sum over its reads
-    of the weight times the factor's effect at that row's level (spec §1; brms's `mm()`, lme4's multi-membership).
+    of the weight times the factor's effect at that row's level (brms's `mm()`, lme4's multi-membership).
     Bradley-Terry's item quality reads `Member("first")` at +1 and `Member("second")` at -1. A row the factor does not
     apply to (an attribute absent under `NotApplicable`) contributes nothing, as for a plain factor."""
 
@@ -849,16 +847,16 @@ class Composed:
         return self.factor.hyperparameters
 
 
-# -- fixed effects (§2.6) ---------------------------------------------------------------------------------------------
+# -- fixed effects ----------------------------------------------------------------------------------------------------
 
 @dataclass(frozen=True, kw_only=True)
 class Flat:
-    """An improper flat prior: REML restricts the column out (consumer's constant mean)."""
+    """An improper flat prior: REML restricts the column out (a constant mean)."""
 
 
 @dataclass(frozen=True, kw_only=True)
 class Normal:
-    """A normal prior centered at zero with a stated sd (consumer's per-instrument order advantage, N(0, BIAS_SD^2))."""
+    """A normal prior centered at zero with a stated sd (a per-instrument order advantage, N(0, BIAS_SD^2))."""
 
     sd: float
 
@@ -909,7 +907,7 @@ class Intercept:
 
 @dataclass(frozen=True, kw_only=True)
 class PerLevel:
-    """One column per level of a categorical attribute (consumer's per-instrument order advantage)."""
+    """One column per level of a categorical attribute (a per-instrument order advantage)."""
 
     attribute: str
 
@@ -948,7 +946,7 @@ class Covariate:
 
 @dataclass(frozen=True, kw_only=True)
 class PerLevelTimes:
-    """A covariate's slope per level of a categorical attribute (consumer's per-instrument affinity coefficient)."""
+    """A covariate's slope per level of a categorical attribute (a per-instrument affinity coefficient)."""
 
     attribute: str
     covariate: str
@@ -970,7 +968,7 @@ class PerLevelTimes:
 
 @dataclass(frozen=True, kw_only=True)
 class FixedEffect:
-    """Design columns with a declared prior (spec §2.6). Declared as a factor instead, an effect would become a random
+    """Design columns with a declared prior. Declared as a factor instead, an effect would become a random
     effect with a fitted spread."""
 
     name: str

@@ -1,6 +1,6 @@
-"""Memory and time of valuing a statement's menu under each exact representation of one linear-Gaussian model
-(docs/superpowers/specs/2026-11-01-joint-scheduling.md, step 2): p latents, m candidates each loading on them with an
-independent error, q decision functionals over the latents, nothing taken yet.
+"""Memory and time of valuing a statement's menu under each exact representation of one linear-Gaussian model:
+p latents, m candidates each loading on them with an independent error, q decision functionals over the latents,
+nothing taken yet.
 
 - `factored`: `FactoredGaussian`, the latent belief and the loadings (m x p + p^2).
 - `dense-latent`: `LinearGaussian` over the latents, `rows` the loadings and an m x m (diagonal) noise covariance.

@@ -1,5 +1,5 @@
 """A categorical x on the slice: `Ordinal`, `Nominal` and `Sorted`, the forest a nominal x is drawn as, and value per
-candidate (`Estimates`, `Estimated`) (docs/superpowers/specs/2026-11-08-categories-pit-and-grids.md §1, §7)."""
+candidate (`Estimates`, `Estimated`)."""
 from __future__ import annotations
 
 import csv

@@ -1,5 +1,5 @@
 """The exact gradient of the restricted log-likelihood and of the log prior (`ExactGaussian.restricted_gradient`,
-`log_prior`; docs/superpowers/specs/2026-11-09-reml-exact-gradient.md, §5), checked against central finite differences
+`log_prior`), checked against central finite differences
 of the values they come with.
 
 Finite differences live here only: `fit_reml` had them until this gradient. Each derivative is checked on the scale

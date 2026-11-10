@@ -13,12 +13,12 @@ X becomes (a frozenset's sorted); a `Mapping[K, V]` keyed by `int` or `str` is a
 number, a string, a bool or None, or a union of them, is itself (a numpy scalar its Python number); a numpy array
 (`np.ndarray`, or a shape annotation over it, `Float[np.ndarray, "m n"]`) of booleans, integers or floats is its dtype's
 name, its shape and its elements in C order, a NaN as `None` (an absent measurement's value), so a belief records
-(docs/superpowers/specs/2026-11-01-joint-scheduling.md, §2: a statement's belief has a record per implementation,
-revived by type). Any other annotation is refused, naming the class, the field and the annotation: a generator is state
-rather than data; a NamedTuple would record as a bare list and lose its field names, so configuration that is a
-NamedTuple is made a recordable dataclass; and a bare `tuple`, or a `tuple[X, Y]` whose positions mean something, says
-nothing a list can be rebuilt as. A value its annotation does not describe is refused too. So a record that saves is one that revives:
-GeoffChurch/REU_Slum_Optimization's replay harness held its Monte Carlo sizes in a NamedTuple, which recorded as a list
+(a statement's belief has a record per implementation, revived by type). Any other annotation is refused, naming the
+class, the field and the annotation: a generator is state rather than data; a NamedTuple would record as a bare list and
+lose its field names, so configuration that is a NamedTuple is made a recordable dataclass; and a bare `tuple`, or a
+`tuple[X, Y]` whose positions mean something, says nothing a list can be rebuilt as. A value its annotation does not
+describe is refused too. So a record that saves is one that revives: GeoffChurch/REU_Slum_Optimization's replay harness
+held its Monte Carlo sizes in a NamedTuple, which recorded as a list
 and failed only when the record was read back. A record is complete by construction: a field added to a class is in its
 record, with no second list of fields to keep in step. The hand-written records this replaced each named their fields
 again, under keys of their own, and `ProbabilisticRegret` recorded its target as a repr nothing could read back. A
@@ -42,7 +42,7 @@ the old name.
 
 A record's type is NAMESPACED, `"<namespace>.<ClassName>"`, and every recordable class declares its namespace as a
 class keyword: `class ValueOfInformation(Recordable, namespace="epistemetry")`. There is no default, so a class
-without one is refused where it is defined, and a consumer declares its own (`namespace="reblock"`). Two classes of
+without one is refused where it is defined, and a consumer declares its own (`namespace="myproject"`). Two classes of
 one name collide only within one namespace: with one flat namespace a consumer's class could not be loaded beside
 another consumer's of the same name, and a class a later epistemetry added under a consumer's name would break that
 consumer's import at a pin move (GeoffChurch/REU_Slum_Optimization's `MonteCarlo`, `Screening` and the like). A

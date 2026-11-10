@@ -1,5 +1,4 @@
-"""One scheduling problem: what to run, and how, against every resource it uses
-(docs/superpowers/specs/2026-11-01-joint-scheduling.md; this module is steps 1 and 2 of its order of work).
+"""One scheduling problem: what to run, and how, against every resource it uses.
 
 THE PROBLEM. Value sources (campaigns) state actions; an action is the measurements it takes, the jobs it launches
 (`Launch`: a place and a `Use`, named resource quantities held for a run time) and its cost. An action launching
@@ -8,9 +7,9 @@ several jobs is a BUNDLE: its value is the source's for all of them together, wh
 resource names and answer for them: what is free (`snapshot`), and for one use or a set, whether it fits, what it costs
 and when it is expected to start (`quote`, `fits`).
 
-ALTERNATIVES ARE ACTIONS, AND THEIR EQUIVALENCE IS THE BELIEF'S (the spec's decision of 2026-11-01). Two ways to run one
+ALTERNATIVES ARE ACTIONS, AND THEIR EQUIVALENCE IS THE BELIEF'S. Two ways to run one
 job (a builder at 1 or 8 CPUs, a run on two card models) are two actions, each its own candidate measurement in the
-statement's belief. Their outcomes share every latent the run's outcome has (in consumer, the seed's line draw, shared
+statement's belief. Their outcomes share every latent the run's outcome has (for example a seed's draw, shared
 across arms, and the run's own residual, shared only by alternatives of that run) and differ by an independent deviation
 of variance tau^2, each candidate's own noise (`FactoredGaussian.noise`). With tau small a second alternative tells
 almost nothing once the first is believed, so the solver takes it only when nothing else is worth more: the equivalence
@@ -19,13 +18,13 @@ alternative's independent noise: alternatives with independent residuals look li
 tau = 0, which only a typed guarantee licenses, is one measurement both actions name (one take), so once one is believed
 the other adds nothing; never two candidates with no deviation, whose second would be conditioned on a predictive
 variance of zero. tau is the source's required setting, recorded with its belief, and what sets it is what differs
-between the alternatives (the spec's decision 6).
+between the alternatives.
 
 THE PROTOCOLS ARE STRUCTURAL (`typing.Protocol`), so a project implements one without importing epistemetry, and what
 crosses between a source, a model and a solver is a plain record (`epistemetry.stats.records`): a `Statement`, a
 `Quote`, a `Capacity`.
 
-ONE ROUTE: A STATEMENT CARRIES THE SOURCE'S BELIEF (the spec's §2). A source states, for one round, its belief
+ONE ROUTE: A STATEMENT CARRIES THE SOURCE'S BELIEF. A source states, for one round, its belief
 (`StatedBelief`: any `epistemetry.stats.belief.Belief` over boolean masks of its declared measurements, read through
 linear functionals and conditioned by `believe` and `revise`, naming its `Representation` and with a record of its own),
 the rows of its decisions (`functionals`), its candidate actions (each a mask of the measurements it takes, whose rows
@@ -47,10 +46,10 @@ start that happened (`StartForecast`), the forecast canary.
 THE SOLVER IS A STRATEGY (`Scheduler`), chosen once in configuration. `Decomposed` is today's arrangement made
 explicit: each source solves its own subset problem over its actions against the models' quotes, greedily as
 `epistemetry.design.decide.greedy_batch` does, and with no price and no delay it picks exactly what `greedy_batch`
-picks. A joint solver over every source's statement (the spec's `JointGreedy`) and an exact one for recorded rounds
+picks. A joint solver over every source's statement and an exact one for recorded rounds
 (`Exact`) implement the same Protocol later.
 
-THE VALUE OF TIME (the spec's §4) is computed, not assumed: an offer arriving at T is valued on the statement's belief
+THE VALUE OF TIME is computed, not assumed: an offer arriving at T is valued on the statement's belief
 with the jobs that land no later than T believed (`Belief.believe`), so a delay costs value only when a related result
 lands first; past the source's required horizon it is worth nothing. Lost steering is not modeled.
 
@@ -73,7 +72,7 @@ from epistemetry.stats.belief import Belief, Representation
 from epistemetry.stats.records import Recordable
 
 #: The `Statement` record's version. A solver reads statements of its own version only, so sources at different
-#: commits and epistemetry versions are solved together exactly when they share it. 2 since step 2: a statement
+#: commits and epistemetry versions are solved together exactly when they share it. 2: a statement
 #: carries its belief. 3 since 2026-11-01: an action is its take, launches and cost, with no shape menu.
 STATEMENT_VERSION = 3
 
@@ -294,7 +293,7 @@ class Composition:
 # ---- what a source states ------------------------------------------------------------------------------------------
 
 class StatedBelief(Belief[np.ndarray], Protocol):
-    """A statement's belief (the spec's §2): a `Belief` whose actions are boolean masks of its declared measurements,
+    """A statement's belief: a `Belief` whose actions are boolean masks of its declared measurements,
     read through linear functionals (`moments`, `draw`) and conditioned (`believe`, as if a measurement were taken at
     its predictive mean: the redundancy between picks and the value of time are both that; `revise`, the
     preposterior), which names how it is held and has a record of its own, revived by type. The implementations:
@@ -452,7 +451,7 @@ class Plan(Recordable, namespace="epistemetry"):
 
 
 class Scheduler(Protocol):
-    """How one round is solved (the spec's §6): a Strategy chosen once, in configuration."""
+    """How one round is solved: a Strategy chosen once, in configuration."""
 
     def choose(self, statements: Sequence[Statement], *, now: float, rng: np.random.Generator) -> tuple[Plan, ...]:
         """Each statement's plan for this round, in the statements' order, valued on `rng`'s draws."""
@@ -461,7 +460,7 @@ class Scheduler(Protocol):
 
 @dataclass(frozen=True, kw_only=True)
 class Decomposed:
-    """Today's arrangement, made explicit (the spec's §6.1): each source, alone and against the same quotes, solves
+    """Today's arrangement, made explicit: each source, alone and against the same quotes, solves
     its own subset problem over its actions, greedily as `epistemetry.design.decide.greedy_batch` does. Each step
     offers every remaining action that fits beside what this source has already launched this round (one whose quote
     does not fit now is offered to wait for its expected start), at its own cost plus its models' price, and picks the
@@ -469,7 +468,7 @@ class Decomposed:
     no exchange rate; arbitrating between them is each model's own rule. Alternatives of one job are actions like any
     other, and the belief says what a second one is worth beside the first (the module's doc).
 
-    Values come from the statement's belief, with the value of time (the spec's §4): an offer arriving at T is valued
+    Values come from the statement's belief, with the value of time: an offer arriving at T is valued
     (`epistemetry.design.decide.value` of its action's revision) on the belief with the jobs expected to land no later
     than T believed at their predictive means (`Belief.believe`): the source's jobs underway and the actions already
     chosen this round, at their arrivals. So delay costs value only when something the source is waiting on lands
@@ -477,8 +476,7 @@ class Decomposed:
     the statement's horizon an offer is worth nothing. Every valuation of one step reads one set of random numbers
     (each from its own copy of `rng`, which then moves on as `kg_star`'s does), and the stop is read at the target's
     price on the values and the draws of the belief with every pending job believed. `outer`, `inner` and `blocks`
-    are the Monte Carlo sizes of every valuation (`Revision.draws`, `value`). Lost steering is not modeled: the spec
-    measures it by replay first."""
+    are the Monte Carlo sizes of every valuation (`Revision.draws`, `value`). Lost steering is not modeled."""
 
     models: Composition
     outer: int
@@ -615,7 +613,7 @@ def admit(plans: Sequence[Plan], *, models: Composition, at: float) -> Admission
 
 
 def refusal_rate(admissions: Sequence[Admission]) -> float | None:
-    """The share of launches attempted after a fitting quote that were refused (the spec's §2 canary); None when none
+    """The share of launches attempted after a fitting quote that were refused (a canary); None when none
     was attempted."""
     refused = sum(len(a.refused) for a in admissions)
     attempted = refused + sum(len(a.launched) for a in admissions)
@@ -624,7 +622,7 @@ def refusal_rate(admissions: Sequence[Admission]) -> float | None:
 
 @dataclass(frozen=True, kw_only=True)
 class StartForecast(Recordable, namespace="epistemetry"):
-    """A model's quoted start for one launch, beside the start that happened (the spec's decision 4): the forecast
+    """A model's quoted start for one launch, beside the start that happened: the forecast
     error is measured from the first round."""
 
     source: str

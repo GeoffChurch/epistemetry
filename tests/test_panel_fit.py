@@ -1,4 +1,4 @@
-"""The jointly fitted first-order panel model (`models.panel_fit`, the panel-evaluation spec §6).
+"""The jointly fitted first-order panel model (`models.panel_fit`).
 
 Three kinds of check:
 - **exactness**: the per-item Woodbury path's restricted likelihood, latent posterior and leave-one-instrument-out
@@ -9,7 +9,7 @@ Three kinds of check:
 - **recovery and attribution** on panels drawn from the model: loadings, noise, difficulty and the contamination's
   propensities; a broken instrument charged to the instrument and an item that defeats every instrument to the item
   (ARTIFACT, REAL); two camps told from a scatter of the same total variance, and a panel with no persistent structure
-  reporting conflict as not identified (the spec's "Contested is not hard")."""
+  reporting conflict as not identified ("Contested is not hard", in `models.panel_fit`)."""
 from __future__ import annotations
 
 import math
@@ -494,7 +494,7 @@ def test_an_instrument_broken_everywhere_has_no_reliability() -> None:
 
 
 def _sycophant(seed: int, *, share: float, instruments: int = 8, items: int = 1000) -> pf.Panel:
-    """The traced degenerate panels' shape (spec §8, decisions 13 and 15): instrument 0 a sound one whose scale tops out
+    """The traced degenerate panels' shape: instrument 0 a sound one whose scale tops out
     at a declared ceiling (its 99th percentile), giving the top mark on a random `share` of the items whatever they
     are, as WMT22's injected sycophants did on 20% and 50% of segments; the others exact."""
     rng = np.random.default_rng(seed)
@@ -623,7 +623,7 @@ def test_the_undeclared_start_is_the_exact_fit_continued_and_on_an_uncensored_pa
 
 def test_an_item_that_defeats_every_instrument_is_charged_to_the_item() -> None:
     """REAL: on 30 items every instrument's score is a draw from its marginal. They are charged to the items (their
-    difficulty, or their propensity: a scatter with no axis is difficulty, the spec's "Contested is not hard"), never
+    difficulty, or their propensity: a scatter with no axis is difficulty, "Contested is not hard"), never
     to an instrument, and the quality's precision there falls."""
     rng = np.random.default_rng(18)
     f, n = 10, 1000

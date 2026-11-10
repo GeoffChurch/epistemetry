@@ -8,8 +8,7 @@ states, not a default:
 
     floor = (1 - lambda) * per-group floor + lambda * pooled floor,      lambda = `ReliabilityScope.strength` in [0, 1]
 
-Measured on the exploration split of the panel-evaluation spec (WMT22 en-de, en-ru, zh-en and SummEval coherence;
-GeoffChurch/a benchmark, `results/explore_scope.md`, `results/two_way.md`, `results/frozen_efit.md`), the
+Measured on an exploration split of WMT22 en-de, en-ru, zh-en and SummEval coherence, the
 trade-off between the two is monotone in lambda, which is why every lambda between them is a legitimate stated
 setting rather than a dominated one:
 
@@ -25,14 +24,13 @@ setting rather than a dominated one:
 
 The mix is linear in the floor (equivalently in the correlation), so each preset is exactly its pure floor (a
 weight of 0 times a finite floor adds nothing): `AUDITING` and `POOLING` reproduce the per-group and pooled floors
-bit for bit. The bench's prototype mixed in Fisher z; on a stated, not estimated, lambda the scale only reparametrizes
+bit for bit. A prototype mixed in Fisher z; on a stated, not estimated, lambda the scale only reparametrizes
 the path between the two presets, and the linear one is exact at both ends.
 
 An estimated strength was tried and dropped: the empirical-Bayes shrinkage of each per-group correlation toward the
 instrument's level (v/(v + tau^2) with v = 1/(C - 3); and corrected, with a bootstrapped v and a two-way random-effects
 decomposition that shrinks only the instrument-by-group effect) is dominated by a fixed lambda: the corrected one is
-significantly better than lambda = 0.5 on none of 54 measured cells, and lambda = 0.5 better on 13
-(a benchmark `results/eb_dominance/summary.csv`; the panel-evaluation spec, section 8, decision 11).
+significantly better than lambda = 0.5 on none of 54 measured cells, and lambda = 0.5 better on 13.
 """
 from __future__ import annotations
 

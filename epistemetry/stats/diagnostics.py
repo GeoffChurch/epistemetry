@@ -8,7 +8,7 @@ effective sample size follows Stan: the chains' pooled autocorrelation, summed b
 positive and monotone sequence. A quantity that does not vary has R-hat 1 and the full sample; a
 quantity with a non-finite draw has R-hat infinity and no effective sample, so the gate names it.
 
-A fit that fails the gate is not stored (spec 2026-09-22 §5): a rating from chains that did not
+A fit that fails the gate is not stored: a rating from chains that did not
 mix has an interval that means nothing.
 """
 from __future__ import annotations
@@ -218,7 +218,7 @@ def diagnose(quantities: Mapping[str, np.ndarray], divergences: int) -> Diagnost
 class Gate:
     """What a fit must pass to be stored: split R-hat at most `r_hat_max`, effective sample size at least `ess_min`,
     at most `max_divergences` divergent transitions. Every bound decides whether a fit is used, so every one is stated
-    where the caller is configured (consumer's stored ratings: 1.05, 100 and 0)."""
+    where the caller is configured (for example 1.05, 100 and 0)."""
 
     r_hat_max: float
     ess_min: float

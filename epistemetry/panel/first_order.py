@@ -18,7 +18,7 @@ relational one's:
 `lower_tail` is a second instrument readout beside the weights, for failures that show group by group: an
 instrument's per-group correlation with its reference, in Fisher z, against what its own level and the group predict
 (a two-way random-effects decomposition, its variance components by EM), in units of its bootstrapped sampling sd. It is good on ceilings and weak on uniform breakage, which its level
-absorbs (GeoffChurch/a benchmark, `results/two_way.md`): it is beside the weights, not a replacement for them.
+absorbs: it is beside the weights, not a replacement for them.
 
 numpy only.
 """
@@ -107,7 +107,7 @@ class TailStatistic(Protocol):
 @dataclass(frozen=True, kw_only=True)
 class SquaredExcess:
     """The mean over groups of max(-d - t, 0)^2: how far below, weighted by how far. It reads a few very low groups
-    strongly, so it is the sharper statistic where an instrument's failing groups are few and deep (on the bench's
+    strongly, so it is the sharper statistic where an instrument's failing groups are few and deep (on injected
     ceilings, SummEval 0.99 and WMT22 en-ru 0.83 at t = 0), and the less stable where a few cells have a small
     bootstrap variance (en-de 0.49)."""
 
@@ -117,7 +117,7 @@ class SquaredExcess:
 
 @dataclass(frozen=True, kw_only=True)
 class TailFraction:
-    """The fraction of groups with d < -t: how often below, whatever the depth. The steadier statistic (on the bench's
+    """The fraction of groups with d < -t: how often below, whatever the depth. The steadier statistic (on injected
     ceilings at t = 2: en-de 0.79, en-ru 0.78, SummEval 0.93), and the coarser where failures are few."""
 
     def suspicion(self, d: np.ndarray, *, threshold: float) -> np.ndarray:
@@ -220,7 +220,7 @@ def lower_tail(values: Float[np.ndarray, "F N C"], *, resamples: int, seed: int,
     instrument level, a group effect common to every instrument, and the instrument's own heterogeneity across
     groups, v the known sampling variance), the group effect its BLUP. An instrument's suspicion is `statistic` of its
     deviations beyond `threshold` sds below what its level and the group predict (`SquaredExcess`, `TailFraction`;
-    neither dominates on the bench, so both are offered and the choice is the caller's). A cell whose bootstrap
+    neither dominates where measured, so both are offered and the choice is the caller's). A cell whose bootstrap
     variance is undefined or at most `VARIANCE_FLOOR` (a group the instrument, or its reference, scores alike) is left
     out of the fit and the mean."""
     v = np.asarray(values, dtype=float)

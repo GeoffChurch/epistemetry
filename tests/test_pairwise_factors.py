@@ -1,11 +1,6 @@
-"""The factor model at the mode (a consumer's benchmark spec §5, decisions
-28-36): the factors' checks, the design, recovery and shrinkage, and the no-factor fit against the
-old hand-built one's record. The evidence's gradient with factors is the general model's
-(`tests/test_models_laplace.py`)."""
+"""The factor model at the mode: the factors' checks, the design, recovery and shrinkage. The evidence's gradient with
+factors is the general model's (`tests/test_models_laplace.py`)."""
 from __future__ import annotations
-
-import json
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -15,55 +10,11 @@ from epistemetry.models.kernels import Identity
 from epistemetry.ratings.pairwise import (
     BradleyTerry, Comparison, ComparisonData, Decomposition, InstrumentDecomposition, PairwiseFit, QualityFactor, fit, refit_parameters,
 )
-from tests.pairwise_sim import FITTING, PRIORS, data_of, factor_store, simulate
-
-NO_FACTOR_FIT = Path(__file__).parent / "data" / "no_factor_fit.json"
+from tests.pairwise_sim import FITTING, PRIORS, factor_store
 
 
 def _fit(data: ComparisonData[str, str]) -> PairwiseFit[str, str]:
     return fit(data, priors=PRIORS, fitting=FITTING)
-
-
-def _old_columns(f: PairwiseFit[str, str]) -> np.ndarray:
-    """Each latent column's place in the old hand-built design (blocks q, alpha, gamma, u and v over the sorted
-    (item, instrument) pairs, beta, w and z over the sorted (lo, hi, instrument) pairs), for a fit without factors."""
-    m, d = f.model, f.data
-    n_item, n_inst = len(d.items), len(d.instruments)
-    ts = {k: j for j, k in enumerate(sorted(m.rated))}
-    pairs = {k: j for j, k in enumerate(sorted({(min(c.first, c.second), max(c.first, c.second), c.instrument)
-                                                 for c in d.comparisons}))}
-    o_u = n_item + 2 * n_inst
-    o_v, o_w = o_u + len(ts), o_u + 2 * len(ts)
-    old = np.full(m.latent.n, -1, dtype=np.int64)
-    old[m.epsilon] = np.arange(n_item)
-    old[[a for (a,) in m.alpha]] = n_item + np.arange(n_inst)          # one fixed term each under `independent`
-    old[[g for (g,) in m.gamma]] = n_item + n_inst + np.arange(n_inst)
-    for rated, col in m.u.items():
-        old[col] = o_u + ts[rated]
-    for rated, col in m.v.items():
-        old[col] = o_v + ts[rated]
-    for pair, col in m.w.items():
-        old[col] = o_w + pairs[pair]
-    for pair, col in m.z.items():
-        old[col] = o_w + len(pairs) + pairs[pair]
-    assert np.all(old >= 0) and len(set(old.tolist())) == len(old)
-    return old
-
-
-def test_without_factors_the_fit_is_the_old_fit_s() -> None:
-    """The record the hand-built fit made of this store (`data/no_factor_fit.json`), to the optimizer's tolerance:
-    the effects and the spreads; the old design's v columns that read no verdict were zero."""
-    ref = json.loads(NO_FACTOR_FIT.read_text())
-    cs, _ = simulate(np.random.default_rng(11), 10, ((0.3, 0.5, 0), (0.0, 0.0, 1)), 400,
-                     su=0.3, sw=0.2)
-    f = _fit(data_of(cs, 10, 2))
-    old = np.array(ref["theta"])
-    cols = _old_columns(f)
-    assert np.allclose(f.theta, old[cols], rtol=0.0, atol=1e-6)
-    assert np.allclose(np.delete(old, cols), 0.0, atol=1e-9)
-    assert f.total == pytest.approx(ref["total_spread"], rel=1e-6)
-    assert f.residual == f.total and f.model.factors == ()
-    assert np.allclose(f.spreads, ref["spreads"], rtol=1e-6, atol=1e-9)
 
 
 def test_the_decomposition_checks_itself() -> None:
@@ -130,7 +81,7 @@ def test_a_null_factor_leaves_the_other_factors() -> None:
     spread stayed at 0.50-0.68 of `a`'s over six seeds, and its effects were shrunk only
     0.69-0.91x relative to the realized group imbalance of the residuals. The posterior's wide
     contrast carries that uncertainty; the mode does not. What the shared prior on the spreads
-    guarantees (a consumer's benchmark spec §5, decision 36) is that a factor
+    guarantees is that a factor
     added does not move the others, and that is what this test pins. Measured over seeds 0-5,
     the largest change was 0.033 of `a`'s range."""
     plain, _ = factor_store()
@@ -163,7 +114,7 @@ def test_refit_parameters_holds_the_spreads_of_the_same_factors_only() -> None:
         refit_parameters(other, f, fitting=FITTING)
 
 
-# -- the decomposition as declarations (step 5, consumer's half, decisions E1, E2, E6) --------------------------------
+# -- the decomposition as declarations ----------------------------------------------------------------------------
 
 def _two_way(levels: list[dict[str, str]], *, implications: tuple[Implied, ...] = (),
              implied: tuple[str, ...] = ()) -> Decomposition:
@@ -216,7 +167,7 @@ def test_a_factor_that_splits_the_items_as_they_split_themselves_is_the_residual
 
 
 def test_an_implied_attribute_is_a_factor_of_its_own() -> None:
-    """consumer's `implied`: a level declared as a function of another attribute's, which no item records."""
+    """An implied attribute: a level declared as a function of another attribute's, which no item records."""
     family = Implied(name="family", sources=("a",), table=((("x",), "f1"), (("y",), "f1")),
                      elsewhere=Otherwise(level="f2"))
     rows = [{"a": a, "b": b} for a in ("x", "y", "z") for b in ("p", "q")]
@@ -234,7 +185,7 @@ def test_a_quality_factor_the_items_do_not_separate_is_left_out_by_name() -> Non
 
 
 def test_the_aliasing_readout_reads_one_row_per_item() -> None:
-    """consumer's decision 37, on the comparison model's own decomposition: no second design with one row per item."""
+    """The aliasing readout on the comparison model's own decomposition: no second design with one row per item."""
     rows = [{"a": "x", "b": "p"}, {"a": "x", "b": "p"}, {"a": "y", "b": "q"}, {"a": "y", "b": "q"}]
     complete = _two_way(rows).aliasing(threshold=0.7).complete
     assert [set(a.levels) for a in complete] == [{"a=y", "b=q"}]

@@ -1,4 +1,4 @@
-"""The factor model sampled (a consumer's benchmark spec §5, decisions 28-36)."""
+"""The factor model sampled."""
 from __future__ import annotations
 
 import itertools

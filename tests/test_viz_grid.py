@@ -1,5 +1,5 @@
 """Grids: rank probabilities from joint draws (`Ranks`) and observed against predicted by cell (`Residuals`), their
-table, figure and verb (docs/superpowers/specs/2026-11-08-categories-pit-and-grids.md §3, §7)."""
+table, figure and verb."""
 from __future__ import annotations
 
 import csv

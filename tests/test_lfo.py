@@ -1,5 +1,5 @@
-"""`ratings.lfo.forecasts`: one-step-ahead forecasts of a held-out sequence, from weighted draws or from a refit
-(docs/superpowers/specs/2026-11-09-psis-lfo.md §6), on simulated tournament stores."""
+"""`ratings.lfo.forecasts`: one-step-ahead forecasts of a held-out sequence, from weighted draws or from a refit, on
+simulated tournament stores."""
 from __future__ import annotations
 
 import math
@@ -53,7 +53,7 @@ def _store(seed: int, *, new: bool, held: int, calls: int = 20) -> Tournaments:
 
 
 class Fits:
-    """A caller's fit, as a consumer would pass it: `sample_gated` at stated settings, each fit kept by its
+    """A caller's fit: `sample_gated` at stated settings, each fit kept by its
     digest, and every one asked for listed in order."""
 
     def __init__(self, sampling: Sampling, gate: Gate) -> None:
@@ -110,7 +110,7 @@ def test_refitting_always_is_sample_gated_on_each_prefix_then_predict_bit_for_bi
 
 def _weighted(post: Posterior[str, str], t: Tournaments, calls: Sequence[Comparison], new: dict[str, dict[str, str]]
               ) -> list[tuple[float, float | None, float]]:
-    """The spec's §2 written out for one fit: each of `calls`' forecast (p, k-hat, effective draws) from `post`'s
+    """The method written out for one fit: each of `calls`' forecast (p, k-hat, effective draws) from `post`'s
     draws, weighted by the likelihood of the verdicts before it among `calls` and Pareto-smoothed; the first is the
     fit's own."""
     win = post.win_draws([_candidate(t.data, c) for c in calls], np.random.default_rng(int(post.digest[8:16], 16)),
@@ -254,7 +254,7 @@ def test_the_approximate_forecasts_agree_with_refitting_every_prefix(new: bool) 
     call by call. Two exact fits of one prefix would differ by Monte Carlo error alone, about 0.01 in p at 2,000 draws;
     a weighted forecast at k-hat near 0.7 rests on fifty to a hundred effective draws, several times that. The bounds
     are two to three times what experiments/psis_lfo.py measured at 4,000 draws over four seeds of each shape (largest
-    gap 0.056, mean 0.009, log-loss within 0.006 a call; the spec's "Decided in the build")."""
+    gap 0.056, mean 0.009, log-loss within 0.006 a call)."""
     t = _store(0, new=new, held=20)
     fit = Fits(MIXED, GATE)
     exact = forecasts(t.data, t.held_out, fit=fit, refit=Always())

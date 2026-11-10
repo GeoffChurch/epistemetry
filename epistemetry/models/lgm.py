@@ -1,5 +1,4 @@
-"""The design declarations compile to over a caller's units, and its aliasing readout (the latent-model spec, §1,
-§2.3, §2.4, §2.6).
+"""The design declarations compile to over a caller's units, and its aliasing readout.
 
 A unit is one observation (a run, a verdict). A factor reads rows: a plain factor its observation's own row, a
 composed one (`declarations.Composed`) the rows it names, each a member's levels joined with the observation's own or
@@ -8,13 +7,13 @@ factor at one level, scaled by the spread its group names, or not at all where t
 absent under `NotApplicable`); the observation's reading is its rows' readings summed with their weights
 (`CompiledFactor.observed`). The exact Gaussian Strategy reads plain factors only.
 
-**Centering** (E10): a factor declared `Orthogonal` has its effects constrained to average to zero over each of its
+**Centering**: a factor declared `Orthogonal` has its effects constrained to average to zero over each of its
 constituents' levels, its correlation over its levels gain times Pi (`declarations.Projection`), set once the factors
 are compiled; a `Raw` one has none.
 
-**The drop rule** (§2.3), applied once per compilation:
+**The drop rule**, applied once per compilation:
 - an ordered part at one level among the units the factor applies to drops out of the factor's tuple, not the
-  factor (on a design at one V, consumer's factors keep their curves over size); a shifted part's level is its
+  factor (on a design at one V, the factors keep their curves over size); a shifted part's level is its
   coordinate in its group, since the groups' offsets move them apart;
 - a factor whose units fall into fewer than two classes is left out, a unit the factor does not apply to counting as
   a class of its own (a depth of the arm tree with one applicable arm still adds its shift to that arm), and so is an
@@ -22,17 +21,17 @@ are compiled; a `Raw` one has none.
 - factors with one structure (the partition, kernels, spread grouping and correlation, `_signature`) whose sum is again a factor
   of that structure (`_sums_to_one`: no covariance between spread groups) are merged into one compiled factor, the first main factor among them or else the first declared, which carries the others' names
   (`CompiledFactor.merged`): the comparisons see only their sum, so kept apart they would take a share of the spread
-  each and leave the sampler a ridge between them (consumer's `concept.draws:topic`, which was `topic`). One share per
-  merged factor, not one per name, so a field recording the same split again moves nothing. The merge is computed
-  per compilation, so factors that split later units differently are separate there. `Design.structure` names what
-  was kept, merged and left out; the aliasing readout still reads every merged main factor.
+  each and leave the sampler a ridge between them (a field that records an item's topic under a second name). One share
+  per merged factor, not one per name, so a field recording the same split again moves nothing. The merge is computed
+  per compilation, so factors that split later units differently are separate there. `Design.structure` names what was
+  kept, merged and left out; the aliasing readout still reads every merged main factor.
 
-**Aliasing** (§2.4, consumer's decision 37) is read from the compiled design alone, before any data are spent, over
+**Aliasing** is read from the compiled design alone, before any data are spent, over
 its main categorical factors: complete aliases are the null space of an intercept and the level indicators, one per
 free column of its reduced row echelon form; partial ones are indicators of different factors correlating beyond a
 threshold the caller states.
 
-**The exact Gaussian Strategy** (§5, step 2): identity link and Gaussian sampling, its variance a Strategy
+**The exact Gaussian Strategy**: identity link and Gaussian sampling, its variance a Strategy
 (`likelihoods`). The marginal covariance over the observations is N + U C U^T: the carried factors as latent cells
 (units reading every carried factor at one level and spread share a cell), the normal-prior fixed columns as latent
 effects, and in N the noise and the factors a `Folding` Strategy folds, block-diagonal by the groups they relate.
@@ -42,7 +41,7 @@ hyperparameters under a normal prior, and the model's `hyperpriors` (`hyperprior
 spreads' exchangeable log-normal) state priors over others; their log density with the offsets'
 (`ExactGaussian.log_prior`) is what the fit adds to the restricted log-likelihood and reports apart from it.
 
-**The exact gradient** (docs/superpowers/specs/2026-11-09-reml-exact-gradient.md). With
+**The exact gradient.** With
 P = Sigma^-1 - Sigma^-1 X (X^T Sigma^-1 X)^-1 X^T Sigma^-1, the restricted log-likelihood's derivative in a
 hyperparameter t is -1/2 tr(P dSigma/dt) + 1/2 (P y)^T (dSigma/dt) (P y), so it is the inner product of dSigma/dt with
 Q = -1/2 P + 1/2 (P y)(P y)^T, read where dSigma/dt is not zero: between the latent cells for a carried factor
@@ -243,7 +242,7 @@ class CompiledFactor:
     spreads: tuple[str, ...]                     #: the spreads its units are scaled by
     spread_of: Int[np.ndarray, "n"]              #: each row's spread in `spreads`, -1 where it does not apply
     signed: bool                                 #: its spreads are loadings (`declarations.Loading`), of either sign
-    scale: Scale | Unscaled                      #: the spread's weight per unit (spec §1)
+    scale: Scale | Unscaled                      #: the spread's weight per unit
     scale_at: Float[np.ndarray, "S"]             #: the distinct coordinates the scale reads
     scale_of: Int[np.ndarray, "n"]               #: each row's in `scale_at`, -1 where it does not apply
     composition: Own | Readings                  #: how its rows make the observations' readings
@@ -691,7 +690,7 @@ class Design:
         reads = [c.composition.key() for c in compiled]
         compiled = [_centered(k, declarations.factors, compiled, reads, resolved) for k in range(len(compiled))]
         # Fewer than two classes separates nothing; nor does an orthogonal factor with no direction beyond its
-        # constituents (Pi of rank 0, E10).
+        # constituents (Pi of rank 0).
         separating = [c for c in compiled if len(set(_canonical([int(k) for k in c.level_of]))) >= 2
                       and (c.projection is None or c.projection.rank > 0.5)]
         left_out = tuple(c.name for c in compiled if not any(c is s for s in separating))
@@ -816,7 +815,7 @@ class Design:
         return Aliasing(complete=tuple(complete), partial=tuple(partial))
 
 
-# -- the exact Gaussian Strategy (§5) ---------------------------------------------------------------------------------
+# -- the exact Gaussian Strategy --------------------------------------------------------------------------------------
 
 def _reference_theta(factors: Sequence[CompiledFactor]) -> dict[str, float]:
     """Every hyperparameter at 1 and every offset at 0, its prior mean (the coordinates as declared): where a
@@ -840,8 +839,8 @@ def _cells(factors: Sequence[CompiledFactor], observed: Int[np.ndarray, "m"]) ->
 def _unique_rows(key: Int[np.ndarray, "m k"]) -> tuple[Int[np.ndarray, "c"], Int[np.ndarray, "m"]]:
     """`np.unique(key, axis=0, return_index=True, return_inverse=True)`'s index and inverse, by a stable lexsort: the
     distinct rows in lexicographic order, each one's first occurrence, and every row's place among them. numpy's
-    row-unique sorts the rows as structured records, which made `FoldCheapest`'s search most of a round of consumer's
-    grid executor (16 s of 20, over 963 foldings of 5523 observations)."""
+    row-unique sorts the rows as structured records, which made `FoldCheapest`'s search most of a fitting round
+    (16 s of 20, over 963 foldings of 5523 observations)."""
     order = np.lexsort(key.T[::-1])                     # stable: equal rows keep their order, so the first comes first
     ranked = key[order]
     starts = np.ones(len(order), dtype=bool)
@@ -934,7 +933,7 @@ def _fold_cost(fold: frozenset[str], *, factors: tuple[CompiledFactor, ...], obs
 class Folding(Protocol):
     def folded(self, factors: Sequence[CompiledFactor], observed: Int[np.ndarray, "m"]) -> frozenset[str]:
         """The factors to fold into the noise; every other is carried as latent cells. The results are identical
-        either way (spec §5), so this is cost alone."""
+        either way, so this is cost alone."""
         ...
 
 
@@ -1093,7 +1092,7 @@ def _root(c: np.ndarray) -> np.ndarray:
 
 @dataclass(frozen=True, eq=False, kw_only=True)
 class ExactGaussian:
-    """The exact Gaussian Strategy (spec §5): identity link, Gaussian sampling with a variance Strategy (§3), over a
+    """The exact Gaussian Strategy: identity link, Gaussian sampling with a variance Strategy, over a
     compiled design whose `observed` units carry responses `y`. Its marginal covariance is
     Sigma = N + U C U^T: the carried factors as latent cells (U's one-hot part, C their covariance) and the normal-prior
     fixed columns as latent effects (U's other part, C their prior variance), and in N the noise and the folded factors,
@@ -1246,8 +1245,8 @@ class ExactGaussian:
     def _cell_covariance(self, dt: Mapping[str, float]) -> Float[np.ndarray, "c c"]:
         """The carried factors' covariance between the latent cells: the sum, in `carried`'s order, of each factor's
         `cross` at the cells' representatives, each added at its cell pairs alone (`_CellPairs`), which is the same
-        sum bit for bit at a fraction of the work (consumer's 33 carried factors over 1848 cells relate 7% of the
-        pairs)."""
+        sum bit for bit at a fraction of the work (33 carried factors over 1848 cells relate 7% of the pairs, in one
+        case)."""
         n_cells = len(self.representative)
         k_cells = np.zeros((n_cells, n_cells))
         entries = k_cells.reshape(-1)
@@ -1301,7 +1300,7 @@ class ExactGaussian:
         """The restricted log-likelihood with the flat-prior columns integrated out,
         -1/2 [(m - p) log 2 pi + log |Sigma| + log |X^T Sigma^-1 X| + r^T Sigma^-1 r] at the GLS estimate, plus the
         noise's `bound` (0 for Gaussian noise; a mixture's at its responsibilities, which makes the sum the restricted
-        evidence lower bound). (consumer's `_reml` omits the (p/2) log 2 pi.)"""
+        evidence lower bound)."""
         return self._restricted(theta).value
 
     def _restricted(self, theta: Mapping[str, float]) -> _Restricted:

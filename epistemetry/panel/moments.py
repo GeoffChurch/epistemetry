@@ -1,17 +1,11 @@
 """Shared numeric primitives for the Scorer basis: median/MAD standardization, continuous frame
-reliability, and reliability-weighted quantiles/medians. `robust_z`/`frame_reliability` relocated
-VERBATIM from the former consumer/relational.py (lines ~23-70); `weighted_quantile`/`weighted_median`
-were relocated then vectorized to a last-axis rank-agnostic form in P2.1. Both residual.py and verdict.py
-import from here, resolving frame_reliability's former dual-home (Task 1.2 of
-a consumer's docs/superpowers/specs/2026-07-04-kernelcore-refactor-design.md, in the consumer repo). Only
-numpy is imported here.
+reliability, and reliability-weighted quantiles/medians (`weighted_quantile`/`weighted_median`, in a
+last-axis rank-agnostic form). Both residual.py and verdict.py import from here. Only numpy is imported here.
 
-`robust_z` gained an optional `floor_axis` parameter (default None, byte-identical to the original
-global-flatten contract) alongside residual.py's relational generator being made rank-polymorphic
-over leading batch axes: two_way_spike (its only caller) needs the degenerate-row/column floor
-scoped PER PANEL rather than globally across an entire batch, or one panel's scale leaks into
-another's floor -- see robust_z's own docstring and epistemetry/tests/test_residual.py's
-relational_anomaly batch test.
+`robust_z` has an optional `floor_axis` parameter (default None: the global-flatten contract), since residual.py's
+relational generator is rank-polymorphic over leading batch axes: two_way_spike (its only caller) needs the
+degenerate-row/column floor scoped PER PANEL rather than globally across an entire batch, or one panel's scale leaks
+into another's floor -- see robust_z's own docstring and tests/test_residual.py's relational_anomaly batch test.
 """
 from __future__ import annotations
 
