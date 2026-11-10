@@ -101,7 +101,7 @@ def _exact(noise: GaussianMixture | VarianceFunction | KnownVariance, *, folding
     rows = OBSERVED_ROWS + TARGET_ROWS
     design = Design.of(_declarations(draw=True, normal=False), _units(rows, normal=False))
     y = np.random.default_rng(3).normal(0.4, 0.2, M)
-    return (ExactGaussian.of(design=design, observed=np.arange(M), y=y, noise=noise, folding=folding),
+    return (ExactGaussian.of(design=design, observed=np.arange(M), y=y, noise=noise, folding=folding, hyperpriors=()),
             np.arange(M, len(rows)))
 
 
@@ -263,7 +263,7 @@ def test_the_bound_stays_below_the_exact_evidence_and_e_steps_close_the_gap(kind
     exact = noise.log_predictive(nt, y=y, mean=np.full(8, 0.4), cov=latent)
     bounds = []
     for _ in range(6):
-        model = ExactGaussian.of(design=design, observed=np.arange(8), y=y, noise=noise, folding=CarryAll())
+        model = ExactGaussian.of(design=design, observed=np.arange(8), y=y, noise=noise, folding=CarryAll(), hyperpriors=())
         bounds.append(model.log_likelihood(theta, beta=beta))
         m, cov = model.posterior(theta, beta=beta, targets=model.observed)
         noise = noise.updated(nt, y=y, mean=m, var=np.diag(cov).copy())

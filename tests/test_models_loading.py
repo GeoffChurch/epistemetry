@@ -94,7 +94,7 @@ def test_the_exact_path_over_a_signed_loading_matches_the_dense_restricted_likel
     y = rng.normal(size=m)
     noise = rng.uniform(0.2, 0.6, m)
     model = ExactGaussian.of(design=design, observed=np.arange(m), y=y, noise=KnownVariance(values=noise),
-                             folding=folding)
+                             folding=folding, hyperpriors=())
     sigma = design.covariance(theta) + np.diag(noise)
     x = design.fixed.x
     si = np.linalg.inv(sigma)

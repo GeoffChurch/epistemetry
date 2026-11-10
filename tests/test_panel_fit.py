@@ -194,7 +194,7 @@ def test_the_restricted_likelihood_and_posterior_are_the_exact_gaussian_strategy
     model = ExactGaussian.of(design=Design.of(d, units), observed=np.arange(len(units)),
                              y=panel.y[cells[:, 0], cells[:, 1]], noise=KnownVariance(values=1 / w[cells[:, 0],
                                                                                                    cells[:, 1]]),
-                             folding=CarryAll())
+                             folding=CarryAll(), hyperpriors=())
     theta = _theta(st.loadings)
     assert model.restricted(theta) == pytest.approx(post.restricted, rel=1e-11)
     beta = model.gls(theta)
@@ -230,7 +230,7 @@ def test_the_mixture_s_bound_is_the_gaussian_mixture_s_through_the_exact_strateg
                               function=_components, jacobian=lambda theta, cov: {},
                               responsibilities=np.column_stack([1 - r, r]))
     model = ExactGaussian.of(design=Design.of(d, units), observed=np.arange(len(units)), y=panel.y[f, i],
-                             noise=mixture, folding=CarryAll())
+                             noise=mixture, folding=CarryAll(), hyperpriors=())
     assert model.restricted(_theta(st.loadings)) == pytest.approx(ours, rel=1e-11)
 
 
@@ -296,7 +296,7 @@ def test_the_em_s_mode_is_fit_reml_s() -> None:
                              jacobian=lambda th, cov: {f"s{f}": 2 * th[f"s{f}"] * (cov["instrument"] == f)
                                                        for f in range(4)})
     model = ExactGaussian.of(design=Design.of(d, units), observed=np.arange(len(units)),
-                             y=panel.scores[cells[:, 0], cells[:, 1]], noise=noise, folding=CarryAll())
+                             y=panel.scores[cells[:, 0], cells[:, 1]], noise=noise, folding=CarryAll(), hyperpriors=())
     names = model.hyperparameters
     spread = {f"l0[{f}]": float(panel.scale[f]) for f in range(4)} | {f"s{f}": float(panel.scale[f]) for f in range(4)}
     start = {h: 0.5 * spread[h] for h in names}

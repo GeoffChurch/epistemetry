@@ -125,7 +125,7 @@ def test_the_design_declares_each_group_s_offset_and_the_prior_sd() -> None:
 def _model(design: Design, observed: np.ndarray, *, folding: CarryAll | FoldCheapest) -> ExactGaussian:
     y = np.random.default_rng(3).normal(0.4, 0.2, len(observed))
     noise = KnownVariance(values=np.random.default_rng(5).uniform(0.001, 0.004, len(observed)))
-    return ExactGaussian.of(design=design, observed=observed, y=y, noise=noise, folding=folding)
+    return ExactGaussian.of(design=design, observed=observed, y=y, noise=noise, folding=folding, hyperpriors=())
 
 
 def _dense_reml(model: ExactGaussian, theta: Mapping[str, float]) -> float:
@@ -217,7 +217,7 @@ def _curves() -> ExactGaussian:
     noise = np.full(len(rows), 0.01 ** 2)
     y = 0.4 + truth + np.random.default_rng(11).normal(0.0, 0.01, len(rows))
     return ExactGaussian.of(design=Design.of(d, units(rows)), observed=np.arange(len(rows)), y=y,
-                            noise=KnownVariance(values=noise), folding=FoldCheapest())
+                            noise=KnownVariance(values=noise), folding=FoldCheapest(), hyperpriors=())
 
 
 def test_the_fit_recovers_a_planted_shift() -> None:

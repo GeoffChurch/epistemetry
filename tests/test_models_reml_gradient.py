@@ -29,8 +29,9 @@ from epistemetry.models.declarations import (
 )
 from epistemetry.models.kernels import Exponential, FinitePoolNesting, Identity, Log2, SquaredExponential
 from epistemetry.models.lgm import (
-    CarryAll, CompiledFactor, Design, ExactGaussian, FoldCheapest, LogPrior, RestrictedGradient, fit_reml,
+    CarryAll, CompiledFactor, Design, ExactGaussian, FoldCheapest, RestrictedGradient, fit_reml,
 )
+from epistemetry.models.hyperpriors import LogPrior
 from epistemetry.models.likelihoods import Components, GaussianMixture, KnownVariance, VarianceFunction
 from tests import conftest
 from tests import test_models_exact as exact
@@ -149,7 +150,8 @@ def test_loadings_of_either_sign(folding: CarryAll | FoldCheapest) -> None:
                        loading._units())
     rng = np.random.default_rng(5)
     model = ExactGaussian.of(design=design, observed=np.arange(design.units), y=rng.normal(size=design.units),
-                             noise=KnownVariance(values=rng.uniform(0.2, 0.6, design.units)), folding=folding)
+                             noise=KnownVariance(values=rng.uniform(0.2, 0.6, design.units)), folding=folding,
+                              hyperpriors=())
     assert_gradient(model, theta, log_scale=frozenset())
 
 
@@ -168,7 +170,7 @@ def test_an_orthogonal_factor_and_no_fixed_columns(folding: CarryAll | orthogona
     n = len(rows)
     model = ExactGaussian.of(design=d, observed=np.arange(n), y=np.random.default_rng(5).normal(0.0, 1.0, n),
                              noise=KnownVariance(values=np.random.default_rng(4).uniform(0.01, 0.05, n)),
-                             folding=folding)
+                             folding=folding, hyperpriors=())
     assert not len(model.flat)
     assert_gradient(model, theta, log_scale=positive(theta))
 
@@ -211,7 +213,7 @@ def _nested_draws(folding: CarryAll | exact._FoldTheDraw) -> ExactGaussian:
     return ExactGaussian.of(design=Design.of(d, offsets.units(rows)), observed=np.arange(len(rows)),
                             y=np.random.default_rng(3).normal(0.4, 0.2, len(rows)),
                             noise=KnownVariance(values=np.random.default_rng(5).uniform(0.001, 0.004, len(rows))),
-                            folding=folding)
+                            folding=folding, hyperpriors=())
 
 
 @pytest.mark.parametrize("folding", [CarryAll(), exact._FoldTheDraw()], ids=["carried", "folded"])
@@ -322,7 +324,8 @@ def test_a_spread_at_zero_has_the_gradient_of_the_singular_prior() -> None:
                        loading._units())
     rng = np.random.default_rng(5)
     signed = ExactGaussian.of(design=design, observed=np.arange(design.units), y=rng.normal(size=design.units),
-                              noise=KnownVariance(values=rng.uniform(0.2, 0.6, design.units)), folding=CarryAll())
+                              noise=KnownVariance(values=rng.uniform(0.2, 0.6, design.units)), folding=CarryAll(),
+                               hyperpriors=())
     at_zero = {"lambda[a]": 0.7, "lambda[b]": 0.0, "lambda[c]": 0.2}
     assert_gradient(signed, at_zero, log_scale=frozenset())
     assert signed.restricted_gradient(at_zero).gradient["lambda[b]"] != 0.0
@@ -429,33 +432,39 @@ def test_the_fit_s_objective_is_flat_where_it_stops_inside_the_box() -> None:
     assert all(abs(likelihood[n] + prior[n]) < 1e-3 for n in start), (likelihood, prior)
 
 
-@dataclasses.dataclass(frozen=True, eq=False, kw_only=True)
-class _WithSpreadPrior(ExactGaussian):
-    """A consumer's model with a prior of its own on a spread (as consumer's `WithArmPrior` adds its pair spreads'): a
-    normal on its log, added to the offsets' prior with its gradient in the same return."""
+@dataclasses.dataclass(frozen=True, kw_only=True)
+class _NormalOnLog:
+    """A consumer's hyperprior of its own on one spread: a normal on its log."""
 
     spread: str
     at: float
     sd: float
 
+    @property
+    def hyperparameters(self) -> tuple[str, ...]:
+        return (self.spread,)
+
+    @property
+    def log_scale(self) -> frozenset[str]:
+        return frozenset({self.spread})
+
     def log_prior(self, theta: Mapping[str, float]) -> LogPrior:
-        base = super().log_prior(theta)
         z = (math.log(theta[self.spread]) - self.at) / self.sd
-        return LogPrior(value=base.value - 0.5 * z ** 2,
-                        gradient={**base.gradient,
-                                  self.spread: base.gradient[self.spread] - z / (self.sd * theta[self.spread])})
+        return LogPrior(value=-0.5 * z ** 2, gradient={self.spread: -z / (self.sd * theta[self.spread])})
+
+    def placed(self, theta: Mapping[str, float]) -> dict[str, float]:
+        return {} if self.spread in theta else {self.spread: math.exp(self.at)}
 
 
-def test_a_subclass_s_prior_is_maximized_with_its_gradient() -> None:
-    """The fit reads a subclass's `log_prior`, value and gradient: a tight prior holds its spread where a loose one
-    lets the likelihood take it, and the fit reports the prior's value."""
+def test_a_hyperprior_is_maximized_with_its_gradient() -> None:
+    """The fit reads a hyperprior's density and gradient through the model's `log_prior`: a tight prior holds its
+    spread where a loose one lets the likelihood take it, and the fit reports the prior's value."""
     base, _ = exact._simulated()
-    fields = {f.name: getattr(base, f.name) for f in dataclasses.fields(base)}
     start = {"arm_sd": 0.1, "venue_sd": 0.1, "interaction_sd": 0.1, "size_length": 1.0}
     lower = {"arm_sd": 1e-3, "venue_sd": 1e-3, "interaction_sd": 1e-4, "size_length": 0.3}
     upper = {"arm_sd": 2.0, "venue_sd": 2.0, "interaction_sd": 2.0, "size_length": 10.0}
     free = fit_reml(base, start=start, lower=lower, upper=upper, log_scale=frozenset(start), max_iterations=200)
-    held = _WithSpreadPrior(**fields, spread="arm_sd", at=math.log(1.0), sd=0.01)
+    held, _ = exact._simulated(hyperpriors=(_NormalOnLog(spread="arm_sd", at=math.log(1.0), sd=0.01),))
     assert_gradient(held, start, log_scale=frozenset(start))
     fit = fit_reml(held, start=start, lower=lower, upper=upper, log_scale=frozenset(start), max_iterations=200)
     assert fit.converged and fit.theta["arm_sd"] == pytest.approx(1.0, rel=0.05)
@@ -463,17 +472,15 @@ def test_a_subclass_s_prior_is_maximized_with_its_gradient() -> None:
     assert fit.log_prior == held.log_prior(fit.theta).value and fit.reml == held.restricted(fit.theta)
 
 
-@dataclasses.dataclass(frozen=True, eq=False, kw_only=True)
-class _WithHalfAGradient(ExactGaussian):
-    """A subclass whose prior's gradient leaves names out."""
+@dataclasses.dataclass(frozen=True, kw_only=True)
+class _HalfAGradient(_NormalOnLog):
+    """A hyperprior whose gradient names a hyperparameter it does not read."""
 
     def log_prior(self, theta: Mapping[str, float]) -> LogPrior:
-        return LogPrior(value=0.0, gradient={"arm_sd": 0.0})
+        return LogPrior(value=0.0, gradient={"venue_sd": 0.0})
 
 
-def test_the_fit_refuses_a_prior_gradient_that_does_not_name_every_hyperparameter() -> None:
-    base, truth = exact._simulated()
-    model = _WithHalfAGradient(**{f.name: getattr(base, f.name) for f in dataclasses.fields(base)})
-    with pytest.raises(ValueError, match="log prior's gradient must name exactly"):
-        fit_reml(model, start=truth, lower={k: 1e-3 for k in truth}, upper={k: 10.0 for k in truth},
-                 log_scale=frozenset(truth), max_iterations=5)
+def test_the_model_refuses_a_hyperprior_gradient_that_does_not_name_its_hyperparameters() -> None:
+    model, truth = exact._simulated(hyperpriors=(_HalfAGradient(spread="arm_sd", at=0.0, sd=1.0),))
+    with pytest.raises(ValueError, match="gradient must name exactly its hyperparameters"):
+        model.log_prior(truth)

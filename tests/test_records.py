@@ -26,7 +26,7 @@ from epistemetry.design.schedule import (STATEMENT_VERSION, Action, Admission, A
                                          FixedModel, Launch, Plan, Quote, Refusal, StartForecast, Statement,
                                          Underway, Use, Valued)
 from epistemetry.models import panel_fit
-from epistemetry.models import laplace, posterior
+from epistemetry.models import hyperpriors, laplace, posterior
 from epistemetry.models.laplace import Dense, EliminateSmallBlocks, Fitting, Newton, Optimizer
 from epistemetry.models import spread_priors
 from epistemetry.models.spread_priors import JointDivision, PenalizedComplexity, Pooled, SpreadGroup, Treatments
@@ -72,6 +72,7 @@ FITTING = Fitting(newton=Newton(tolerance=1e-20, max_iterations=100),
 
 #: One instance of every recordable configuration class, nested ones included.
 EXAMPLES: tuple[Recordable, ...] = (
+    hyperpriors.ExchangeableLogNormal(spreads=("pair_sd[blend&kernel]", "pair_sd[blend&stop]"), tau=1.0),
     StandardErrors(k=2.0),
     BestArm(), ThreeWay(margin=0.5), LevelSet(threshold=-0.1), AdoptKeepAsk(low=0.01, high=0.1), STAKE,
     Priced(target=ThreeWay(margin=0.5), price=3e-5),
@@ -328,7 +329,7 @@ def _dataclasses(module: ModuleType) -> set[type]:
 
 
 @pytest.mark.parametrize("module", [decide, escalate, replay, schedule, screen, spread_priors, pairwise, laplace,
-                                    posterior, lfo],
+                                    posterior, lfo, hyperpriors],
                          ids=lambda m: m.__name__)
 def test_every_configuration_class_is_recordable_with_an_example(module: ModuleType) -> None:
     """Each dataclass is classed here, so a new one is a decision: configuration (recordable, with an example above),

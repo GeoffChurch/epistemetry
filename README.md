@@ -17,7 +17,7 @@ refactor.
 | part | the question | modules | needs | used by |
 |---|---|---|---|---|
 | [`panel`](#panel-many-instruments-one-verdict) | which items are anomalous, how much competent attention was on each, and did the competent instruments disagree? | `residual`, `first_order`, `scope`, `spectral`, `coherence`, `anchor`, `opinion`, `aggregate`, `verdict`, `redundancy`, `moments` | numpy | `a consumer`, `a consumer` |
-| [`models`](#models-latent-gaussian-models-over-declared-factors) | what is a result made of, which of its causes can the data separate, and how do its parts covary? | `declarations`, `kernels`, `lgm`, `likelihoods`, `panel_fit` | numpy (scipy from its inference Strategies on; jax, the `jax` extra, to sample `panel_fit`'s posterior) | `a consumer`, `a consumer` (both to come) |
+| [`models`](#models-latent-gaussian-models-over-declared-factors) | what is a result made of, which of its causes can the data separate, and how do its parts covary? | `declarations`, `kernels`, `lgm`, `hyperpriors`, `likelihoods`, `panel_fit` | numpy (scipy from its inference Strategies on; jax, the `jax` extra, to sample `panel_fit`'s posterior) | `a consumer`, `a consumer` (both to come) |
 | [`ratings`](#ratings-items-judged-in-pairs) | which item wins, net of each judge's biases, how sure is that, and which comparison should be made next? | `pairwise`, `posterior`, `selection`, `candidate` | scipy | `a consumer` |
 | [`design`](#design-what-to-measure-next-and-when-to-stop) | which action is worth its cost, how to fill parallel capacity, which way to run it against which resources, when to stop, and what can be claimed afterwards? | `decide`, `calibrate`, `adaptive`, `screen`, `replay`, `schedule` | numpy | `a consumer` |
 | [`viz`](#viz-a-beliefs-slice-drawn) | what does the model believe at each cell of a figure, how sure is it, and where does it lean on borrowing rather than measurement? were its forecasts right? | `slice`, `forecast`, `grid`, `readings`, `marks`, `compose`, `tabular`, `style`, `html`, `mpl`, `spec`, `cli` | numpy (matplotlib and pyyaml under the `viz` extra) | `a consumer` (to come) |
@@ -256,21 +256,29 @@ instance with inference of its own, the fitted panel model (`panel_fit`).
   the tied components' effective variance and adds the noise's `bound`, the sum the evidence lower bound, and
   `updated` is the E-step. Every noise gives the exact density of observations whose latent is N(mean, cov)
   (`log_predictive`) and the CDF of their mean (`mean_cdf`), what a held-out check scores.
-- `lgm.ExactGaussian.of(design=, observed=, y=, noise=, folding=)`: the exact Gaussian Strategy. Its restricted
-  log-likelihood (`restricted`, the flat-prior columns restricted out), `gls`, `log_likelihood` and the posterior at
-  any units (`posterior`) are computed through Woodbury over latent cells, with the factors a `Folding` Strategy picks
+- `lgm.ExactGaussian.of(design=, observed=, y=, noise=, folding=, hyperpriors=)`: the exact Gaussian Strategy. Its
+  restricted log-likelihood (`restricted`, the flat-prior columns restricted out), `gls`, `log_likelihood` and the
+  posterior at any units (`posterior`) are computed through Woodbury over latent cells, with the factors a `Folding` Strategy picks
   folded into block-diagonal noise (`FoldCheapest`: the cheapest structure, the seed draws in practice; `CarryAll`);
-  the numbers are the same either way. `fit_reml` maximizes the restricted log-likelihood plus the offsets' log prior
-  (`log_prior`, 0 without a shifted part) within bounds, and reports the two apart (`RemlFit.reml`, `.log_prior`);
+  the numbers are the same either way. `fit_reml` maximizes the restricted log-likelihood plus the log prior
+  (`log_prior`: the offsets' and the `hyperpriors`') within bounds, and reports the two apart (`RemlFit.reml`,
+  `.log_prior`);
   under a mixture noise, `restricted` and `log_likelihood` are the evidence lower bound at its responsibilities.
   The search reads the exact gradient: `restricted_gradient` gives the value and its derivative in every
   hyperparameter from the one factorization (about two evaluations' cost whatever their number), and `log_prior`
-  returns a `LogPrior(value, gradient)`, so a subclass adding a prior term states its gradient with it. Every piece
+  returns a `LogPrior(value, gradient)`. Every piece
   with a hyperparameter gives its own derivative beside its value (`Kernel.pair_gradients`, `Scale.weight_gradient`,
   `NoiseVariance.variance_gradient` and `bound_gradient`; a `VarianceFunction` or `GaussianMixture` is declared with
   its `jacobian`). `fit_reml(progress=)`, a `Progress` (default `QUIET`), is told each
   L-BFGS-B iteration's objective and the time so far as it completes, the same fit bit for bit. Each carried factor is added to the latent cells' covariance only
   at the cell pairs it can relate (`Kernel.pairs`), the same sum bit for bit.
+- `hyperpriors`: priors over an exact model's hyperparameters that `fit_reml` maximizes with it, a Strategy
+  (`HyperPrior`: the names it reads, those whose density it states on their log, which the search must then move on
+  the log scale, and its `LogPrior`). `ExchangeableLogNormal(spreads=, tau=)` is a group of spreads'
+  (a consumer's per-pair interaction spreads): each log sd normal about a shared log scale at `tau`, the scale flat and integrated
+  out, so a common scale is the data's alone and a member the data barely measure is drawn toward the others.
+  `ExactGaussian.placed(theta)` completes a fit's theta for a model with members it has not seen, each at the
+  fitted members' geometric mean.
 
 - `spread_priors`: the spreads' priors as Strategies over named hyperparameters (`Treatments` of `JointDivision`,
   `PenalizedComplexity`, `Pooled`), each owning the coordinates its spreads are carried in, with its log density, every

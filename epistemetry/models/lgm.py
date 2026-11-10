@@ -38,8 +38,9 @@ threshold the caller states.
 effects, and in N the noise and the factors a `Folding` Strategy folds, block-diagonal by the groups they relate.
 Everything goes through Woodbury with the symmetric B = I + L^T U^T N^-1 U L (C = L L^T), the REML correction
 -1/2 log |X^T Sigma^-1 X| included; folding changes no number, only the cost. A shifted part's offsets are
-hyperparameters under a normal prior, whose log density (`ExactGaussian.log_prior`) the fit adds to the restricted
-log-likelihood and reports apart from it.
+hyperparameters under a normal prior, and the model's `hyperpriors` (`hyperpriors.HyperPrior`, a Strategy: a group of
+spreads' exchangeable log-normal) state priors over others; their log density with the offsets'
+(`ExactGaussian.log_prior`) is what the fit adds to the restricted log-likelihood and reports apart from it.
 
 **The exact gradient** (docs/superpowers/specs/2026-11-09-reml-exact-gradient.md). With
 P = Sigma^-1 - Sigma^-1 X (X^T Sigma^-1 X)^-1 X^T Sigma^-1, the restricted log-likelihood's derivative in a
@@ -65,6 +66,7 @@ import numpy as np
 import scipy.sparse as sp
 
 from epistemetry._shape import Float, Int
+from epistemetry.models.hyperpriors import HyperPrior, LogPrior
 from epistemetry.models.declarations import (
     ABSENT, Composed, Composite, Declarations, Factor, Flat, Itself, Loading, Member, Nesting, Normal, Observation,
     Orthogonal, Part, Projection, Raw, Scale, ScaledSpread, ShiftedPart,
@@ -1080,15 +1082,6 @@ class RestrictedGradient(NamedTuple):
     gradient: Mapping[str, float]
 
 
-class LogPrior(NamedTuple):
-    """`ExactGaussian.log_prior` at one theta: the log density and its derivative in every hyperparameter the model
-    names (zero for one the prior does not read). One return, so a subclass that adds a term to the value states that
-    term's gradient in the same place."""
-
-    value: float
-    gradient: Mapping[str, float]
-
-
 def _root(c: np.ndarray) -> np.ndarray:
     """L with L L^T = C: Cholesky, or for a singular C (a spread at zero) the symmetric square root."""
     try:
@@ -1123,10 +1116,13 @@ class ExactGaussian:
     normal: Int[np.ndarray, "q"]                 #: the normal-prior ones
     normal_sd: Float[np.ndarray, "q"]
     offsets: Mapping[str, str]                   #: each offset the observations read, sorted, and its prior sd
+    hyperpriors: tuple[HyperPrior, ...]          #: priors over hyperparameters, beside the offsets'
 
     @classmethod
     def of(cls, *, design: Design, observed: Int[np.ndarray, "_"], y: Float[np.ndarray, "_"], noise: NoiseVariance,
-           folding: Folding) -> ExactGaussian:
+           folding: Folding, hyperpriors: Sequence[HyperPrior]) -> ExactGaussian:
+        """`hyperpriors` each state a prior over hyperparameters the design or the noise declares, no two over the
+        same one, and none over an offset or an offsets' prior sd, which have theirs (() for none)."""
         composed = sorted(f.name for f in design.factors if not isinstance(f.composition, Own))
         if composed:
             raise ValueError(f"the exact Gaussian Strategy reads each observation's own row, and factors {composed} "
@@ -1147,6 +1143,17 @@ class ExactGaussian:
         shared = sorted(set(noise.hyperparameters) & set(design.hyperparameters))
         if shared:
             raise ValueError(f"the noise names hyperparameters the design declares: {shared}")
+        hyperpriors = tuple(hyperpriors)
+        held = [h for hp in hyperpriors for h in hp.hyperparameters]
+        twice = sorted({h for h in held if held.count(h) > 1})
+        if twice:
+            raise ValueError(f"two hyperpriors state a prior over {twice}")
+        undeclared = sorted(set(held) - set(design.hyperparameters) - set(noise.hyperparameters))
+        if undeclared:
+            raise ValueError(f"a hyperprior names {undeclared}, which neither the design nor the noise declares")
+        own = sorted(set(held) & {h for o, sd in design.offsets.items() for h in (o, sd)})
+        if own:
+            raise ValueError(f"a hyperprior names offsets or their prior sds {own}, which have their own prior")
         folded = folding.folded(design.factors, observed)
         unknown = sorted(folded - set(design.names))
         if unknown:
@@ -1169,7 +1176,8 @@ class ExactGaussian:
         return cls(design=design, observed=observed, y=y, noise=noise, folded=folded, carried=carried,
                    folding=folding_factors, cell_of=cell_of, representative=representative,
                    cell_pairs=tuple(_cell_pairs(f, representative) for f in carried), blocks=blocks,
-                   flat=flat, normal=normal, normal_sd=normal_sd, offsets=MappingProxyType(dict(sorted(read.items()))))
+                   flat=flat, normal=normal, normal_sd=normal_sd, offsets=MappingProxyType(dict(sorted(read.items()))),
+                   hyperpriors=hyperpriors)
 
     def __getstate__(self) -> dict[str, object]:
         """Its fields, `offsets` as a plain dict (a mapping proxy does not pickle): how a consumer saves a model or
@@ -1391,8 +1399,9 @@ class ExactGaussian:
         return RestrictedGradient(value=r.value, gradient=gradient)
 
     def log_prior(self, theta: Mapping[str, float]) -> LogPrior:
-        """The offsets' log prior density at `theta` and its gradient, what `fit_reml` adds to the restricted
-        log-likelihood: each offset the observations read is N(0, sd^2) at its prior sd, independently, so each adds
+        """The log prior density at `theta` and its gradient, what `fit_reml` adds to the restricted log-likelihood:
+        the offsets' and each of `hyperpriors`'. Each offset the observations read is N(0, sd^2) at its prior sd,
+        independently, so each adds
         -1/2 (d / sd)^2 - log sd - 1/2 log 2 pi (0 for a design with no shifted part), whose derivative is -d / sd^2
         in the offset and d^2 / sd^3 - 1 / sd in the sd. An offset no observation reads (a group only targets hold, a
         factor the drop rule left out) leaves the likelihood as it is, so integrating it out is exact and leaves it
@@ -1402,9 +1411,32 @@ class ExactGaussian:
         for offset, sd in self.offsets.items():
             gradient[offset] += -dt[offset] / dt[sd] ** 2
             gradient[sd] += dt[offset] ** 2 / dt[sd] ** 3 - 1.0 / dt[sd]
-        value = math.fsum(-0.5 * (dt[o] / dt[s]) ** 2 - math.log(dt[s]) - 0.5 * math.log(2 * math.pi)
-                          for o, s in self.offsets.items())
-        return LogPrior(value=value, gradient=gradient)
+        terms = [-0.5 * (dt[o] / dt[s]) ** 2 - math.log(dt[s]) - 0.5 * math.log(2 * math.pi)
+                 for o, s in self.offsets.items()]
+        for hp in self.hyperpriors:
+            stated = hp.log_prior(theta)
+            if set(stated.gradient) != set(hp.hyperparameters):
+                raise ValueError(f"a hyperprior's gradient must name exactly its hyperparameters "
+                                 f"{sorted(hp.hyperparameters)}, got {sorted(stated.gradient)}")
+            terms.append(stated.value)
+            for h, d in stated.gradient.items():
+                gradient[h] += d
+        return LogPrior(value=math.fsum(terms), gradient=gradient)
+
+    def placed(self, theta: Mapping[str, float]) -> dict[str, float]:
+        """`theta` (a fit's, of a model naming some of this one's hyperparameters) with each hyperparameter it does not
+        hold placed by the hyperprior over it (`HyperPrior.placed`): a spread of a group's member no fit has seen.
+        Every hyperparameter must then be held: one no hyperprior places has no value to take."""
+        extra = sorted(set(theta) - set(self.hyperparameters))
+        if extra:
+            raise ValueError(f"theta names {extra}, which this model does not declare")
+        out = dict(theta)
+        for hp in self.hyperpriors:
+            out |= hp.placed(theta)
+        missing = sorted(set(self.hyperparameters) - set(out))
+        if missing:
+            raise ValueError(f"theta does not hold {missing}, and no hyperprior places them")
+        return out
 
     def _beta(self, beta: Float[np.ndarray, "p"]) -> np.ndarray:
         beta = np.asarray(beta, dtype=np.float64)
@@ -1448,13 +1480,13 @@ class ExactGaussian:
 
 @dataclass(frozen=True, eq=False, kw_only=True)
 class RemlFit:
-    """A REML fit: the hyperparameters, the restricted log-likelihood and the offsets' log prior there (the search
+    """A REML fit: the hyperparameters, the restricted log-likelihood and the log prior there (the search
     maximized their sum), the flat columns' GLS estimate, and the optimizer's record. Not comparable with `==`: it
     holds an array."""
 
     theta: Mapping[str, float]
     reml: float
-    log_prior: float                             #: `ExactGaussian.log_prior`'s value at theta, 0 without a shifted part
+    log_prior: float                             #: `ExactGaussian.log_prior`'s value at theta
     beta: Float[np.ndarray, "p"]
     evaluations: int                             #: of the objective, each with its gradient
     converged: bool
@@ -1468,7 +1500,7 @@ class Progress(Protocol):
     holds, so it costs what it does and nothing more; it cannot change the fit."""
 
     def step(self, *, iteration: int, objective: float, elapsed: float) -> None:
-        """Iteration `iteration` (from 1) is complete: the objective (restricted log-likelihood plus the offsets' log
+        """Iteration `iteration` (from 1) is complete: the objective (restricted log-likelihood plus the log
         prior) at its iterate, and the seconds since the search began."""
         ...
 
@@ -1503,9 +1535,6 @@ class _Negative:
         except np.linalg.LinAlgError:
             return math.inf, np.zeros(len(x))
         prior = self.model.log_prior(theta)
-        if set(prior.gradient) != set(self.names):
-            raise ValueError(f"the log prior's gradient must name exactly the model's hyperparameters {self.names}, "
-                             f"got {sorted(prior.gradient)}")
         slope = np.array([(likelihood.gradient[h] + prior.gradient[h]) * (theta[h] if h in self.log_scale else 1.0)
                           for h in self.names], dtype=np.float64)
         return -(likelihood.value + prior.value), -slope
@@ -1536,10 +1565,11 @@ class _Told:
 def fit_reml(model: ExactGaussian, *, start: Mapping[str, float], lower: Mapping[str, float],
              upper: Mapping[str, float], log_scale: frozenset[str], max_iterations: int,
              progress: Progress = QUIET) -> RemlFit:
-    """Maximize the restricted log-likelihood plus the log prior (`ExactGaussian.log_prior`: the offsets', 0 for a
-    design with no shifted part) over every hyperparameter, by L-BFGS-B within [lower, upper] with the exact gradient
+    """Maximize the restricted log-likelihood plus the log prior (`ExactGaussian.log_prior`: the offsets' and the
+    hyperpriors') over every hyperparameter, by L-BFGS-B within [lower, upper] with the exact gradient
     (`ExactGaussian.restricted_gradient`, and the prior's own), the names in `log_scale` searched on the log of their
-    value. The start is clipped into the bounds.
+    value. The start is clipped into the bounds. A hyperprior that states its density on the log of a hyperparameter
+    (`HyperPrior.log_scale`) needs it in `log_scale`, so the density is in the coordinates the search maximizes over.
 
     The offsets' prior sds need a positive lower bound. Their mode is a joint one with the offsets, not a marginal
     one: with every offset at 0 the log prior is -G log sd + const over G offsets, unbounded as the sd falls, so the
@@ -1564,6 +1594,10 @@ def fit_reml(model: ExactGaussian, *, start: Mapping[str, float], lower: Mapping
     bad = sorted(h for h in log_scale if not lower[h] > 0)
     if bad:
         raise ValueError(f"a hyperparameter searched on the log scale needs a positive lower bound: {bad}")
+    linear = sorted({h for hp in model.hyperpriors for h in hp.log_scale} - log_scale)
+    if linear:
+        raise ValueError(f"a hyperprior states its density in the log of {linear}, so the search must move them on "
+                         "the log scale")
     bad = sorted(s for s in set(model.design.offsets.values()) if not lower[s] > 0)
     if bad:
         raise ValueError(f"an offsets' prior sd needs a positive lower bound, since their log prior grows without "

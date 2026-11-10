@@ -124,7 +124,7 @@ class Case:
                                  function=lambda th, cov: th[RESIDUAL] ** 2 * cov["one"],
                                  jacobian=lambda th, cov: {RESIDUAL: 2 * th[RESIDUAL] * cov["one"]})
         self.model = ExactGaussian.of(design=design, observed=self.observed,
-                                      y=np.array([float(r["y"]) for r in rows]), noise=noise, folding=folding)
+                                      y=np.array([float(r["y"]) for r in rows]), noise=noise, folding=folding, hyperpriors=())
 
     def lme4_theta(self) -> dict[str, float]:
         theta = {spread_name(g): float(self.record["sd"][g]) for g in self.groups}

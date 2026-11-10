@@ -22,6 +22,7 @@ from epistemetry.models.declarations import (
     Intercept, Normal, Observation, Ordered, Part, PowerScale, Raw, ScaledSpread, Spread,
 )
 from epistemetry.models.kernels import Exponential, FinitePoolNesting, Identity, Log2, SquaredExponential
+from epistemetry.models.hyperpriors import HyperPrior
 from epistemetry.models.lgm import QUIET, CarryAll, Design, ExactGaussian, FoldCheapest, Quiet, fit_reml
 from epistemetry.models.likelihoods import KnownVariance, VarianceFunction
 
@@ -78,7 +79,7 @@ def _model(*, draw: bool, normal: bool, folding: CarryAll | FoldCheapest,
     y = np.random.default_rng(3).normal(0.4, 0.2, len(observed))
     if noise is None:
         noise = KnownVariance(values=np.random.default_rng(5).uniform(0.001, 0.004, len(observed)))
-    model = ExactGaussian.of(design=design, observed=observed, y=y, noise=noise, folding=folding)
+    model = ExactGaussian.of(design=design, observed=observed, y=y, noise=noise, folding=folding, hyperpriors=())
     return model, np.arange(len(OBSERVED_ROWS), len(rows))
 
 
@@ -185,7 +186,7 @@ def _wide(*, draw: bool) -> ExactGaussian:
     design = Design.of(_declarations(draw=draw, normal=False), _units(WIDE_ROWS, normal=False))
     n = len(WIDE_ROWS)
     return ExactGaussian.of(design=design, observed=np.arange(n), y=np.random.default_rng(17).normal(0.4, 0.2, n),
-                            noise=KnownVariance(values=np.full(n, 0.002)), folding=FoldCheapest())
+                            noise=KnownVariance(values=np.full(n, 0.002)), folding=FoldCheapest(), hyperpriors=())
 
 
 def test_the_cheapest_folding_folds_the_seed_draw() -> None:
@@ -246,7 +247,7 @@ def _scaled(scale: FinitePoolScale | PowerScale, kernel: FinitePoolNesting | Exp
     observed = np.arange(len(OBSERVED_ROWS))
     y = np.random.default_rng(3).normal(0.4, 0.2, len(observed))
     noise = KnownVariance(values=np.random.default_rng(5).uniform(0.001, 0.004, len(observed)))
-    return (ExactGaussian.of(design=design, observed=observed, y=y, noise=noise, folding=folding),
+    return (ExactGaussian.of(design=design, observed=observed, y=y, noise=noise, folding=folding, hyperpriors=()),
             np.arange(len(OBSERVED_ROWS), len(rows)))
 
 
@@ -335,7 +336,7 @@ def _grouped() -> tuple[ExactGaussian, dict[str, float]]:
     theta = {"interaction_sd": 0.07, "size_length": 1.6, **DRAW,
              **{f"venue_sd_{a}": 0.1 + 0.07 * k for k, a in enumerate("abcd")},
              **{f"arm_sd_{z}": 0.3 / (1 + 0.37 * k) for k, z in enumerate(("2", "8", "16", "32"))}}
-    return ExactGaussian.of(design=design, observed=observed, y=y, noise=noise, folding=CarryAll()), theta
+    return ExactGaussian.of(design=design, observed=observed, y=y, noise=noise, folding=CarryAll(), hyperpriors=()), theta
 
 
 def test_the_cells_covariance_is_each_carried_factor_s_whole_cross_bit_for_bit() -> None:
@@ -445,19 +446,19 @@ def test_observations_are_validated() -> None:
     noise = KnownVariance(values=np.full(n, 0.01))
     with pytest.raises(ValueError, match="distinct units"):
         ExactGaussian.of(design=design, observed=np.zeros(n, dtype=np.int64), y=np.zeros(n), noise=noise,
-                         folding=FoldCheapest())
+                         folding=FoldCheapest(), hyperpriors=())
     with pytest.raises(ValueError, match="units of the design"):
         ExactGaussian.of(design=design, observed=np.arange(1, n + 1), y=np.zeros(n), noise=noise,
-                         folding=FoldCheapest())
+                         folding=FoldCheapest(), hyperpriors=())
     with pytest.raises(ValueError, match="one response per observed unit"):
         ExactGaussian.of(design=design, observed=np.arange(n), y=np.zeros(n - 1), noise=noise,
-                         folding=FoldCheapest())
+                         folding=FoldCheapest(), hyperpriors=())
     with pytest.raises(ValueError, match="one noise variance per observed unit"):
         ExactGaussian.of(design=design, observed=np.arange(n), y=np.zeros(n),
-                         noise=KnownVariance(values=np.full(n - 1, 0.01)), folding=FoldCheapest())
+                         noise=KnownVariance(values=np.full(n - 1, 0.01)), folding=FoldCheapest(), hyperpriors=())
     with pytest.raises(ValueError, match="finite"):
         ExactGaussian.of(design=design, observed=np.arange(n), y=np.full(n, np.nan), noise=noise,
-                         folding=FoldCheapest())
+                         folding=FoldCheapest(), hyperpriors=())
 
 
 def test_the_posterior_refuses_a_beta_of_the_wrong_length() -> None:
@@ -466,8 +467,8 @@ def test_the_posterior_refuses_a_beta_of_the_wrong_length() -> None:
         model.posterior(THETA, beta=np.zeros(2), targets=targets)
 
 
-def _simulated() -> tuple[ExactGaussian, dict[str, float]]:
-    """A larger design drawn from the model at known hyperparameters, for the fit."""
+def _simulated(*, hyperpriors: Sequence[HyperPrior] = ()) -> tuple[ExactGaussian, dict[str, float]]:
+    """A larger design drawn from the model at known hyperparameters, for the fit; `hyperpriors` the model's."""
     rows = [{"arm": a, "venue": v, "size": z, "seed": s}
             for a in "abcdefgh" for v in ("v1", "v2", "v3", "v4") for z in ("2", "4", "8", "16", "32") for s in "12"]
     design = Design.of(_declarations(draw=False, normal=False), _units(rows, normal=False))
@@ -477,7 +478,7 @@ def _simulated() -> tuple[ExactGaussian, dict[str, float]]:
     noise = np.full(len(rows), 0.02 ** 2)
     y = 0.4 + rng.multivariate_normal(np.zeros(len(rows)), latent + np.diag(noise))
     model = ExactGaussian.of(design=design, observed=np.arange(len(rows)), y=y, noise=KnownVariance(values=noise),
-                             folding=FoldCheapest())
+                             folding=FoldCheapest(), hyperpriors=hyperpriors)
     return model, truth
 
 
@@ -567,8 +568,8 @@ def test_an_observation_alone_under_a_folded_factor_keeps_the_factors_variance()
     observed = np.arange(len(rows))
     y = np.random.default_rng(3).normal(0.4, 0.2, len(observed))
     noise = KnownVariance(values=np.full(len(observed), 0.002))
-    carried = ExactGaussian.of(design=design, observed=observed, y=y, noise=noise, folding=CarryAll())
-    folded = ExactGaussian.of(design=design, observed=observed, y=y, noise=noise, folding=_FoldTheDraw())
+    carried = ExactGaussian.of(design=design, observed=observed, y=y, noise=noise, folding=CarryAll(), hyperpriors=())
+    folded = ExactGaussian.of(design=design, observed=observed, y=y, noise=noise, folding=_FoldTheDraw(), hyperpriors=())
     theta = THETAS[True]
     assert sorted(len(b) for b in folded.blocks)[0] == 1
     assert sum(len(b) for b in folded.blocks) == len(observed)

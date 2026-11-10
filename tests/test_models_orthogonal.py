@@ -210,7 +210,7 @@ def test_the_exact_gaussian_reads_pi(folding: CarryAll | FoldThese) -> None:
     n = len(rows)
     noise = np.random.default_rng(4).uniform(0.01, 0.05, n)
     y = np.random.default_rng(5).normal(0.0, 1.0, n)
-    model = ExactGaussian.of(design=d, observed=np.arange(n), y=y, noise=KnownVariance(values=noise), folding=folding)
+    model = ExactGaussian.of(design=d, observed=np.arange(n), y=y, noise=KnownVariance(values=noise), folding=folding, hyperpriors=())
     assert model.folded == folding.folded(d.factors, np.arange(n))
     want = multivariate_normal(mean=np.zeros(n), cov=d.covariance(theta) + np.diag(noise)).logpdf(y)
     assert model.log_likelihood(theta, beta=np.zeros(0)) == pytest.approx(float(want), rel=1e-10)

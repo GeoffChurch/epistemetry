@@ -75,7 +75,7 @@ def test_the_exact_path_refuses_a_composed_factor() -> None:
     design = Design.of(bradley_terry(len(data.instruments)), observations(data))
     with pytest.raises(ValueError, match="composed from several"):
         ExactGaussian.of(design=design, observed=np.arange(design.units), y=np.zeros(design.units),
-                         noise=KnownVariance(values=np.ones(design.units)), folding=CarryAll())
+                         noise=KnownVariance(values=np.ones(design.units)), folding=CarryAll(), hyperpriors=())
     with pytest.raises(ValueError, match="composed from several"):
         design.aliasing(threshold=0.9)
 
