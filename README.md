@@ -117,31 +117,33 @@ signature.
 
 ### What is measured, and what is not
 
-**Earned.** The REAL/ARTIFACT/SPLIT acceptance battery is a standing gate: three named corruption
-scenarios with pre-registered AUC bands, a golden hash asserted in-script, and a seed-variance
-check. The conflict axis reads 0.992 on a designed 50/50 split and 0.00 on synthetic unanimity.
+**Earned.** The REAL/ARTIFACT/SPLIT acceptance battery (three named corruption scenarios with
+pre-registered AUC bands) passed when leave-one-out became the default: REAL 0.9964, ARTIFACT
+0.5164, SPLIT-top 0.9922, each inside its band. It ran on a panel outside this repo, and nothing
+here runs it yet (#31). The conflict axis reads 0.992 on a designed 50/50 split and 0.00 on
+synthetic unanimity.
 
-**Not earned — two open defects and one fixed, in descending severity:**
+**Not earned: three open defects, in descending severity.**
 
-1. **`confidence` counts correlated instruments as independent evidence — fix available, not yet
-   the default.** The 14-embedder panel is worth **7.2** independent members of 14, and injecting
-   duplicates makes $\Sigma w$ *rise* (slope +0.516). `epistemetry.panel.redundancy` ships the corrected
-   count, validated on three independent tests (a confounding gate, a duplication ladder, and a
-   calibration slope of −1.15 with CI [−1.33, −0.97]). It is **opt-in** via
+1. **`confidence` counts correlated instruments as independent evidence, unless the caller opts
+   out (#28).** On a 14-embedder panel the effective count is **7.2** of 14, and appending exact
+   duplicates makes $\Sigma w$ *rise* (slope +0.5552). `epistemetry.panel.redundancy` ships the
+   corrected count, validated on three independent tests (a confounding gate, a duplication ladder,
+   and a calibration slope of −1.134 with CI [−1.319, −0.950]). It is **opt-in** via
    `Opinion.from_fiber(..., multiplicity=r)` because the estimate has to be built from
-   pre-`two_way_spike` discrepancies, which an `Opinion` does not carry — a self-computing version
+   pre-`two_way_spike` discrepancies, which an `Opinion` does not carry; a self-computing version
    fails the gate at 1.5072. Supply `r` and `confidence` becomes $\sum_i w_i/r_i$, carried through
    persistence so a stored Opinion reads back corrected; omit it and the readout is the
-   uncorrected $\Sigma w$, which is still the default.
-2. **The reliability weight is not validated.** The one held-out test of it — predict a
-   held-out judge from the others, weighted vs unweighted — is a null: 0.780 vs 0.773,
+   uncorrected $\Sigma w$.
+2. **The reliability weight is not validated (#29).** The one held-out test of it (predict a
+   held-out judge from the others, weighted vs unweighted) is a null: 0.780 vs 0.773,
    $+0.007 \pm 0.020$. `frame_reliability` is a plug-in $(1-\text{nf})^2$, not a fitted parameter.
-3. ~~Every instrument is scored against a consensus containing it.~~ **Fixed in v0.0.3.**
-   Leave-one-out is now the default, and the self-inclusive bound is kept as `noise_floor_incl` so
-   `identification_gap` can tell you when a panel's reliability ordering is not determined at all.
-   The self-inclusive ranking was measurably worse — it recovers a large-panel target at Spearman
-   0.465 against 0.693 at F=5. One residual: `coembedding_em(iters>0)` refits its consensus from
-   the frames it then scores, and stays self-inclusive; that path ships unused.
+3. **`coembedding_em(iters>0)` scores frames against a consensus refit from them (#30).** Every
+   other path scores each instrument against the consensus of the others, which recovers a
+   large-panel target at Spearman 0.693 against the self-inclusive form's 0.465 at F=5; this one
+   is self-inclusive and has not been measured.
+
+The numbers in this section were measured on panels outside this repo (#31).
 
 **Prior art.** The panel-discrepancy engine is a re-assembly of RSA noise ceilings, multi-view
 outlier detection's attribute/class taxonomy, Dawid–Skene reliability estimation, and outlier
