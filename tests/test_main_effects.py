@@ -29,7 +29,8 @@ def _data(centering: Raw | Orthogonal, cells: list[tuple[int, int]] = CELLS,
           nestings: tuple[Nesting, ...] = ()) -> ComparisonData[str, str]:
     rng = np.random.default_rng(0)
     n = len(cells)
-    cs = [Comparison(int(rng.integers(2)), t, (t + d) % n, float(rng.random() < 0.5), 0.0, 0.0)
+    cs = [Comparison(instrument=int(rng.integers(2)), first=t, second=(t + d) % n,
+                     first_won=float(rng.random() < 0.5), first_affine=0.0, second_affine=0.0)
           for t in range(n) for d in (1, 3)]
     decomposition = Decomposition(
         attributes=(Categorical(name="a", absent=AbsentLevel()), Categorical(name="b", absent=AbsentLevel())),

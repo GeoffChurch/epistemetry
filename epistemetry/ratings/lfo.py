@@ -29,7 +29,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import NamedTuple, Protocol, runtime_checkable
+from typing import Protocol, runtime_checkable
 
 import numpy as np
 
@@ -41,9 +41,11 @@ from epistemetry.stats import psis
 from epistemetry.stats.records import Recordable
 
 
-class Unjudged(NamedTuple):
+@dataclass(frozen=True, kw_only=True)
+class Unjudged:
     """A held-out call that recorded no verdict (a failed call), in `data`'s indices: it is forecast where it stands
-    in the sequence, and tells the calls after it nothing."""
+    in the sequence, and tells the calls after it nothing. Never equal to a `Comparison`, whatever fields either
+    holds."""
 
     instrument: int
     first: int
@@ -52,7 +54,8 @@ class Unjudged(NamedTuple):
     second_affine: float
 
 
-class Forecast(NamedTuple):
+@dataclass(frozen=True, kw_only=True)
+class Forecast:
     """One held-out call's forecast, made from the comparisons before it."""
 
     comparison: Comparison | Unjudged   #: the held-out call, in `data`'s indices

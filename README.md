@@ -470,10 +470,12 @@ stands and tells the later calls nothing.
 ```python
 from functools import partial
 from epistemetry.ratings.lfo import AboveKHat, forecasts
+from epistemetry.ratings.pairwise import Comparison
 
 fit = partial(sample_gated, sampling=sampling, priors=priors, gate=gate, check=Posterior.diagnostics)
 made = forecasts(data, tournament_calls, fit=fit, refit=AboveKHat(threshold=0.7))   # the calls in the order made
-log_loss = -sum(math.log(f.p if f.comparison.first_won == 1.0 else 1.0 - f.p) for f in made)   # with no Unjudged call
+judged = [(f.p, f.comparison.first_won) for f in made if isinstance(f.comparison, Comparison)]   # an Unjudged has none
+log_loss = -sum(math.log(p if won == 1.0 else 1.0 - p) for p, won in judged)
 ```
 
 Against `Always()` on simulated stores of six 30-call tournaments (four seeds of each shape, every prefix fit passing

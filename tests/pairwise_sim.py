@@ -120,7 +120,8 @@ def simulate(rng: np.random.Generator, n_item: int,
         sa, sb = float(grp[a] == jg), float(grp[b] == jg)
         eta = (q[a] + u[a, s] - q[b] - u[b, s] + alpha + v[a, s] + o * W[(lo, hi, s)]
                + Z[(lo, hi, s)] + gamma * (sa - sb))
-        out.append(Comparison(s, a, b, float(rng.random() < expit(eta)), sa, sb))
+        out.append(Comparison(instrument=s, first=a, second=b,
+                              first_won=float(rng.random() < expit(eta)), first_affine=sa, second_affine=sb))
     return out, Truth(q, u, v, W, Z, grp, instruments, tuple(beta))
 
 
@@ -327,7 +328,8 @@ def tournament_store(seed: int, *, tournaments: int, items: int, calls: int, jud
             sa, sb = float(group[a] == s % 2), float(group[b] == s % 2)
             eta = (q[a] + u[a, s] - q[b] - u[b, s] + alpha[s] + v[a, s] + (1.0 if a < b else -1.0) * w[key] + z[key]
                    + gamma[s] * (sa - sb))
-            made[-1].append(Comparison(s, a, b, float(rng.random() < expit(eta)), sa, sb))
+            made[-1].append(Comparison(instrument=s, first=a, second=b,
+                                       first_won=float(rng.random() < expit(eta)), first_affine=sa, second_affine=sb))
     data = data_of([c for cs in made for c in cs], n_item, S,
                    instruments=InstrumentDecomposition.pooled_by("judge", judges))
     return Tournaments(data=data, held_out=tuple(made[-1]))

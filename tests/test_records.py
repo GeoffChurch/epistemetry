@@ -313,6 +313,8 @@ DATA |= {schedule.Quoted, schedule._Offer}
 # The ratings' data, and what holds a fit's arrays.
 DATA |= {pairwise.Decomposition, pairwise.QualityFactor, pairwise.ComparisonData, pairwise.InstrumentDecomposition,
          pairwise.InstrumentTerm, pairwise.Fixed, pairwise.Learned, pairwise._Order, pairwise._Affine}
+# One comparison, a held-out call with no verdict, and a forecast of either.
+DATA |= {pairwise.Comparison, lfo.Unjudged, lfo.Forecast}
 # A compiled model's instrument terms, and a posterior's coordinates, are read off a fit.
 LIVE |= {pairwise.BradleyTerry, pairwise.CenteredCurvature, pairwise.PairwiseFit, pairwise.KeptTerm,
          pairwise.AtSd, pairwise.AtSpread, pairwise.Coordinates}

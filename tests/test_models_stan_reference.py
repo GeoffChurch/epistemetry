@@ -15,7 +15,7 @@ import pytest
 from epistemetry.models.posterior import Parametrization, Sampling, sample
 from epistemetry.ratings import pairwise
 from epistemetry.stats.diagnostics import bulk_effective_sample_size
-from tests.bradley_terry_toy import PRIORS, model_over
+from tests.bradley_terry_toy import COMPARISON_FIELDS, PRIORS, comparison, model_over
 from tests.pairwise_sim import PARAMETRIZATIONS
 
 HERE = Path(__file__).parent / "data" / "stan_bradley_terry"
@@ -25,9 +25,9 @@ MAX_GAP_SES = 4.0
 def _store() -> pairwise.ComparisonData[str, str]:
     store = json.loads((HERE / "data.json").read_text())
     f = store["factor"]
-    assert store["comparison_fields"] == list(pairwise.Comparison._fields)
+    assert store["comparison_fields"] == list(COMPARISON_FIELDS)
     return pairwise.ComparisonData.of(
-        store["items"], store["instruments"], [pairwise.Comparison(*c) for c in store["comparisons"]],
+        store["items"], store["instruments"], [comparison(c) for c in store["comparisons"]],
         pairwise.Decomposition.categorical((f["name"],), [{f["name"]: f["levels"][k]} for k in f["level_of"]]),
         instrument_decomposition=pairwise.InstrumentDecomposition.independent(len(store["instruments"])))
 

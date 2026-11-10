@@ -92,7 +92,8 @@ def _refit_agreement(which: str, sampling: Sampling, allowance: float) -> None:
     after = []
     for won in (1.0, 0.0):
         extended = ComparisonData.of(data.items, data.instruments,
-                                     [*cs, Comparison(0, pair[0], pair[1], won, 0.0, 0.0)],
+                                     [*cs, Comparison(instrument=0, first=pair[0], second=pair[1],
+                                                      first_won=won, first_affine=0.0, second_affine=0.0)],
                                      data.decomposition, instrument_decomposition=data.instrument_decomposition)
         after.append(_loss_and_se(target, sampled(extended, sampling)))
     exact = now - (win * after[0][0] + (1 - win) * after[1][0])
@@ -207,9 +208,12 @@ def test_a_pair_judged_many_times_is_worth_less_than_one_never_judged() -> None:
     both, from flat win probabilities, is caught only by float noise in the strict `<`: 8 to 23 of 25.)"""
     rng = np.random.default_rng(5)
     q = np.array([0.8, 0.4, 0.0, -0.4, -0.8])
-    cs = [Comparison(0, 0, 1, float(rng.random() < 1 / (1 + math.exp(q[1] - q[0]))), 0.0, 0.0)
+    cs = [Comparison(instrument=0, first=0, second=1,
+                     first_won=float(rng.random() < 1 / (1 + math.exp(q[1] - q[0]))),
+                     first_affine=0.0, second_affine=0.0)
           for _ in range(40)]
-    cs += [Comparison(0, a, b, 1.0, 0.0, 0.0) for a, b in ((1, 2), (2, 3), (3, 4))]
+    cs += [Comparison(instrument=0, first=a, second=b,
+                      first_won=1.0, first_affine=0.0, second_affine=0.0) for a, b in ((1, 2), (2, 3), (3, 4))]
     data = data_of(cs, 5, 1)
     post = sampled(data, SMALL)
     target = PercentileVariance(instrument="instrument0", items=data.items)

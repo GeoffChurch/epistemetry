@@ -28,6 +28,7 @@ import numpy as np
 
 from epistemetry.models.posterior import NonCentered, Sampling
 from epistemetry.ratings.lfo import AboveKHat, Always, Forecast, Refit, forecasts
+from epistemetry.ratings.pairwise import Comparison
 from epistemetry.ratings.posterior import NotMixed, Posterior, sample_gated
 from tests.pairwise_sim import GATE, PRIORS, Tournaments, tournament_store
 
@@ -59,7 +60,8 @@ def store(shape: str, seed: int, *, tournaments: int, items: int, calls: int) ->
 
 
 def log_loss(made: Sequence[Forecast]) -> float:
-    return -sum(math.log(f.p if f.comparison.first_won == 1.0 else 1.0 - f.p) for f in made)
+    judged = [(f.p, f.comparison.first_won) for f in made if isinstance(f.comparison, Comparison)]
+    return -sum(math.log(p if won == 1.0 else 1.0 - p) for p, won in judged)
 
 
 def timed(t: Tournaments, sampling: Sampling, refit: Refit) -> tuple[tuple[Forecast, ...], float]:

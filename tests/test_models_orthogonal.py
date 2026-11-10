@@ -229,7 +229,8 @@ def comparisons_data(seed: int) -> ComparisonData[str, str]:
     for _ in range(260):
         first, second = (int(x) for x in rng.choice(15 if rng.random() < 0.7 else 6, size=2, replace=False))
         won = float(rng.random() < 1.0 / (1.0 + np.exp(-(quality[first] - quality[second]))))
-        cs.append(Comparison(int(rng.integers(2)), first, second, won, 0.0, 0.0))
+        cs.append(Comparison(instrument=int(rng.integers(2)), first=first, second=second,
+                             first_won=won, first_affine=0.0, second_affine=0.0))
     decomposition = Decomposition(
         attributes=(cat("a"), cat("b")), implications=(), nestings=(),
         factors=(QualityFactor(name="a", parts=(part("a"),), centering=Raw()),

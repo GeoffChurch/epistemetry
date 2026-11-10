@@ -14,6 +14,7 @@ import json
 import math
 import tempfile
 import time
+from collections.abc import Sequence
 from pathlib import Path
 
 import cmdstanpy
@@ -34,6 +35,17 @@ TOPICS = ("algebra", "geometry", "logic")
 CHAINS, WARMUP, DRAWS = 4, 2000, 4000
 
 
+#: A stored comparison's row, in this order: the JSON stores hold rows, and name the order they were written in.
+COMPARISON_FIELDS = ("instrument", "first", "second", "first_won", "first_affine", "second_affine")
+
+
+def comparison(row: Sequence[float]) -> pairwise.Comparison:
+    """A stored row as a `Comparison`, each value under its name."""
+    instrument, first, second, first_won, first_affine, second_affine = row
+    return pairwise.Comparison(instrument=int(instrument), first=int(first), second=int(second), first_won=first_won,
+                               first_affine=first_affine, second_affine=second_affine)
+
+
 def simulate() -> dict[str, object]:
     rng = np.random.default_rng(SEED)
     level = [int(k) for k in rng.integers(len(TOPICS), size=N_ITEM)]
@@ -49,11 +61,12 @@ def simulate() -> dict[str, object]:
         comparisons.append([s, a, b, won, float(affine[a, s]), float(affine[b, s])])
     return {"items": [f"t{t}" for t in range(N_ITEM)], "instruments": [f"k{s}" for s in range(N_INST)],
             "factor": {"name": "topic", "levels": list(TOPICS), "level_of": level},
-            "comparison_fields": list(pairwise.Comparison._fields), "comparisons": sorted(comparisons)}
+            "comparison_fields": list(COMPARISON_FIELDS),
+            "comparisons": sorted(comparisons)}
 
 
 def stan_data(store: dict[str, object]) -> dict[str, object]:
-    cs = [pairwise.Comparison(*c) for c in store["comparisons"]]   # type: ignore[union-attr, misc]
+    cs = [comparison(c) for c in store["comparisons"]]             # type: ignore[union-attr]
     level = store["factor"]["level_of"]                            # type: ignore[index]
     cells = {k: i + 1 for i, k in enumerate(sorted({(t, c.instrument) for c in cs for t in (c.first, c.second)}))}
     pairs = {k: i + 1 for i, k in enumerate(sorted({(min(c.first, c.second), max(c.first, c.second), c.instrument)

@@ -43,7 +43,8 @@ def _dense(f: PairwiseFit[str, str]) -> np.ndarray:
 def _row(f: PairwiseFit[str, str], c: Candidate[str, str]) -> np.ndarray:
     """The candidate's row in the centered effects: its verdict's row of the design compiled with it added, whose
     columns are the fit's (no level is new)."""
-    new = Comparison(0, f.data.items.index(c.first), f.data.items.index(c.second), 1.0, 0.0, 0.0)
+    new = Comparison(instrument=0, first=f.data.items.index(c.first), second=f.data.items.index(c.second),
+                     first_won=1.0, first_affine=0.0, second_affine=0.0)
     data = ComparisonData.of(f.data.items, f.data.instruments, [*f.data.comparisons, new], f.data.decomposition,
                              instrument_decomposition=f.data.instrument_decomposition)
     m = BradleyTerry.of(data, PRIORS)

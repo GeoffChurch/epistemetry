@@ -76,7 +76,8 @@ def _dense(f: PairwiseFit[str, str]) -> np.ndarray:
 def _row(f: PairwiseFit[str, str], c: Candidate[str, str]) -> np.ndarray:
     """The candidate's row in the centered effects: its verdict's row of the design compiled with it appended (it
     names no new level, so the layout is the fit's)."""
-    new = Comparison(0, f.data.items.index(c.first), f.data.items.index(c.second), 1.0, 0.0, 0.0)
+    new = Comparison(instrument=0, first=f.data.items.index(c.first), second=f.data.items.index(c.second),
+                     first_won=1.0, first_affine=0.0, second_affine=0.0)
     data = ComparisonData.of(f.data.items, f.data.instruments, [*f.data.comparisons, new],
                              f.data.decomposition, instrument_decomposition=f.data.instrument_decomposition)
     m = BradleyTerry.of(data, PRIORS)
@@ -271,8 +272,11 @@ def test_a_level_is_infinite_while_an_item_is_unrated(rich: Rich) -> None:
     """An item the instrument never compared (another did) is not one whose rating is uncertain but one that
     has none, so no level is met. So is an instrument the fit has not seen."""
     data, post = rich
-    cs = [Comparison(0, a, b, 1.0, 0.0, 0.0) for a, b in ((0, 1), (1, 2), (2, 3), (0, 3))]
-    cs += [Comparison(1, a, b, 1.0, 0.0, 0.0) for a, b in ((3, 4), (4, 5), (5, 0))]   # rated by the other only
+    cs = [Comparison(instrument=0, first=a, second=b,
+                     first_won=1.0, first_affine=0.0, second_affine=0.0) for a, b in ((0, 1), (1, 2), (2, 3), (0, 3))]
+    cs += [Comparison(instrument=1, first=a, second=b,
+                      first_won=1.0, first_affine=0.0, second_affine=0.0)
+           for a, b in ((3, 4), (4, 5), (5, 0))]   # rated by the other only
     sparse = sampled(data_of(cs, 6, 2), TINY)
     items = tuple(f"item{i:03d}" for i in range(6))            # items 4 and 5 are unrated
     assert PercentileVariance(instrument="instrument0", items=items).posterior_level(sparse) == math.inf
@@ -321,8 +325,11 @@ def test_a_level_reading_is_the_posterior_level_with_a_batch_means_error(rich: R
 
 
 def test_an_unrated_item_is_named_and_its_level_is_infinite() -> None:
-    cs = [Comparison(0, a, b, 1.0, 0.0, 0.0) for a, b in ((0, 1), (1, 2), (2, 3), (0, 3))]
-    cs += [Comparison(1, a, b, 1.0, 0.0, 0.0) for a, b in ((3, 4), (4, 5), (5, 0))]   # rated by the other only
+    cs = [Comparison(instrument=0, first=a, second=b,
+                     first_won=1.0, first_affine=0.0, second_affine=0.0) for a, b in ((0, 1), (1, 2), (2, 3), (0, 3))]
+    cs += [Comparison(instrument=1, first=a, second=b,
+                      first_won=1.0, first_affine=0.0, second_affine=0.0)
+           for a, b in ((3, 4), (4, 5), (5, 0))]   # rated by the other only
     post = sampled(data_of(cs, 6, 2), TINY)
     t = PercentileVariance(instrument="instrument0", items=tuple(f"item{i:03d}" for i in range(6)))
     assert not covers(post, t)

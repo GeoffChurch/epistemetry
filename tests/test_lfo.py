@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 from collections import Counter
 from collections.abc import Callable, Sequence
 from functools import partial
@@ -47,7 +48,7 @@ def _store(seed: int, *, new: bool, held: int, calls: int = 20) -> Tournaments:
     item = {label: k for k, label in enumerate(data.items)}
     instrument = {label: k for k, label in enumerate(data.instruments)}
     return Tournaments(data=data, held_out=tuple(
-        c._replace(instrument=instrument[t.data.instruments[c.instrument]], first=item[t.data.items[c.first]],
+        replace(c, instrument=instrument[t.data.instruments[c.instrument]], first=item[t.data.items[c.first]],
                    second=item[t.data.items[c.second]]) for c in t.held_out[:held]))
 
 
@@ -182,7 +183,7 @@ def test_a_pair_the_base_never_compared_is_drawn_once_and_the_second_call_moves_
     (call,) = t.held_out
     pair = {call.first, call.second}
     assert not any({c.first, c.second} == pair for c in base)
-    again = call._replace(first_won=verdict)
+    again = replace(call, first_won=verdict)
     data = ComparisonData.of(t.data.items, t.data.instruments, [*base, again, again], t.data.decomposition,
                              instrument_decomposition=t.data.instrument_decomposition)
     fits.asked.clear()
@@ -224,13 +225,13 @@ def test_a_sequence_s_forecasts_are_a_function_of_the_data_the_fit_and_the_order
 def test_what_is_not_a_held_out_sequence_of_the_data_is_refused_before_any_fit(fits: Fits) -> None:
     t = _store(2, new=False, held=6)
     fits.asked.clear()
-    stranger = t.held_out[0]._replace(first_won=1.0 - t.held_out[0].first_won)
+    stranger = replace(t.held_out[0], first_won=1.0 - t.held_out[0].first_won)
     assert stranger not in t.data.comparisons
     with pytest.raises(ValueError, match="not among the data's comparisons"):
         forecasts(t.data, [stranger], fit=fits, refit=NEVER)
     with pytest.raises(ValueError, match="not among the data's comparisons"):
         forecasts(t.data, [t.held_out[0], t.held_out[0]], fit=fits, refit=NEVER)
-    tie = t.held_out[0]._replace(first_won=0.5)
+    tie = replace(t.held_out[0], first_won=0.5)
     tied = ComparisonData.of(t.data.items, t.data.instruments, [*_base(t), tie, *t.held_out[1:]], t.data.decomposition,
                              instrument_decomposition=t.data.instrument_decomposition)
     with pytest.raises(ValueError, match="a Bernoulli verdict is 0 or 1"):
@@ -307,3 +308,14 @@ def test_a_call_with_no_verdict_is_forecast_and_tells_the_later_calls_nothing(fi
     assert all(f.refitted for f in exact) and len(fits.asked) == len(sequence)
     assert fits.asked[4].data == t.data.restricted([*_base(t), *t.held_out[:3]])
     assert fits.asked[5].data == t.data.restricted([*_base(t), *t.held_out[:4]])
+
+
+def test_an_unjudged_call_is_never_a_comparison() -> None:
+    """The two are distinct types, not tuples: neither equals a tuple of its values, and they do not order against
+    each other, so a failed call cannot be counted among the data's comparisons."""
+    c = Comparison(instrument=0, first=0, second=1, first_won=1.0, first_affine=0.0, second_affine=0.0)
+    failed = Unjudged(instrument=0, first=0, second=1, first_affine=0.0, second_affine=0.0)
+    assert failed != (0, 0, 1, 0.0, 0.0) and c != (0, 0, 1, 1.0, 0.0, 0.0)      # type: ignore[comparison-overlap]
+    assert Counter[object]([c])[failed] == 0
+    with pytest.raises(TypeError):
+        sorted([c, failed])               # type: ignore[type-var]

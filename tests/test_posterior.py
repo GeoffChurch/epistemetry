@@ -138,7 +138,8 @@ def test_one_judgment_leaves_the_pair_undetermined() -> None:
     """One judgment under one instrument: the design leaves out all four instrument terms (u reads the residual's rows;
     v, w and z sit at one level, the order advantage's), and every readout still answers: no spread and no prior mass
     for a term the model does not hold, and the diagnostics over what it kept."""
-    post = sampled(data_of([Comparison(0, 0, 1, 1.0, 0.0, 0.0)], 2, 1), SMALL)
+    post = sampled(data_of([Comparison(instrument=0, first=0, second=1,
+                                       first_won=1.0, first_affine=0.0, second_affine=0.0)], 2, 1), SMALL)
     assert post.model.left_out == frozenset(range(4))
     for e in post.percentiles(0).values():
         assert 0.0 < e.lo < e.value < e.hi < 1.0
@@ -323,7 +324,9 @@ def test_a_pair_compared_many_times_converges_to_its_observed_rate() -> None:
     for k in range(400):
         a, b = (0, 1) if k % 2 == 0 else (1, 0)
         zero_wins = rng.random() < 0.8
-        extra.append(Comparison(0, a, b, float(zero_wins) if a == 0 else float(not zero_wins), 0.0, 0.0))
+        extra.append(Comparison(instrument=0, first=a, second=b,
+                                first_won=float(zero_wins) if a == 0 else float(not zero_wins),
+                                first_affine=0.0, second_affine=0.0))
     data = data_of(cs + extra, 20, 1)
     post = sampled(data, SMALL)
     pair = [c for c in cs + extra if {c.first, c.second} == {0, 1}]
@@ -342,7 +345,8 @@ def test_a_pair_compared_many_times_converges_to_its_observed_rate() -> None:
 def test_an_instrument_that_rated_two_items_still_gets_percentiles() -> None:
     rng = np.random.default_rng(9)
     cs, _ = simulate(rng, 10, ((0.0, 0.0, 9), (0.0, 0.0, 8)), 300)
-    cs = [c for c in cs if c.instrument == 0] + [Comparison(1, 0, 1, 1.0, 0.0, 0.0)]
+    cs = [c for c in cs if c.instrument == 0] + [Comparison(instrument=1, first=0, second=1,
+                                                            first_won=1.0, first_affine=0.0, second_affine=0.0)]
     est = sampled(data_of(cs, 10, 2), TINY).percentiles(1)      # strict intervals: 25 of 25 sampler seeds
     assert len(est) == 2
     for e in est.values():
@@ -368,7 +372,8 @@ def test_labels_are_opaque_and_looked_up_by_label() -> None:
 
 
 def test_a_percentile_needs_two_rated_items_and_names_the_instrument() -> None:
-    cs = [Comparison(0, 0, 1, 1.0, 0.0, 0.0), Comparison(1, 1, 0, 0.0, 0.0, 0.0)]
+    cs = [Comparison(instrument=0, first=0, second=1, first_won=1.0, first_affine=0.0, second_affine=0.0),
+          Comparison(instrument=1, first=1, second=0, first_won=0.0, first_affine=0.0, second_affine=0.0)]
     post = sampled(data_of(cs, 2, 2), TINY)
     with pytest.raises(ValueError, match="instrument1"):
         post.percentile_draws(1, ["item000"])
@@ -378,7 +383,8 @@ def test_a_percentile_needs_two_rated_items_and_names_the_instrument() -> None:
 
 
 def _tiny_data() -> ComparisonData[str, str]:
-    return data_of([Comparison(0, 0, 1, 1.0, 0.0, 0.0)], 2, 1)
+    return data_of([Comparison(instrument=0, first=0, second=1,
+                               first_won=1.0, first_affine=0.0, second_affine=0.0)], 2, 1)
 
 
 def _diagnosed(r_hat: float) -> Diagnostics:
@@ -411,7 +417,8 @@ def test_every_sampler_setting_is_stated() -> None:
         Sampling(chains=2, warmup=20, draws=8)                                   # type: ignore[call-arg]
     with pytest.raises(TypeError):
         Gate()                                                                   # type: ignore[call-arg]
-    data = data_of([Comparison(0, 0, 1, 1.0, 0.0, 0.0)], 2, 1)
+    data = data_of([Comparison(instrument=0, first=0, second=1,
+                               first_won=1.0, first_affine=0.0, second_affine=0.0)], 2, 1)
     with pytest.raises(TypeError):
         sample(data, sampling=TINY, seed=None)                                   # type: ignore[call-arg]
     with pytest.raises(TypeError):

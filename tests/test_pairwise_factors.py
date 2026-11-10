@@ -82,19 +82,24 @@ def test_the_decomposition_checks_itself() -> None:
                       factors=(QualityFactor(name="a", parts=(Part(attribute="a", kernel=Identity()),), centering=Raw()),),
                       levels=({"a": "x"}, {}))
     with pytest.raises(ValueError, match="items"):
-        ComparisonData.of(("i0", "i1", "i2"), ("s",), [Comparison(0, 0, 1, 1.0, 0.0, 0.0)],
+        ComparisonData.of(("i0", "i1", "i2"), ("s",), [Comparison(instrument=0, first=0, second=1,
+                                                                  first_won=1.0, first_affine=0.0, second_affine=0.0)],
                           Decomposition.categorical(("a",), [{"a": "x"}, {"a": "y"}]), instrument_decomposition=InstrumentDecomposition.independent(1))
 
 
 def test_an_unrecorded_attribute_is_the_absent_level() -> None:
-    data = ComparisonData.of(("i0", "i1"), ("s",), [Comparison(0, 0, 1, 1.0, 0.0, 0.0)],
+    data = ComparisonData.of(("i0", "i1"), ("s",), [Comparison(instrument=0, first=0, second=1,
+                                                               first_won=1.0, first_affine=0.0, second_affine=0.0)],
                              Decomposition.categorical(("a",), [{"a": "x"}, {}]), instrument_decomposition=InstrumentDecomposition.independent(1))
     assert set(BradleyTerry.of(data, PRIORS).levels["a"]) == {"x", "absent"}
 
 
 def test_shared_levels_cancel_in_the_design() -> None:
     data = ComparisonData.of(("i0", "i1", "i2"), ("s",),
-                             [Comparison(0, 0, 1, 1.0, 0.0, 0.0), Comparison(0, 0, 2, 1.0, 0.0, 0.0)],
+                             [Comparison(instrument=0, first=0, second=1,
+                                         first_won=1.0, first_affine=0.0, second_affine=0.0),
+                              Comparison(instrument=0, first=0, second=2,
+                                         first_won=1.0, first_affine=0.0, second_affine=0.0)],
                              Decomposition.categorical(("a",), [{"a": "x"}, {"a": "x"}, {"a": "y"}]),
                              instrument_decomposition=InstrumentDecomposition.independent(1))
     m = BradleyTerry.of(data, PRIORS)
@@ -175,7 +180,9 @@ def _two_way(levels: list[dict[str, str]], *, implications: tuple[Implied, ...] 
 
 def _compare_all(decomposition: Decomposition) -> ComparisonData[str, str]:
     n = len(decomposition.levels)
-    cs = [Comparison(0, t, r, float((t + r) % 2), 0.0, 0.0) for t in range(n) for r in range(t + 1, n)]
+    cs = [Comparison(instrument=0, first=t, second=r,
+                     first_won=float((t + r) % 2), first_affine=0.0, second_affine=0.0)
+          for t in range(n) for r in range(t + 1, n)]
     return ComparisonData.of(tuple(f"i{t}" for t in range(n)), ("s",), cs, decomposition, instrument_decomposition=InstrumentDecomposition.independent(1))
 
 
@@ -235,11 +242,16 @@ def test_the_aliasing_readout_reads_one_row_per_item() -> None:
 
 def test_restricted_data_keeps_the_items_and_instruments_its_comparisons_involve() -> None:
     rows = [{"a": a, "b": "p"} for a in ("x", "y", "z")]
-    cs = [Comparison(0, 0, 1, 1.0, 0.0, 0.0), Comparison(1, 1, 2, 0.0, 1.0, 0.0), Comparison(1, 2, 1, 1.0, 0.0, 0.0)]
+    cs = [Comparison(instrument=0, first=0, second=1, first_won=1.0, first_affine=0.0, second_affine=0.0),
+          Comparison(instrument=1, first=1, second=2, first_won=0.0, first_affine=1.0, second_affine=0.0),
+          Comparison(instrument=1, first=2, second=1, first_won=1.0, first_affine=0.0, second_affine=0.0)]
     data = ComparisonData.of(("i0", "i1", "i2"), ("s0", "s1"), cs, _two_way(rows), instrument_decomposition=InstrumentDecomposition.independent(2))
     held = data.restricted(cs[1:])
     assert held.items == ("i1", "i2") and held.instruments == ("s1",)
-    assert held.comparisons == (Comparison(0, 0, 1, 0.0, 1.0, 0.0), Comparison(0, 1, 0, 1.0, 0.0, 0.0))
+    assert held.comparisons == (Comparison(instrument=0, first=0, second=1,
+                                           first_won=0.0, first_affine=1.0, second_affine=0.0),
+                                Comparison(instrument=0, first=1, second=0,
+                                           first_won=1.0, first_affine=0.0, second_affine=0.0))
     assert held.decomposition.levels == (rows[1], rows[2]) and held.decomposition.declared == data.decomposition.declared
     with pytest.raises(ValueError, match="not among the data's comparisons"):
         data.restricted([cs[0], cs[0]])

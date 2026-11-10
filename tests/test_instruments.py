@@ -306,7 +306,7 @@ def test_an_instrument_decomposition_checks_itself() -> None:
     with pytest.raises(ValueError, match="not declared attributes"):
         InstrumentDecomposition.pooled_by("judge", ("x",)).__class__(
             attributes=(), implications=(), nestings=(), order=(), affinity=(), levels=({"judge": "x"},))
-    cs = [Comparison(0, 0, 1, 1.0, 0.0, 0.0)]
+    cs = [Comparison(instrument=0, first=0, second=1, first_won=1.0, first_affine=0.0, second_affine=0.0)]
     with pytest.raises(ValueError, match="levels for 2 instruments, not the 1"):
         ComparisonData.of(("i0", "i1"), ("s",), cs, Decomposition.none(2),
                           instrument_decomposition=InstrumentDecomposition.independent(2))
@@ -319,7 +319,9 @@ def test_an_instrument_decomposition_checks_itself() -> None:
 
 
 def test_restricting_the_data_carries_the_instruments_levels() -> None:
-    cs = [Comparison(0, 0, 1, 1.0, 0.0, 0.0), Comparison(1, 1, 2, 0.0, 1.0, 0.0), Comparison(2, 0, 2, 1.0, 0.0, 0.0)]
+    cs = [Comparison(instrument=0, first=0, second=1, first_won=1.0, first_affine=0.0, second_affine=0.0),
+          Comparison(instrument=1, first=1, second=2, first_won=0.0, first_affine=1.0, second_affine=0.0),
+          Comparison(instrument=2, first=0, second=2, first_won=1.0, first_affine=0.0, second_affine=0.0)]
     data = ComparisonData.of(("i0", "i1", "i2"), ("s0", "s1", "s2"), cs, Decomposition.none(3),
                              instrument_decomposition=InstrumentDecomposition.pooled_by("judge", ("a", "b", "c")))
     held = data.restricted(cs[1:])

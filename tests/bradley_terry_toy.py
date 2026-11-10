@@ -5,7 +5,7 @@ general model against."""
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -34,6 +34,16 @@ PRIORS = pairwise.Priors(
     spreads=pairwise.PenalizedComplexitySpreads(rate=CONSTANTS["PC_RATE"], floor=FLOOR, cap=CAP,
                                                 start_spread=CONSTANTS["SPREAD_START"]))
 TOPIC = pairwise.factor_spread("topic")
+
+#: A stored comparison's row, in this order: the JSON stores hold rows, and name the order they were written in.
+COMPARISON_FIELDS = ("instrument", "first", "second", "first_won", "first_affine", "second_affine")
+
+
+def comparison(row: Sequence[float]) -> pairwise.Comparison:
+    """A stored row as a `Comparison`, each value under its name."""
+    instrument, first, second, first_won, first_affine, second_affine = row
+    return pairwise.Comparison(instrument=int(instrument), first=int(first), second=int(second), first_won=first_won,
+                               first_affine=first_affine, second_affine=second_affine)
 
 
 def toy(seed: int) -> pairwise.ComparisonData[str, str]:
@@ -110,7 +120,7 @@ def store(seed: int) -> pairwise.ComparisonData[str, str]:
     f = r["factors"]
     levels = [{name: f["levels"][k][row[k]] for k, name in enumerate(f["names"])} for row in f["level_of"]]
     return pairwise.ComparisonData.of(
-        r["items"], r["instruments"], [pairwise.Comparison(*c) for c in r["comparisons"]],
+        r["items"], r["instruments"], [comparison(c) for c in r["comparisons"]],
         pairwise.Decomposition.categorical(f["names"], levels),
         instrument_decomposition=pairwise.InstrumentDecomposition.independent(len(r["instruments"])))
 

@@ -164,8 +164,10 @@ def new_instrument_level(k: int) -> str:
     return f"new {k}"
 
 
-class Comparison(NamedTuple):
-    """One decided comparison, in indices: `first` was shown first."""
+@dataclass(frozen=True, order=True, kw_only=True)
+class Comparison:
+    """One decided comparison, in indices: `first` was shown first. Ordered field by field, which is the order
+    `ComparisonData` keeps; equal only to another `Comparison`."""
 
     instrument: int
     first: int
@@ -668,7 +670,7 @@ class ComparisonData(Generic[Item_co, Instrument_co]):
         d, di = self.decomposition, self.instrument_decomposition
         return ComparisonData.of(
             [self.items[t] for t in items], [self.instruments[s] for s in instruments],
-            [c._replace(instrument=instrument_at[c.instrument], first=item_at[c.first], second=item_at[c.second])
+            [replace(c, instrument=instrument_at[c.instrument], first=item_at[c.first], second=item_at[c.second])
              for c in cs],
             replace(d, levels=tuple(d.levels[t] for t in items)),
             instrument_decomposition=replace(di, levels=tuple(di.levels[s] for s in instruments)))
