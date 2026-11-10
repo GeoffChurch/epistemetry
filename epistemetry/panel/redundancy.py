@@ -93,10 +93,12 @@ score-derived K reads **1.5072 +- 0.0187** against a <=1.3 band -- no better tha
 form it replaces -- while the same estimator on discrepancies reads **1.0867 +- 0.0015**. The
 estimate is only validated on discrepancies.
 
-That is why `Consensus` takes the multiplicity as a CONSTRUCTOR argument instead of computing it
-from the `Opinion` it reduces: an Opinion holds scores, so a self-computing version would silently
-apply a discount whose validation does not cover its input. Build `frame_multiplicity` upstream,
-where `AnomalyResult.discrepancy` is in scope, and pass the configured `Consensus` down.
+That is why the multiplicity is STATED by the caller, as a `FrameCounting`, rather than computed
+from the `Opinion` it discounts: an Opinion holds scores, so a self-computing version would silently
+apply a discount whose validation does not cover its input. `EstimatedMultiplicity` carries the
+discrepancies from where `AnomalyResult.discrepancy` is in scope; `IndependentFrames` and
+`DeclaredMultiplicity` are the two ways to state it without estimating. There is no default: a
+caller that forgets would get the uncorrected count, which overstates evidence on a correlated panel.
 
 WHY THIS LIVES WITH THE FIBER FAMILY, NOT THE MOMENTS. `n_eff` is not a function of
 (sum_w, sum_wx, sum_wx2) -- it needs the per-frame values to correlate frames against each other at
@@ -106,6 +108,9 @@ which is the accumulator-type-is-the-retention-policy rule doing its job rather 
 `sum_w` is exactly mergeable; a redundancy-corrected total is not.
 """
 from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Protocol
 
 import numpy as np
 
@@ -250,6 +255,53 @@ def estimate_multiplicity(discrepancy: Float[np.ndarray, "F N C"],
     K = frame_gram(common_factor_residual(discrepancy, weights), weights)
     return debias_multiplicity(frame_multiplicity(K), N * C)
 
+
+
+class FrameCounting(Protocol):
+    """How a panel's frames are counted as evidence: each frame's multiplicity `r_i` (how many
+    near-copies of it the panel holds), from the panel's (F,N) reliability weights. `confidence`
+    is then `sum_i w_i / r_i`. Stated by the caller, never defaulted: see this module's docstring."""
+
+    def multiplicity(self, weights: Float[np.ndarray, "F N"]) -> Float[np.ndarray, "F"]:
+        ...
+
+
+@dataclass(frozen=True, kw_only=True)
+class IndependentFrames:
+    """Every frame counts once (`r_i = 1`), so `confidence` is plain `sum_i w_i`. Right when the
+    frames are known to be independent; on a correlated panel it overstates the evidence."""
+
+    def multiplicity(self, weights: Float[np.ndarray, "F N"]) -> Float[np.ndarray, "F"]:
+        return np.ones(np.shape(weights)[0])
+
+
+@dataclass(frozen=True, eq=False, kw_only=True)
+class DeclaredMultiplicity:
+    """A multiplicity the caller knows without estimating it, e.g. one judge run under `k` seeds
+    is `k` frames that count as one, so each has `r = k`."""
+
+    r: Float[np.ndarray, "F"]
+
+    def multiplicity(self, weights: Float[np.ndarray, "F N"]) -> Float[np.ndarray, "F"]:
+        r = np.array(self.r, dtype=float)
+        if r.shape != np.shape(weights)[:1]:
+            raise ValueError(f"multiplicity {r.shape} must be (F,) matching weights {np.shape(weights)}")
+        return r
+
+
+@dataclass(frozen=True, eq=False, kw_only=True)
+class EstimatedMultiplicity:
+    """The validated estimate, `estimate_multiplicity`, from the panel's PRE-`two_way_spike`
+    row-discrepancies (`AnomalyResult.discrepancy` stacked over frames, (F,N,C)), never its scores:
+    see this module's docstring."""
+
+    discrepancy: Float[np.ndarray, "F N C"]
+
+    def multiplicity(self, weights: Float[np.ndarray, "F N"]) -> Float[np.ndarray, "F"]:
+        disc = np.asarray(self.discrepancy, dtype=float)
+        if disc.shape[:2] != np.shape(weights):
+            raise ValueError(f"discrepancy {disc.shape} must be (F,N,C) matching weights {np.shape(weights)}")
+        return estimate_multiplicity(disc, np.asarray(weights, dtype=float))
 
 def n_eff_members(K: Float[np.ndarray, "F F"]) -> float:
     """`sum_i 1/r_i` -- the panel's effective member count, in [1, F] for any correlation matrix.

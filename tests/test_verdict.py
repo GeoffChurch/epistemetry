@@ -15,6 +15,7 @@ FROZEN fixture `tests/test_opinion.py` uses, captured by:
 
     import numpy as np
     from epistemetry.panel.moments import frame_reliability
+    from epistemetry.panel.redundancy import IndependentFrames
     from epistemetry.panel.verdict import consensus_anomaly
 
     scores = [
@@ -24,7 +25,7 @@ FROZEN fixture `tests/test_opinion.py` uses, captured by:
         np.array([[9.0, 90.0], [5.0, 50.0], [100.0, 200.0]]),
     ]
     noise_floors = np.array([[0., 0., 1.], [0., 0., 1.], [0., 0., 1.], [0., 0., 1.]])
-    result = consensus_anomaly(scores, noise_floors)
+    result = consensus_anomaly(scores, noise_floors, counting=IndependentFrames())
     print(result.score.tolist(), result.confidence.tolist(), result.conflict.tolist())
     print(frame_reliability(noise_floors).tolist())    # == the `weights` from_fiber is fed
 
@@ -50,6 +51,7 @@ import pytest
 from epistemetry.panel.aggregate import ConsensusResult
 from epistemetry.panel.moments import frame_reliability, weighted_quantile
 from epistemetry.panel.opinion import Opinion
+from epistemetry.panel.redundancy import IndependentFrames
 from epistemetry.panel.verdict import consensus_anomaly, verdict
 
 # -------------------------------------------------------------------------------------------
@@ -85,7 +87,7 @@ _EXPECTED_CONFLICT = np.array([[8.0, 80.0], [0.0, 0.0], [np.nan, np.nan]])
 
 
 def test_consensus_anomaly_matches_frozen():
-    result = consensus_anomaly(_SCORES, _NOISE_FLOORS)
+    result = consensus_anomaly(_SCORES, _NOISE_FLOORS, counting=IndependentFrames())
     assert isinstance(result, ConsensusResult)
     np.testing.assert_array_equal(result.score, _EXPECTED_SCORE)
     np.testing.assert_array_equal(result.confidence,
@@ -97,14 +99,15 @@ def test_consensus_result_valid_construction_exposes_fields():
     score = np.array([[1.0, 2.0], [3.0, 4.0]])
     confidence = np.array([5.0, 6.0])
     conflict = np.array([[0.1, 0.2], [0.3, 0.4]])
-    result = ConsensusResult(score=score, confidence=confidence, conflict=conflict)
+    result = ConsensusResult(score=score, confidence=confidence, conflict=conflict, n_eff=2.0)
     assert result.score is score
     assert result.confidence is confidence
     assert result.conflict is conflict
 
 
 def test_consensus_result_is_frozen():
-    result = ConsensusResult(score=np.zeros((2, 2)), confidence=np.zeros(2), conflict=np.zeros((2, 2)))
+    result = ConsensusResult(score=np.zeros((2, 2)), confidence=np.zeros(2), conflict=np.zeros((2, 2)),
+                             n_eff=2.0)
     with pytest.raises(dataclasses.FrozenInstanceError):
         result.score = np.ones((2, 2))
 
@@ -117,7 +120,7 @@ def test_consensus_result_is_frozen():
     ],
 )
 def test_consensus_result_post_init_validates_shapes(field, bad_value):
-    kwargs = dict(score=np.zeros((2, 2)), confidence=np.zeros(2), conflict=np.zeros((2, 2)))
+    kwargs = dict(score=np.zeros((2, 2)), confidence=np.zeros(2), conflict=np.zeros((2, 2)), n_eff=2.0)
     kwargs[field] = bad_value
     with pytest.raises(ValueError):
         ConsensusResult(**kwargs)
@@ -135,7 +138,7 @@ def test_consensus_result_eq_equal_content_distinct_instances():
     def _make():
         return ConsensusResult(score=np.array([[1.0, 2.0], [3.0, 4.0]]),
                                 confidence=np.array([5.0, 6.0]),
-                                conflict=np.array([[0.1, 0.2], [0.3, 0.4]]))
+                                conflict=np.array([[0.1, 0.2], [0.3, 0.4]]), n_eff=2.0)
     a, b = _make(), _make()
     assert a is not b
     assert a == b
@@ -144,16 +147,17 @@ def test_consensus_result_eq_equal_content_distinct_instances():
 def test_consensus_result_eq_detects_differences():
     base = dict(score=np.array([[1.0, 2.0]]), confidence=np.array([5.0]),
                 conflict=np.array([[0.1, 0.2]]))
-    a = ConsensusResult(**{k: v.copy() for k, v in base.items()})
+    a = ConsensusResult(**{k: v.copy() for k, v in base.items()}, n_eff=2.0)
     for field in ("score", "confidence", "conflict"):        # per-field: a future __eq__ that
         perturbed = {k: v.copy() for k, v in base.items()}   # silently drops a field is caught
         perturbed[field] = perturbed[field] + 1.0
-        assert a != ConsensusResult(**perturbed), f"eq must detect a difference in {field}"
+        assert a != ConsensusResult(**perturbed, n_eff=2.0), f"eq must detect a difference in {field}"
+    assert a != ConsensusResult(**base, n_eff=1.0), "eq must detect a difference in n_eff"
 
 
 def test_consensus_result_eq_against_non_consensus_result_is_false_not_raise():
     a = ConsensusResult(score=np.array([[1.0, 2.0]]), confidence=np.array([5.0]),
-                        conflict=np.array([[0.1, 0.2]]))
+                        conflict=np.array([[0.1, 0.2]]), n_eff=1.0)
     assert (a == "not a result") is False
 
 
@@ -167,7 +171,7 @@ def test_consensus_anomaly_vectorized_matches_perlang_loop_atol0():
     scores = [rng.standard_normal((N, C)) for _ in range(F)]
     nf = rng.uniform(0.0, 0.9, (F, N))
     nf[:, 3] = 1.0  # lang 3 -> reliability 0 -> NaN row
-    res = consensus_anomaly(scores, nf)
+    res = consensus_anomaly(scores, nf, counting=IndependentFrames())
     S = np.stack(scores)
     W = frame_reliability(nf)
     out = np.full((N, C), np.nan)
@@ -190,10 +194,10 @@ def test_consensus_anomaly_vectorized_matches_perlang_loop_atol0():
 
 def test_verdict_reproduces_consensus_anomaly_on_frozen_fixture():
     weights = frame_reliability(_NOISE_FLOORS)
-    opinion = Opinion.from_fiber(_SCORES, weights)
+    opinion = Opinion.from_fiber(_SCORES, weights, multiplicity=np.ones(len(_SCORES)))
 
     v = verdict(opinion)
-    expected = consensus_anomaly(_SCORES, _NOISE_FLOORS)
+    expected = consensus_anomaly(_SCORES, _NOISE_FLOORS, counting=IndependentFrames())
 
     assert isinstance(v, ConsensusResult)
     np.testing.assert_array_equal(v.score, expected.score)
@@ -222,10 +226,10 @@ def test_verdict_reproduces_consensus_anomaly_on_a_second_fixture_with_fractiona
     noise_floors = rng.uniform(0.0, 1.0, size=(F, N))
 
     weights = frame_reliability(noise_floors)
-    opinion = Opinion.from_fiber(scores, weights)
+    opinion = Opinion.from_fiber(scores, weights, multiplicity=np.ones(len(scores)))
 
     v = verdict(opinion)
-    expected = consensus_anomaly(scores, noise_floors)
+    expected = consensus_anomaly(scores, noise_floors, counting=IndependentFrames())
 
     np.testing.assert_array_equal(v.score, expected.score)
     np.testing.assert_array_equal(v.confidence, expected.confidence)
@@ -240,5 +244,5 @@ def test_verdict_returns_consensus_result_not_a_new_type():
     """verdict() must reuse ConsensusResult -- a bespoke `Verdict` dataclass duplicating the same
     (score, confidence, conflict) triple would be two types for one bilattice shape."""
     weights = frame_reliability(_NOISE_FLOORS)
-    opinion = Opinion.from_fiber(_SCORES, weights)
+    opinion = Opinion.from_fiber(_SCORES, weights, multiplicity=np.ones(len(_SCORES)))
     assert type(verdict(opinion)) is ConsensusResult

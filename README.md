@@ -123,22 +123,25 @@ pre-registered AUC bands) passed when leave-one-out became the default: REAL 0.9
 here runs it yet (#31). The conflict axis reads 0.992 on a designed 50/50 split and 0.00 on
 synthetic unanimity.
 
-**Not earned: three open defects, in descending severity.**
+**Earned, and stated by the caller: how many instruments a panel really has.** Correlated
+instruments are not independent evidence: on a 14-embedder panel the effective count is **7.35** of
+14, and appending exact duplicates makes $\Sigma w$ *rise* (slope +0.5552). So `confidence` is
+$\sum_i w_i/r_i$ over each instrument's multiplicity $r_i$, and every entry point requires the
+caller to say how $r$ is obtained (a `FrameCounting`): `EstimatedMultiplicity(discrepancy=...)`, the
+estimate validated on three independent tests (a confounding gate, a duplication ladder, and a
+calibration slope of −1.134 with CI [−1.319, −0.950]); `DeclaredMultiplicity(r=...)`, when the
+caller knows it ($k$ runs of one instrument under different seeds count once); or
+`IndependentFrames()`, plain $\Sigma w$. The estimate needs the pre-`two_way_spike` discrepancies,
+which an `Opinion` does not carry, so it is built where they are in scope; a version computed from
+the scores fails the gate at 1.5072. The multiplicity is stored on the `Opinion`, so a stored
+Opinion reads back corrected.
 
-1. **`confidence` counts correlated instruments as independent evidence, unless the caller opts
-   out (#28).** On a 14-embedder panel the effective count is **7.2** of 14, and appending exact
-   duplicates makes $\Sigma w$ *rise* (slope +0.5552). `epistemetry.panel.redundancy` ships the
-   corrected count, validated on three independent tests (a confounding gate, a duplication ladder,
-   and a calibration slope of −1.134 with CI [−1.319, −0.950]). It is **opt-in** via
-   `Opinion.from_fiber(..., multiplicity=r)` because the estimate has to be built from
-   pre-`two_way_spike` discrepancies, which an `Opinion` does not carry; a self-computing version
-   fails the gate at 1.5072. Supply `r` and `confidence` becomes $\sum_i w_i/r_i$, carried through
-   persistence so a stored Opinion reads back corrected; omit it and the readout is the
-   uncorrected $\Sigma w$.
-2. **The reliability weight is not validated (#29).** The one held-out test of it (predict a
+**Not earned: two open defects, in descending severity.**
+
+1. **The reliability weight is not validated (#29).** The one held-out test of it (predict a
    held-out judge from the others, weighted vs unweighted) is a null: 0.780 vs 0.773,
    $+0.007 \pm 0.020$. `frame_reliability` is a plug-in $(1-\text{nf})^2$, not a fitted parameter.
-3. **`coembedding_em(iters>0)` scores frames against a consensus refit from them (#30).** Every
+2. **`coembedding_em(iters>0)` scores frames against a consensus refit from them (#30).** Every
    other path scores each instrument against the consensus of the others, which recovers a
    large-panel target at Spearman 0.693 against the self-inclusive form's 0.465 at F=5; this one
    is self-inclusive and has not been measured.
@@ -188,10 +191,11 @@ t = lower_tail(z, resamples=200, seed=0, threshold=2.0, statistic=TailFraction()
 **Many panels**, reduced across instruments to the verdict triple:
 
 ```python
-from epistemetry.panel import consensus_anomaly
+from epistemetry.panel import EstimatedMultiplicity, consensus_anomaly
 
-v = consensus_anomaly(scores, noise_floors)   # scores: F arrays of (N,C); noise_floors: (F,N)
-# v.score (N,C)   v.confidence (N,)   v.conflict (N,C)
+# scores: F arrays of (N,C); noise_floors: (F,N); discrepancies: (F,N,C), each AnomalyResult.discrepancy
+v = consensus_anomaly(scores, noise_floors, counting=EstimatedMultiplicity(discrepancy=discrepancies))
+# v.score (N,C)   v.confidence (N,)   v.conflict (N,C)   v.n_eff: the effective instrument count
 ```
 
 **Or fit the panel as a model** (`epistemetry.models.panel_fit`, below in `models`): the same verdict triple, with
@@ -205,10 +209,12 @@ import, so its verdict is its own type with the same field names.
 panels pooled from different sources combine lawfully instead of by re-running the reduction:
 
 ```python
-from epistemetry.panel import Consensus, Opinion, frame_reliability
+from epistemetry.panel import EstimatedMultiplicity, Opinion, consensus_readout, frame_reliability, merge
 
-op = Opinion.from_fiber(scores, frame_reliability(noise_floors))
-v  = Consensus().present(op)                  # identical to consensus_anomaly above, exactly
+w  = frame_reliability(noise_floors)
+op = Opinion.from_fiber(scores, w, multiplicity=EstimatedMultiplicity(discrepancy=discrepancies).multiplicity(w))
+v  = consensus_readout(op)                    # identical to consensus_anomaly above, exactly
+both = merge(op, other)                       # two panels, counted as independent of each other
 ```
 
 ---

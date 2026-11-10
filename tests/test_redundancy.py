@@ -9,8 +9,11 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from epistemetry.panel import Consensus, Opinion, consensus_anomaly, merge, verdict
+from epistemetry.panel import Consensus, Opinion, consensus_anomaly, consensus_readout, merge, verdict
 from epistemetry.panel.redundancy import (
+    DeclaredMultiplicity,
+    EstimatedMultiplicity,
+    IndependentFrames,
     clip_bias,
     debias_multiplicity,
     estimate_multiplicity,
@@ -240,24 +243,24 @@ def test_injected_multiplicity_holds_confidence_flat_under_duplication():
     scalar form was caught before it shipped."""
     F, N, C = 6, 10, 50
     vals, w = list(_indep(F, N, C)), _w(F, N)
-    first = float(np.mean(Consensus().present(Opinion.from_fiber(vals, w)).confidence))
+    first = float(np.mean(consensus_readout(Opinion.from_fiber(vals, w, multiplicity=np.ones(F))).confidence))
     for k in range(1, 4):
         vals = vals + [vals[0].copy()]
         w = np.concatenate([w, w[0:1]])
         r = np.ones(F + k)                      # frame 0 and its k copies are one block
         r[[0, *range(F, F + k)]] = k + 1
         op = Opinion.from_fiber(vals, w, multiplicity=r)
-        corrected = float(np.mean(Consensus().present(op).confidence))
+        corrected = float(np.mean(consensus_readout(op).confidence))
         np.testing.assert_allclose(corrected, first, rtol=1e-12, atol=0)
         assert float(np.mean(op.sum_w)) > first * 1.1, "the UNcorrected Σw grows -- the defect"
 
 
-def test_default_consensus_leaves_confidence_as_sigma_w():
-    """The default must be exactly Σw, bit-for-bit: the correction is opt-in, so every existing
-    caller keeps the readout it had."""
+def test_independent_frames_leave_confidence_as_sigma_w():
+    """Counting every frame once is exactly Σw, bit-for-bit: dividing by r = 1 is exact."""
     F, N, C = 5, 4, 30
-    op = Opinion.from_fiber(list(_indep(F, N, C)), _w(F, N))
-    got = Consensus().present(op)
+    w = _w(F, N)
+    op = Opinion.from_fiber(list(_indep(F, N, C)), w, multiplicity=IndependentFrames().multiplicity(w))
+    got = consensus_readout(op)
     np.testing.assert_array_equal(got.confidence, op.sum_w)
     assert got.n_eff == float(op.n)
 
@@ -279,7 +282,7 @@ def test_injected_confidence_is_the_per_frame_discounted_weight():
     F, N, C = 5, 6, 60
     r = np.array([1.0, 2.0, 2.0, 1.0, 3.0])
     op = Opinion.from_fiber(list(_indep(F, N, C)), _w(F, N), multiplicity=r)
-    got = Consensus().present(op)
+    got = consensus_readout(op)
     np.testing.assert_allclose(got.confidence, (op.weights / r[:, None]).sum(0), rtol=0, atol=0)
     assert got.n_eff == pytest.approx(float((1.0 / r).sum()))
     assert (got.confidence <= op.sum_w).all(), "a discount never adds evidence"
@@ -301,14 +304,14 @@ def test_estimated_multiplicity_barely_discounts_independent_frames():
     vals, w = _indep(F, N, C, seed=5), _w(F, N)
     r = frame_multiplicity(frame_gram(common_factor_residual(vals, w), w))
     op = Opinion.from_fiber(list(vals), w, multiplicity=r)
-    ratio = float(np.mean(Consensus().present(op).confidence) / np.mean(op.sum_w))
+    ratio = float(np.mean(consensus_readout(op).confidence) / np.mean(op.sum_w))
     assert ratio > 0.9, f"independent frames discounted to {ratio:.3f} of Σw"
 
 
 def test_a_stored_opinion_is_read_back_corrected():
-    """The reason `multiplicity` lives on the Opinion and not on the aggregator: `verdict` builds
-    its own `Consensus()` with no arguments, so a correction held by the aggregator could never
-    reach the stored-readout path -- which is the path the persistence design exists for."""
+    """The reason `multiplicity` lives on the Opinion and not on the aggregator: `verdict` reads the
+    Opinion alone, so a correction held by an aggregator could never reach the stored-readout path
+    -- which is the path the persistence design exists for."""
     F, N, C = 5, 4, 40
     r = np.array([1.0, 2.0, 2.0, 1.0, 1.0])
     op = Opinion.from_fiber(list(_indep(F, N, C)), _w(F, N), multiplicity=r)
@@ -321,26 +324,20 @@ def test_a_stored_opinion_is_read_back_corrected():
     np.testing.assert_array_equal(verdict(restored).confidence, v.confidence)
 
 
-def test_to_dict_omits_an_unmeasured_multiplicity():
-    """Absent-means-unmeasured, so a caller's `np.savez` never sees a None (which it would turn
-    into a 0-d object array that only reloads under allow_pickle). The in-repo `store.py` that
-    motivated this was deleted unused in 2026-09; the hazard belongs to np.savez, not to it."""
-    op = Opinion.from_fiber(list(_indep(3, 2, 10)), _w(3, 2))
-    assert "multiplicity" not in op.to_dict()
-    assert Opinion.from_dict(op.to_dict()) == op
-
-
-def test_merge_drops_multiplicity_to_unmeasured():
-    """`r` describes correlations among ONE panel's frames. Merging two panels says nothing about
-    correlations across them -- two suites may share half their members -- so the honest result is
-    unmeasured, not "no redundancy". The merged confidence therefore falls back to Σw."""
+def test_merge_concatenates_multiplicity_and_adds_corrected_confidence():
+    """`merge` treats its two operands as independent evidence, so each frame keeps the
+    multiplicity measured within its own panel and the corrected confidences add, exactly as Σw
+    does."""
     F, N, C = 3, 4, 20
-    a = Opinion.from_fiber(list(_indep(F, N, C, seed=1)), _w(F, N), multiplicity=np.full(F, 2.0))
-    b = Opinion.from_fiber(list(_indep(F, N, C, seed=2)), _w(F, N), multiplicity=np.ones(F))
+    ra, rb = np.full(F, 2.0), np.array([1.0, 3.0, 1.0])
+    a = Opinion.from_fiber(list(_indep(F, N, C, seed=1)), _w(F, N), multiplicity=ra)
+    b = Opinion.from_fiber(list(_indep(F, N, C, seed=2)), _w(F, N, seed=3), multiplicity=rb)
     m = merge(a, b)
-    assert m.multiplicity is None
-    np.testing.assert_array_equal(Consensus().present(m).confidence, m.sum_w)
-    assert Consensus().present(m).n_eff == float(m.n)
+    np.testing.assert_array_equal(m.multiplicity, np.concatenate([ra, rb]))
+    np.testing.assert_allclose(consensus_readout(m).confidence,
+                               consensus_readout(a).confidence + consensus_readout(b).confidence,
+                               rtol=1e-14, atol=0)
+    assert consensus_readout(m).n_eff == pytest.approx(consensus_readout(a).n_eff + consensus_readout(b).n_eff)
 
 
 def test_merge_with_empty_preserves_the_operand_including_its_multiplicity():
@@ -354,10 +351,10 @@ def test_merge_with_empty_preserves_the_operand_including_its_multiplicity():
     np.testing.assert_array_equal(merge(a, Opinion.EMPTY).multiplicity, r)
 
 
-def test_consensus_anomaly_corrects_only_when_given_discrepancies():
-    """The ergonomic entry point. Omitting `discrepancies` leaves `confidence` exactly Σw; passing
-    them discounts it, and `score`/`conflict` are untouched either way -- the correction is confined
-    to the coverage axis."""
+def test_consensus_anomaly_counts_as_stated():
+    """The counting is the caller's statement, and it touches only the coverage axis: `score` and
+    `conflict` are the same under any counting. Estimating sees the duplicate; declaring it gives
+    exactly the declared discount; counting every frame once claims none."""
     F, N, C = 6, 4, 200
     rng = np.random.default_rng(0)
     scores = [rng.normal(size=(N, C)) for _ in range(F)]
@@ -365,23 +362,51 @@ def test_consensus_anomaly_corrects_only_when_given_discrepancies():
     nf = np.abs(rng.normal(size=(F + 1, N))) * 0.2
     disc = np.stack([rng.normal(size=(N, C)) for _ in range(F)])
     disc = np.concatenate([disc, disc[0:1]])              # whose discrepancy duplicates too
+    declared = np.ones(F + 1)
+    declared[[0, F]] = 2.0
 
-    plain = consensus_anomaly(scores, nf)
-    fixed = consensus_anomaly(scores, nf, discrepancies=disc)
+    plain = consensus_anomaly(scores, nf, counting=IndependentFrames())
+    estimated = consensus_anomaly(scores, nf, counting=EstimatedMultiplicity(discrepancy=disc))
+    stated = consensus_anomaly(scores, nf, counting=DeclaredMultiplicity(r=declared))
 
     assert plain.n_eff == float(F + 1)                    # no discount claimed
-    assert fixed.n_eff < F + 1                            # the duplicate is seen
-    assert (fixed.confidence < plain.confidence).all()
-    np.testing.assert_array_equal(fixed.score, plain.score)
-    np.testing.assert_array_equal(fixed.conflict, plain.conflict)
+    assert estimated.n_eff < F + 1                        # the duplicate is seen
+    assert stated.n_eff == float(F)                       # exactly the declared block
+    assert (estimated.confidence < plain.confidence).all()
+    for got in (estimated, stated):
+        np.testing.assert_array_equal(got.score, plain.score)
+        np.testing.assert_array_equal(got.conflict, plain.conflict)
 
 
-def test_consensus_anomaly_rejects_mismatched_discrepancies():
-    """The shape guard: (F,N,C) has to line up with noise_floors' (F,N), or a caller passing the
-    wrong array gets an error rather than a broadcast."""
+def test_estimated_multiplicity_is_the_production_estimate():
+    """The Strategy adds no arithmetic of its own: it is `estimate_multiplicity` on the panel's
+    discrepancies and weights, bit for bit."""
+    F, N, C = 5, 3, 40
+    disc, w = _indep(F, N, C, seed=7), _w(F, N)
+    np.testing.assert_array_equal(EstimatedMultiplicity(discrepancy=disc).multiplicity(w), estimate_multiplicity(disc, w))
+
+
+def test_a_counting_rejects_a_panel_it_does_not_fit():
+    """The shape guards: a stated count has to line up with the panel's (F,N) weights, or a caller
+    passing the wrong array gets an error rather than a broadcast."""
     F, N, C = 4, 3, 20
     rng = np.random.default_rng(1)
     scores = [rng.normal(size=(N, C)) for _ in range(F)]
     nf = np.abs(rng.normal(size=(F, N))) * 0.2
     with pytest.raises(ValueError, match="must be .F,N,C."):
-        consensus_anomaly(scores, nf, discrepancies=rng.normal(size=(F - 1, N, C)))
+        consensus_anomaly(scores, nf, counting=EstimatedMultiplicity(discrepancy=rng.normal(size=(F - 1, N, C))))
+    with pytest.raises(ValueError, match=r"must be \(F,\)"):
+        consensus_anomaly(scores, nf, counting=DeclaredMultiplicity(r=np.ones(F + 1)))
+
+
+def test_the_consensus_aggregator_records_its_counting_on_the_opinion():
+    """`Consensus.prepare` stacks frames on any axis and records the stated multiplicity on the
+    Opinion it builds, so its `present` (and a later `verdict` on the stored Opinion) is corrected."""
+    F, N, C = 4, 3, 10
+    vals, w = _indep(F, N, C), _w(F, N)
+    r = np.array([1.0, 2.0, 2.0, 1.0])
+    agg = Consensus(counting=DeclaredMultiplicity(r=r))
+    acc = agg.prepare(np.moveaxis(vals, 0, 1), np.moveaxis(w, 0, 1), axis=1)
+    np.testing.assert_array_equal(acc.multiplicity, r)
+    assert agg.present(acc) == verdict(acc)
+    np.testing.assert_allclose(agg.present(acc).confidence, (w / r[:, None]).sum(0), rtol=0, atol=0)

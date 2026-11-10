@@ -24,7 +24,7 @@ from epistemetry.panel.aggregate import (Confidence, Consensus, ConsensusResult,
                                        WeightedMedian, moment_prior)
 from epistemetry.panel.moments import frame_reliability
 from epistemetry.panel.opinion import EMPTY_MOMENT, MomentAcc, Opinion, merge_moment
-from epistemetry.panel.redundancy import effective_weight
+from epistemetry.panel.redundancy import IndependentFrames, effective_weight
 from epistemetry.panel.verdict import consensus_anomaly, verdict
 
 # -------------------------------------------------------------------------------------------
@@ -173,18 +173,18 @@ _FIBER_NOISE_FLOORS = np.array(
 
 
 def test_consensus_aggregator_matches_verdict_bit_identical():
-    """The hard identity gate: Consensus().present over an Opinion built
-    from a fiber must equal BOTH verdict(opinion) (same accumulator, different entry point) AND
-    consensus_anomaly(scores, noise_floors) (the original transient-fiber computation) exactly --
+    """The hard identity gate: Consensus.present over an Opinion built from a fiber must equal
+    BOTH verdict(opinion) (same accumulator, different entry point) AND consensus_anomaly (the
+    original transient-fiber computation) exactly --
     ConsensusResult.__eq__ is atol=0, not np.allclose."""
     rng = np.random.default_rng(0)
     scores = [rng.standard_normal((3, 5)) for _ in range(4)]  # F=4 frames, N=3, C=5
     nfs = rng.uniform(0, 1, size=(4, 3))  # (F, N)
-    op = Opinion.from_fiber(scores, frame_reliability(nfs))
-    result = Consensus().present(op)
+    op = Opinion.from_fiber(scores, frame_reliability(nfs), multiplicity=np.ones(len(scores)))
+    result = Consensus(counting=IndependentFrames()).present(op)
     assert isinstance(result, ConsensusResult)
     assert result == verdict(op)
-    assert result == consensus_anomaly(scores, nfs)
+    assert result == consensus_anomaly(scores, nfs, counting=IndependentFrames())
 
 
 def test_weighted_median_matches_verdict_score():
@@ -194,25 +194,25 @@ def test_weighted_median_matches_verdict_score():
     rng = np.random.default_rng(1)
     scores = [rng.standard_normal((3, 5)) for _ in range(4)]
     nfs = rng.uniform(0, 1, size=(4, 3))
-    op = Opinion.from_fiber(scores, frame_reliability(nfs))
-    np.testing.assert_array_equal(WeightedMedian().present(op), verdict(op).score)
+    op = Opinion.from_fiber(scores, frame_reliability(nfs), multiplicity=np.ones(len(scores)))
+    np.testing.assert_array_equal(WeightedMedian(counting=IndependentFrames()).present(op), verdict(op).score)
 
 
 def test_weighted_iqr_matches_verdict_conflict():
     rng = np.random.default_rng(2)
     scores = [rng.standard_normal((3, 5)) for _ in range(4)]
     nfs = rng.uniform(0, 1, size=(4, 3))
-    op = Opinion.from_fiber(scores, frame_reliability(nfs))
-    np.testing.assert_array_equal(WeightedIQR().present(op), verdict(op).conflict)
+    op = Opinion.from_fiber(scores, frame_reliability(nfs), multiplicity=np.ones(len(scores)))
+    np.testing.assert_array_equal(WeightedIQR(counting=IndependentFrames()).present(op), verdict(op).conflict)
 
 
 def test_weighted_median_and_iqr_nan_where_confidence_is_zero():
     """Degenerate-language guard (sum_w<=1e-9 -> NaN): lang2's noise_floor=1.0 every frame ->
     reliability 0 every frame -> confidence 0, and score/conflict must read NaN, not garbage from
     weighted_quantile on all-zero weights silently surviving the mask."""
-    op = Opinion.from_fiber(_FIBER_SCORES, frame_reliability(_FIBER_NOISE_FLOORS))
-    median = WeightedMedian().present(op)
-    iqr = WeightedIQR().present(op)
+    op = Opinion.from_fiber(_FIBER_SCORES, frame_reliability(_FIBER_NOISE_FLOORS), multiplicity=np.ones(len(_FIBER_SCORES)))
+    median = WeightedMedian(counting=IndependentFrames()).present(op)
+    iqr = WeightedIQR(counting=IndependentFrames()).present(op)
     assert np.all(np.isnan(median[2])) and np.all(np.isnan(iqr[2]))
     np.testing.assert_array_equal(median[:2], np.array([[1.0, 10.0], [5.0, 50.0]]))
     np.testing.assert_array_equal(iqr[:2], np.array([[8.0, 80.0], [0.0, 0.0]]))
@@ -222,9 +222,9 @@ def test_fiber_prepare_matches_opinion_from_fiber():
     """prepare() must be the vectorized equivalent of Opinion.from_fiber(list-of-frames, weights)
     -- not merely something that happens to agree with it on present() output."""
     weights = frame_reliability(_FIBER_NOISE_FLOORS)
-    expected = Opinion.from_fiber(_FIBER_SCORES, weights)
+    expected = Opinion.from_fiber(_FIBER_SCORES, weights, multiplicity=np.ones(len(_FIBER_SCORES)))
     values = np.stack(_FIBER_SCORES)  # (F,N,C), the array form of the same fiber
-    for agg in (WeightedMedian(), WeightedIQR(), Consensus()):
+    for agg in (WeightedMedian(counting=IndependentFrames()), WeightedIQR(counting=IndependentFrames()), Consensus(counting=IndependentFrames())):
         assert agg.prepare(values, weights, axis=0) == expected
 
 
@@ -235,8 +235,8 @@ def test_fiber_prepare_accepts_non_zero_frame_axis():
     weights = frame_reliability(_FIBER_NOISE_FLOORS)  # (F,N)
     moved_values = np.moveaxis(values, 0, 1)  # (N=3,F=4,C=2)
     moved_weights = np.moveaxis(weights, 0, 1)  # (N=3,F=4)
-    acc = Consensus().prepare(moved_values, moved_weights, axis=1)
-    expected = Consensus().prepare(values, weights, axis=0)
+    acc = Consensus(counting=IndependentFrames()).prepare(moved_values, moved_weights, axis=1)
+    expected = Consensus(counting=IndependentFrames()).prepare(values, weights, axis=0)
     assert acc == expected
 
 
@@ -244,7 +244,7 @@ def test_fiber_monoid_associativity_and_identity():
     """Same dyadic A/B/C fixtures section 2 uses (exactly float64-representable, so this is a
     genuine associativity check, not float-rounding luck) -- reused here rather than minting a
     parallel set, since both families share the same (F,N,C)/(F,N) input shape contract."""
-    agg = Consensus()
+    agg = Consensus(counting=IndependentFrames())
     a = agg.prepare(_A_VALUES, _A_WEIGHTS, axis=0)
     b = agg.prepare(_B_VALUES, _B_WEIGHTS, axis=0)
     c = agg.prepare(_C_VALUES, _C_WEIGHTS, axis=0)
@@ -270,7 +270,7 @@ def test_fiber_monoid_associativity_and_identity():
 # 4. Frozen gate: a literal reference for consensus_anomaly/verdict on a fixture not used elsewhere
 #    in this file, so this comparison is against a hardcoded value, not a live re-call of the
 #    function under test -- a live re-call would be tautological, since verdict.py delegates to
-#    Consensus (consensus_anomaly and verdict both reduce to Consensus().present(...), so comparing
+#    Consensus (consensus_anomaly and verdict both reduce to consensus_readout(...), so comparing
 #    them against EACH OTHER proves nothing). Captured by a script equivalent to:
 #
 #        rng = np.random.default_rng(20260718)
@@ -331,23 +331,22 @@ def test_consensus_and_verdict_match_frozen():
     header comment for the capture script), atol=0. Comparing against a hardcoded literal, not a
     second live call into consensus_anomaly/verdict, is deliberate: see the header comment above for
     why a mutual comparison would be tautological."""
-    result = consensus_anomaly(_FROZEN_SCORES, _FROZEN_NOISE_FLOORS)
+    result = consensus_anomaly(_FROZEN_SCORES, _FROZEN_NOISE_FLOORS, counting=IndependentFrames())
     np.testing.assert_array_equal(result.score, _FROZEN_EXPECTED_SCORE)
     np.testing.assert_array_equal(result.conflict, _FROZEN_EXPECTED_CONFLICT)
     weights = frame_reliability(_FROZEN_NOISE_FLOORS)
-    opinion = Opinion.from_fiber(_FROZEN_SCORES, weights)
+    opinion = Opinion.from_fiber(_FROZEN_SCORES, weights, multiplicity=np.ones(len(_FROZEN_SCORES)))
     v = verdict(opinion)
     np.testing.assert_array_equal(v.score, _FROZEN_EXPECTED_SCORE)
     np.testing.assert_array_equal(v.conflict, _FROZEN_EXPECTED_CONFLICT)
     assert v.n_eff == result.n_eff
 
-    # `confidence` is bit-identical to the frozen capture, and stays so: the redundancy correction
-    # is opt-in via `Consensus(multiplicity=...)` because it cannot be estimated from what an
-    # Opinion holds (see Consensus's docstring), and `consensus_anomaly`/`verdict` take the default.
+    # `confidence` is bit-identical to the frozen capture, which predates the redundancy
+    # correction: counting every frame once divides each weight by exactly 1.
     np.testing.assert_array_equal(result.confidence, _FROZEN_EXPECTED_CONFIDENCE)
     np.testing.assert_array_equal(v.confidence, _FROZEN_EXPECTED_CONFIDENCE)
     np.testing.assert_array_equal(opinion.sum_w, _FROZEN_EXPECTED_CONFIDENCE)
-    assert result.n_eff == float(len(_FROZEN_SCORES))   # no discount applied at the default
+    assert result.n_eff == float(len(_FROZEN_SCORES))   # IndependentFrames: no discount
 
 
 def test_consensus_retains_fiber_mean_collapses():
@@ -355,7 +354,7 @@ def test_consensus_retains_fiber_mean_collapses():
     accumulator is an Opinion (has `.values`/`.weights`, the exact fiber); WeightedMean's
     accumulator is a MomentAcc (no `.values`/`.weights` at all) -- same input shape, structurally
     different retention, with no needs_fiber flag anywhere in the surface."""
-    acc_consensus = Consensus().prepare(_A_VALUES, _A_WEIGHTS, axis=0)
+    acc_consensus = Consensus(counting=IndependentFrames()).prepare(_A_VALUES, _A_WEIGHTS, axis=0)
     acc_mean = WeightedMean().prepare(_A_VALUES, _A_WEIGHTS, axis=0)
     assert hasattr(acc_consensus, "values") and hasattr(acc_consensus, "weights")
     assert not hasattr(acc_mean, "values") and not hasattr(acc_mean, "weights")

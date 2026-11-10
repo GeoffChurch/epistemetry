@@ -17,6 +17,7 @@ from epistemetry.panel.aggregate import (
     WeightedIQR,
     WeightedMean,
     WeightedMedian,
+    consensus_readout,
     moment_prior,
 )
 from epistemetry.panel.anchor import anchored_confirm, forward_accuracy
@@ -39,6 +40,10 @@ from epistemetry.panel.coherence import (
 from epistemetry.panel.moments import frame_reliability, robust_z, weighted_median, weighted_quantile
 from epistemetry.panel.opinion import MomentAcc, Opinion, merge, merge_moment
 from epistemetry.panel.redundancy import (
+    DeclaredMultiplicity,
+    EstimatedMultiplicity,
+    FrameCounting,
+    IndependentFrames,
     clip_bias,
     common_factor_residual,
     debias_multiplicity,
@@ -116,6 +121,10 @@ __all__ = [
     "merge",
     "merge_moment",
     # epistemetry.panel.redundancy
+    "DeclaredMultiplicity",
+    "EstimatedMultiplicity",
+    "FrameCounting",
+    "IndependentFrames",
     "clip_bias",
     "debias_multiplicity",
     "estimate_multiplicity",
@@ -137,4 +146,5 @@ __all__ = [
     "WeightedMedian",
     "moment_prior",
     "ConsensusResult",
+    "consensus_readout",
 ]

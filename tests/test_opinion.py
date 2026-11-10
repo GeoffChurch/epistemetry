@@ -6,6 +6,7 @@ output on the exact fixture used below:
 
     import numpy as np
     from epistemetry.panel.moments import frame_reliability
+    from epistemetry.panel.redundancy import IndependentFrames
     from epistemetry.panel.verdict import consensus_anomaly
 
     scores = [
@@ -15,7 +16,7 @@ output on the exact fixture used below:
         np.array([[9.0, 90.0], [5.0, 50.0], [100.0, 200.0]]),
     ]
     noise_floors = np.array([[0., 0., 1.], [0., 0., 1.], [0., 0., 1.], [0., 0., 1.]])
-    result = consensus_anomaly(scores, noise_floors)
+    result = consensus_anomaly(scores, noise_floors, counting=IndependentFrames())
     print(result.score.tolist(), result.confidence.tolist(), result.conflict.tolist())
     print(frame_reliability(noise_floors).tolist())    # == the `weights` from_fiber is fed
 
@@ -36,11 +37,14 @@ Concatenation of the exact fiber, by contrast, is exactly associative regardless
 """
 from __future__ import annotations
 
+import dataclasses
+
 import numpy as np
 import pytest
 
 from epistemetry.panel.moments import frame_reliability, weighted_quantile
 from epistemetry.panel.opinion import EMPTY, Opinion, merge
+from epistemetry.panel.redundancy import IndependentFrames
 
 # -------------------------------------------------------------------------------------------
 # 1. Reproduction -- the hard gate: Opinion's stored fiber must reproduce consensus_anomaly's
@@ -94,7 +98,7 @@ def test_opinion_from_fiber_reproduces_consensus_anomaly():
 
     # epistemetry.panel.moments.frame_reliability, the weights consensus_anomaly applies.
     weights = frame_reliability(_NOISE_FLOORS)
-    opinion = Opinion.from_fiber(_SCORES, weights)
+    opinion = Opinion.from_fiber(_SCORES, weights, multiplicity=np.ones(len(_SCORES)))
 
     score, confidence, conflict = _reduce_like_consensus_anomaly(opinion)
 
@@ -109,7 +113,7 @@ def test_opinion_from_fiber_reproduces_consensus_anomaly():
 def test_opinion_from_fiber_stores_exact_fiber():
     """The stored fiber IS S/W, not a summary of them -- shape + value identity, direct."""
     weights = frame_reliability(_NOISE_FLOORS)
-    opinion = Opinion.from_fiber(_SCORES, weights)
+    opinion = Opinion.from_fiber(_SCORES, weights, multiplicity=np.ones(len(_SCORES)))
     assert opinion.values.shape == (4, 3, 2)
     assert opinion.weights.shape == (4, 3)
     assert opinion.n == 4
@@ -128,7 +132,7 @@ def test_from_fiber_sufficient_stats_match_hand_computation():
     (lang=row, concept=col). E.g. lang0,concept0: Σw·x = 1.0*1 + 0.5*5 = 3.5;
     Σw·x² = 1.0*1² + 0.5*5² = 13.5.
     """
-    opinion = Opinion.from_fiber(_A_SCORES, _A_WEIGHTS)
+    opinion = Opinion.from_fiber(_A_SCORES, _A_WEIGHTS, multiplicity=np.ones(len(_A_SCORES)))
     np.testing.assert_array_equal(opinion.sum_w, np.array([1.5, 1.5]))
     np.testing.assert_array_equal(opinion.sum_wx, np.array([[3.5, 5.0], [8.5, 10.0]]))
     np.testing.assert_array_equal(opinion.sum_wx2, np.array([[13.5, 22.0], [53.5, 72.0]]))
@@ -154,9 +158,9 @@ _C_WEIGHTS = np.array([[2.0, 2.0]])
 
 
 def _abc():
-    a = Opinion.from_fiber(_A_SCORES, _A_WEIGHTS)
-    b = Opinion.from_fiber(_B_SCORES, _B_WEIGHTS)
-    c = Opinion.from_fiber(_C_SCORES, _C_WEIGHTS)
+    a = Opinion.from_fiber(_A_SCORES, _A_WEIGHTS, multiplicity=np.ones(len(_A_SCORES)))
+    b = Opinion.from_fiber(_B_SCORES, _B_WEIGHTS, multiplicity=np.ones(len(_B_SCORES)))
+    c = Opinion.from_fiber(_C_SCORES, _C_WEIGHTS, multiplicity=np.ones(len(_C_SCORES)))
     return a, b, c
 
 
@@ -203,7 +207,7 @@ def test_merge_incompatible_shapes_raises():
     """Merging opinions over different language/concept grids must fail loud, not silently
     corrupt -- np.concatenate's own shape check is the enforcement; no bespoke check needed."""
     a, _, _ = _abc()  # N=2, C=2
-    other = Opinion.from_fiber([np.array([[1.0, 2.0, 3.0]])], np.array([[1.0]]))  # N=1, C=3
+    other = Opinion.from_fiber([np.array([[1.0, 2.0, 3.0]])], np.array([[1.0]]), multiplicity=np.ones(len([np.array([[1.0, 2.0, 3.0]])])))  # N=1, C=3
     with pytest.raises(ValueError):
         merge(a, other)
 
@@ -217,7 +221,8 @@ def test_opinion_eq_detects_differences():
     assert a != b
     assert a != EMPTY
     assert (a == "not an opinion") is False
-    assert a == Opinion.from_fiber(_A_SCORES, _A_WEIGHTS)  # same content, different object
+    same = Opinion.from_fiber(_A_SCORES, _A_WEIGHTS, multiplicity=np.ones(len(_A_SCORES)))
+    assert a == same  # same content, different object
     a_perturbed = Opinion(
         values=a.values,
         weights=a.weights,
@@ -225,7 +230,11 @@ def test_opinion_eq_detects_differences():
         sum_w=a.sum_w,
         sum_wx=a.sum_wx,
         sum_wx2=a.sum_wx2 + 1.0,  # differs ONLY here
+        multiplicity=a.multiplicity,
     )
+    assert a != a_perturbed
+    a_recounted = dataclasses.replace(a, multiplicity=a.multiplicity + 1.0)   # and here
+    assert a != a_recounted
     assert a != a_perturbed
 
 
@@ -245,7 +254,7 @@ def test_to_dict_from_dict_round_trip():
 def test_to_dict_returns_plain_dict_with_expected_keys():
     o, _, _ = _abc()
     d = o.to_dict()
-    assert set(d.keys()) == {"values", "weights", "n", "sum_w", "sum_wx", "sum_wx2"}
+    assert set(d.keys()) == {"values", "weights", "n", "sum_w", "sum_wx", "sum_wx2", "multiplicity"}
     np.testing.assert_array_equal(d["values"], o.values)
     assert d["values"] is not o.values  # asdict() copies -- no shared-buffer aliasing hazard
 
@@ -260,7 +269,7 @@ def test_to_dict_returns_plain_dict_with_expected_keys():
 
 def test_from_fiber_copies_weights_defensively():
     weights = _A_WEIGHTS.copy()  # a private copy: about to mutate it in place
-    opinion = Opinion.from_fiber(_A_SCORES, weights)
+    opinion = Opinion.from_fiber(_A_SCORES, weights, multiplicity=np.ones(len(_A_SCORES)))
     before = opinion.weights.copy()
     weights[0, 0] = 999.0
     np.testing.assert_array_equal(opinion.weights, before)
@@ -289,6 +298,7 @@ _VALID_SHAPE_KWARGS = dict(
     sum_w=np.zeros(2),
     sum_wx=np.zeros((2, 2)),
     sum_wx2=np.zeros((2, 2)),
+    multiplicity=np.ones(2),
 )
 
 
@@ -301,6 +311,8 @@ _VALID_SHAPE_KWARGS = dict(
         ("sum_w", np.zeros(3)),  # shape must be (N,)
         ("sum_wx", np.zeros((3, 2))),  # shape must be (N,C)
         ("sum_wx2", np.zeros((2, 3))),  # shape must be (N,C)
+        ("multiplicity", np.ones(3)),  # shape must be (F,)
+        ("multiplicity", np.array([1.0, 0.5])),  # every frame counts itself at least once
     ],
 )
 def test_post_init_validates_shapes(field, bad_value):
