@@ -460,10 +460,12 @@ Vehtari 2020; `docs/superpowers/specs/2026-11-09-psis-lfo.md`). A call is foreca
 by the likelihood of the verdicts recorded since and Pareto-smoothed (`stats.psis`); where the weights' k-hat exceeds
 the threshold, the rule refits on the base and the calls so far and the sequence continues from that fit. Effects the
 fit never saw, a new instrument's among them (declared from `data`'s own instrument decomposition), are drawn once for
-the sequence and weighted with the draws. `refit` is a Strategy, `AboveKHat(threshold=)` (the paper's 0.7) or
+the sequence and weighted with the draws. `refit` is a Strategy: `AboveKHat(threshold=)` (the paper's 0.7),
+`AboveKHatOrFewDraws(threshold=, effective_draws=)`, which also refits where the weights rest on too few draws, or
 `Always()`, which is the exact refit-every-call procedure, `fit` on each prefix then `predict`, bit for bit. `fit` is
 the caller's, so gating and caching are too. Each `Forecast` carries its `k_hat`, its weights' `effective_draws` and
-whether it was `refitted`.
+whether it was `refitted`. A held-out call that recorded no verdict is passed as `Unjudged`: it is forecast where it
+stands and tells the later calls nothing.
 
 ```python
 from functools import partial
@@ -471,7 +473,7 @@ from epistemetry.ratings.lfo import AboveKHat, forecasts
 
 fit = partial(sample_gated, sampling=sampling, priors=priors, gate=gate, check=Posterior.diagnostics)
 made = forecasts(data, tournament_calls, fit=fit, refit=AboveKHat(threshold=0.7))   # the calls in the order made
-log_loss = -sum(math.log(f.p if f.comparison.first_won == 1.0 else 1.0 - f.p) for f in made)
+log_loss = -sum(math.log(f.p if f.comparison.first_won == 1.0 else 1.0 - f.p) for f in made)   # with no Unjudged call
 ```
 
 Against `Always()` on simulated stores of six 30-call tournaments (four seeds of each shape, every prefix fit passing

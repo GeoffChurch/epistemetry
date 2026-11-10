@@ -48,6 +48,13 @@ class Smoothed(NamedTuple):
     log_weights: np.ndarray     #: (S,), normalized: their exponentials sum to 1
     k_hat: float                #: the fitted tail's shape; inf where the tail could not be fitted
 
+    @property
+    def effective_draws(self) -> float:
+        """Kish's effective sample size of the weights: 1 over the sum of their squares, the draws' count for
+        uniform weights."""
+        w = np.exp(self.log_weights)
+        return float(1.0 / (w @ w))
+
 
 class _Tail(NamedTuple):
     """A generalized Pareto distribution fitted to a tail's excesses."""

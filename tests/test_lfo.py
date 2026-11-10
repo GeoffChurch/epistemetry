@@ -12,7 +12,7 @@ import pytest
 
 from epistemetry.models.posterior import NonCentered, Sampling
 from epistemetry.ratings.candidate import Candidate
-from epistemetry.ratings.lfo import AboveKHat, Always, Forecast, forecasts
+from epistemetry.ratings.lfo import AboveKHat, AboveKHatOrFewDraws, Always, Forecast, Unjudged, forecasts
 from epistemetry.ratings.pairwise import Comparison, ComparisonData
 from epistemetry.ratings.posterior import Posterior, input_digest, sample_gated
 from epistemetry.stats import psis
@@ -74,7 +74,7 @@ def fits() -> Fits:
     return Fits(SMALL, ANY)
 
 
-def _candidate(data: ComparisonData[str, str], c: Comparison) -> Candidate[str, str]:
+def _candidate(data: ComparisonData[str, str], c: Comparison | Unjudged) -> Candidate[str, str]:
     return Candidate(instrument=data.instruments[c.instrument], first=data.items[c.first],
                      second=data.items[c.second], first_affine=c.first_affine, second_affine=c.second_affine)
 
@@ -242,7 +242,8 @@ def test_what_is_not_a_held_out_sequence_of_the_data_is_refused_before_any_fit(f
 # ---- agreement with the exact forecasts (slow) ----------------------------------------------------------------------
 
 def _log_loss(made: Sequence[Forecast]) -> float:
-    return -sum(math.log(f.p if f.comparison.first_won == 1.0 else 1.0 - f.p) for f in made)
+    judged = [(f.p, f.comparison.first_won) for f in made if isinstance(f.comparison, Comparison)]
+    return -sum(math.log(p if won == 1.0 else 1.0 - p) for p, won in judged)
 
 
 @pytest.mark.slow
@@ -264,3 +265,45 @@ def test_the_approximate_forecasts_agree_with_refitting_every_prefix(new: bool) 
         e.p for a, e in zip(approximate, exact, strict=True) if a.refitted]
     assert float(gaps.max()) < 0.12 and float(gaps.mean()) < 0.03
     assert abs(_log_loss(approximate) - _log_loss(exact)) < 0.02 * len(exact)
+
+
+def test_a_floor_on_effective_draws_refits_where_k_hat_alone_would_not(fits: Fits) -> None:
+    """Under no k-hat threshold the sequence is forecast from one fit, its effective draws falling as verdicts
+    accumulate; a floor above the least of them refits there, and no returned forecast is below the floor. Where no
+    forecast is below the floor, the rule is `AboveKHat`'s."""
+    t = _store(2, new=False, held=12)
+    one = forecasts(t.data, t.held_out, fit=fits, refit=NEVER)
+    least = min(f.effective_draws for f in one)
+    assert [f.refitted for f in one] == [True, *[False] * 11] and least < one[0].effective_draws
+    floor = (least + one[0].effective_draws) / 2
+    got = forecasts(t.data, t.held_out, fit=fits, refit=AboveKHatOrFewDraws(threshold=math.inf, effective_draws=floor))
+    assert sum(f.refitted for f in got) > 1
+    assert all(f.effective_draws >= floor for f in got)
+    first = next(i for i, f in enumerate(one) if f.effective_draws < floor)
+    assert got[:first] == one[:first] and got[first].refitted
+    assert forecasts(t.data, t.held_out, fit=fits,
+                     refit=AboveKHatOrFewDraws(threshold=math.inf, effective_draws=0.0)) == one
+
+
+def test_a_call_with_no_verdict_is_forecast_and_tells_the_later_calls_nothing(fits: Fits) -> None:
+    """A failed call stands in the sequence as `Unjudged`: it gets the forecast a call there would, the calls after it
+    are weighted as if it were not there, and a refit's data do not hold it."""
+    t = _store(2, new=False, held=8)
+    c = t.held_out[3]
+    # the call that follows it, failed once first: it names no effect the sequence would not, so the unseen effects'
+    # draws are the same with it and without it, and the comparison below is exact
+    failed = Unjudged(instrument=c.instrument, first=c.first, second=c.second, first_affine=c.first_affine,
+                      second_affine=c.second_affine)
+    sequence: list[Comparison | Unjudged] = [*t.held_out[:3], failed, *t.held_out[3:]]
+    without = forecasts(t.data, t.held_out, fit=fits, refit=NEVER)
+    got = forecasts(t.data, sequence, fit=fits, refit=NEVER)
+    assert [f.comparison for f in got] == sequence
+    assert got[3].k_hat == without[3].k_hat and got[3].effective_draws == without[3].effective_draws
+    assert got[3].p == without[3].p
+    for f, g in zip([*got[:3], *got[4:]], without, strict=True):
+        assert f.k_hat == g.k_hat and f.effective_draws == g.effective_draws and f.refitted == g.refitted
+    fits.asked.clear()
+    exact = forecasts(t.data, sequence, fit=fits, refit=Always())
+    assert all(f.refitted for f in exact) and len(fits.asked) == len(sequence)
+    assert fits.asked[4].data == t.data.restricted([*_base(t), *t.held_out[:3]])
+    assert fits.asked[5].data == t.data.restricted([*_base(t), *t.held_out[:4]])

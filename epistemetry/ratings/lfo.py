@@ -41,10 +41,21 @@ from epistemetry.stats import psis
 from epistemetry.stats.records import Recordable
 
 
-class Forecast(NamedTuple):
-    """One held-out comparison's forecast, made from the comparisons before it."""
+class Unjudged(NamedTuple):
+    """A held-out call that recorded no verdict (a failed call), in `data`'s indices: it is forecast where it stands
+    in the sequence, and tells the calls after it nothing."""
 
-    comparison: Comparison          #: the held-out call, in `data`'s indices
+    instrument: int
+    first: int
+    second: int
+    first_affine: float
+    second_affine: float
+
+
+class Forecast(NamedTuple):
+    """One held-out call's forecast, made from the comparisons before it."""
+
+    comparison: Comparison | Unjudged   #: the held-out call, in `data`'s indices
     p: float                        #: the probability that its first item wins
     k_hat: float | None             #: the weights' Pareto shape; None at a fit, where the weights are uniform
     effective_draws: float          #: the weights' effective sample size (Kish's); the fit's draws at a fit
@@ -78,6 +89,22 @@ class AboveKHat(Recordable, namespace="epistemetry"):
 
 
 @dataclass(frozen=True, kw_only=True)
+class AboveKHatOrFewDraws(Recordable, namespace="epistemetry"):
+    """Refit where k-hat exceeds `threshold`, or where the smoothed weights' effective sample size (Kish's) falls
+    below `effective_draws`. k-hat reads the tail's shape and not how few draws carry the weight: on
+    a consumer's item store the four forecasts furthest from the exact ones (0.029 to 0.063 in p) had
+    k-hat below 0.6 on 65 to 320 effective draws of 4,000 (GeoffChurch/epistemetry#20)."""
+
+    threshold: float
+    effective_draws: float
+
+    def smoothed(self, log_weights: Float[np.ndarray, "D"]) -> psis.Smoothed | None:
+        smoothed = psis.smooth(log_weights)
+        return (smoothed if smoothed.k_hat <= self.threshold and smoothed.effective_draws >= self.effective_draws
+                else None)
+
+
+@dataclass(frozen=True, kw_only=True)
 class Always(Recordable, namespace="epistemetry"):
     """Refit at every call: the exact forecasts, each `fit` on its prefix followed by `Posterior.predict`, bit for
     bit. The reference the approximation is measured against."""
@@ -87,7 +114,7 @@ class Always(Recordable, namespace="epistemetry"):
 
 
 def _win_draws(post: Posterior[Item, Instrument], data: ComparisonData[Item, Instrument],
-               calls: Sequence[Comparison]) -> Float[np.ndarray, "D n"]:
+               calls: Sequence[Comparison | Unjudged]) -> Float[np.ndarray, "D n"]:
     """Each of `calls`' win probability under each of `post`'s draws, every effect `post` has no column for drawn once
     for all of them, from the stream `Posterior.predict` draws from. An instrument `post`'s data do not hold is
     declared new with the levels `data`'s instrument decomposition records for it, which `win_draws` resolves."""
@@ -108,33 +135,35 @@ def _log_likelihood(win: Float[np.ndarray, "D"], first_won: float) -> Float[np.n
         return np.asarray(np.log(win) if first_won == 1.0 else np.log1p(-win))
 
 
-def _exact(call: Comparison, win: Float[np.ndarray, "D n"]) -> Forecast:
+def _exact(call: Comparison | Unjudged, win: Float[np.ndarray, "D n"]) -> Forecast:
     """The forecast of the first of the calls `win` holds, at the fit `win` is drawn under: `Posterior.predict`'s, to
     the last bit (the mean of a one-column array, as `predict` takes it of a single candidate)."""
     p = np.ascontiguousarray(win[:, :1]).mean(axis=0)
     return Forecast(comparison=call, p=float(p[0]), k_hat=None, effective_draws=float(win.shape[0]), refitted=True)
 
 
-def forecasts(data: ComparisonData[Item, Instrument], held_out: Sequence[Comparison], *,
+def forecasts(data: ComparisonData[Item, Instrument], held_out: Sequence[Comparison | Unjudged], *,
               fit: Callable[[ComparisonData[Item, Instrument]], Posterior[Item, Instrument]],
               refit: Refit) -> tuple[Forecast, ...]:
     """The forecast of each of `held_out` from the comparisons before it, in `held_out`'s order.
 
     `data` is everything, base and sequence together; `held_out` is the sequence in the order its calls were made, each
-    one of `data.comparisons`, and the base is every other comparison. The first call is forecast from `fit` of the
+    one of `data.comparisons` or `Unjudged` (a call that recorded no verdict, which `data` does not hold), and the base
+    is every other comparison. An unjudged call is forecast where it stands and leaves the weights as they are. The first call is forecast from `fit` of the
     base alone. Each later call i is forecast from the last fit's draws, weighted by the likelihood of the verdicts
     recorded since and Pareto-smoothed, unless `refit` gives no weights for it (their k-hat is too high): then from
     `fit(data.restricted(base + held_out[:i]))`, and the sequence continues from that fit.
 
     `fit` is the caller's: `sample_gated` under its settings, or a store of gated fits read by digest. Whatever it
-    raises propagates (`NotMixed`), so no forecast rests on chains that did not mix. `refit` is `AboveKHat(threshold=)`
-    or `Always()`, required: it decides which forecasts are approximate."""
+    raises propagates (`NotMixed`), so no forecast rests on chains that did not mix. `refit` is `AboveKHat`,
+    `AboveKHatOrFewDraws` or `Always()`, required: it decides which forecasts are approximate."""
     calls = tuple(held_out)
-    undecided = [c for c in calls if c.first_won not in (0.0, 1.0)]
+    judged = [c for c in calls if isinstance(c, Comparison)]        # the input's kind, not a configured mode
+    undecided = [c for c in judged if c.first_won not in (0.0, 1.0)]
     if undecided:
         raise ValueError(f"{undecided[0]} records no verdict of 0 or 1: a Bernoulli verdict is 0 or 1")
     spare = Counter(data.comparisons)
-    spare.subtract(calls)
+    spare.subtract(judged)
     extra = sorted(c for c, k in spare.items() if k < 0)
     if extra:
         raise ValueError(f"{extra[:3]} are not among the data's comparisons (as often as held out)")
@@ -146,15 +175,17 @@ def forecasts(data: ComparisonData[Item, Instrument], held_out: Sequence[Compari
     log_weights = np.zeros(win.shape[0])
     out = [_exact(calls[0], win)]
     for i in range(1, len(calls)):
-        log_weights = log_weights + _log_likelihood(win[:, i - 1 - start], calls[i - 1].first_won)
+        last = calls[i - 1]
+        if isinstance(last, Comparison):
+            log_weights = log_weights + _log_likelihood(win[:, i - 1 - start], last.first_won)
         smoothed = refit.smoothed(log_weights)
         if smoothed is None:
             start = i
-            win = _win_draws(fit(data.restricted([*base, *calls[:i]])), data, calls[i:])
+            win = _win_draws(fit(data.restricted([*base, *(c for c in calls[:i] if isinstance(c, Comparison))])), data, calls[i:])
             log_weights = np.zeros(win.shape[0])
             out.append(_exact(calls[i], win))
         else:
             weights = np.exp(smoothed.log_weights)
             out.append(Forecast(comparison=calls[i], p=float(weights @ win[:, i - start]), k_hat=smoothed.k_hat,
-                                effective_draws=float(1.0 / (weights @ weights)), refitted=False))
+                                effective_draws=smoothed.effective_draws, refitted=False))
     return tuple(out)

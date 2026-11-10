@@ -138,7 +138,7 @@ EXAMPLES: tuple[Recordable, ...] = (
     posterior.NonCentered(), posterior.PartiallyCentered(fitting=FITTING),
     posterior.Sampling(chains=4, warmup=1000, draws=1000, target_accept=0.9, max_depth=10,
                        parametrization=posterior.PartiallyCentered(fitting=FITTING)),
-    lfo.AboveKHat(threshold=0.7), lfo.Always(),
+    lfo.AboveKHat(threshold=0.7), lfo.AboveKHatOrFewDraws(threshold=0.7, effective_draws=400.0), lfo.Always(),
 )
 
 
