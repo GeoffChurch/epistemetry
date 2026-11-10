@@ -286,7 +286,7 @@ instance with inference of its own, the fitted panel model (`panel_fit`).
   (`stats.nuts`), in the coordinates `Sampling.parametrization` states: `NonCentered()`, each effect its spread times a
   unit z, or `PartiallyCentered(fitting=)`, each effect at a power of its spread between non-centered and centered,
   weighted by the share of its precision the data supply, one less its Laplace posterior variance over its prior's at
-  the fit at the mode; both sample the same posterior (#19).
+  the fit at the mode; both sample the same posterior (#26).
   On simulated rating stores with many top-level groups of few items, partial centering at 0.95 reached a fit
   passing the gate on all 16, in a median 91 s against non-centered's 205 s at 0.99, and at 0.9 it is the fastest on
   thin stores; on a real store of few groups crossed with many slots it passed on none of 4 seeds, where non-centered

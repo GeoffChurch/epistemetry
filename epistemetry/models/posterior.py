@@ -15,7 +15,7 @@ gradient in the treatments' coordinates is the treatments' own with the likeliho
 log spread pulled back, so a new factor costs a bincount. A fixed effect's scale is a constant, so its weight would
 only rescale its coordinate, which the mass matrix already does: fixed columns stay at w = 0.
 
-**Which weights** is a Strategy, `Parametrization`, stated in `Sampling` (#19): `NonCentered` puts every w at 0, the
+**Which weights** is a Strategy, `Parametrization`, stated in `Sampling` (#26): `NonCentered` puts every w at 0, the
 sampler as it was; `PartiallyCentered` gives each factor column the share of its effect's precision the data supply, one
 less the Laplace posterior variance over the prior's at the fit at the mode (`models.laplace.fit`). That share is
 marginal, the other columns integrated out: given its neighbors the data pin even a level of a factor with few levels

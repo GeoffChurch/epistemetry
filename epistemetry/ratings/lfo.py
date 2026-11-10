@@ -1,5 +1,5 @@
 """One-step-ahead forecasts of a sequence of comparisons from as few fits as the data allow: approximate
-leave-future-out cross-validation (GeoffChurch/epistemetry#20).
+leave-future-out cross-validation (GeoffChurch/epistemetry#27).
 
 Bürkner, Gabry and Vehtari (2020), "Approximate leave-future-out cross-validation for Bayesian time series models",
 *Journal of Statistical Computation and Simulation* 90(14), on Pareto-smoothed importance sampling

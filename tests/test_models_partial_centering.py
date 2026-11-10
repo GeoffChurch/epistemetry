@@ -1,4 +1,4 @@
-"""Partial centering (#19): the density in the partially
+"""Partial centering (#26): the density in the partially
 centered coordinates is the non-centered one plus its Jacobian, its gradient is its derivative, the weights center what
 the data pin and leave non-centered what they barely touch, and (slow) every parametrization samples the same posterior
 and is calibrated."""
@@ -22,7 +22,7 @@ from tests.pairwise_sim import (
     FITTING, PARAMETRIZATIONS, PARTIALLY_CENTERED, PRIORS, GroupedTruth, Levels, grouped_store, data_of, simulate,
 )
 
-#: A grouped store in #19's region: a group's effect pinned (three items a group, each judged about 39 times).
+#: A grouped store in #26's region: a group's effect pinned (three items a group, each judged about 39 times).
 PINNED = GroupedTruth(group=1.5, model=0.8, position=0.5, residual=0.2)
 
 

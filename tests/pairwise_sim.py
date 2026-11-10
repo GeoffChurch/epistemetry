@@ -248,7 +248,7 @@ def factor_store(seed: int = 0, n: int = 1500, *, noise: bool = False
 
 
 class GroupedTruth(NamedTuple):
-    """A grouped store's quality decomposition: each factor's spread and the residual's (#19's region is a high total,
+    """A grouped store's quality decomposition: each factor's spread and the residual's (#26's region is a high total,
     a low residual share and a high `group` share)."""
 
     group: float
@@ -260,7 +260,7 @@ class GroupedTruth(NamedTuple):
 def grouped_store(seed: int, *, truth: GroupedTruth, n: int, groups: int, positions: int, models: int, judges: int,
                   instruments_per_judge: int, instrument_spread: float, bias_sd: float, within_position: bool
                   ) -> tuple[ComparisonData[str, str], Truth]:
-    """A store of grouped items (#19): `groups` groups of `positions` items each, one per position, so the item factor
+    """A store of grouped items (#26): `groups` groups of `positions` items each, one per position, so the item factor
     `group` holds `positions` items per level, crossed with `position` and with `model` (group g made by model
     `g % models`); `judges` judges of `instruments_per_judge` instruments each, every instrument its own terms
     (`InstrumentDecomposition.independent`), affine to its judge's model's items, its offset, sensitivity and pair
@@ -296,7 +296,7 @@ class Tournaments(NamedTuple):
 def tournament_store(seed: int, *, tournaments: int, items: int, calls: int, judges: Sequence[str],
                      base_instruments: Sequence[int], held_out_instruments: Sequence[int], quality_spread: float,
                      judge_sd: float, deviation_spread: float, instrument_spread: float) -> Tournaments:
-    """A sequence of tournaments (GeoffChurch/epistemetry#20): `tournaments` tournaments of `calls` calls each, every
+    """A sequence of tournaments (GeoffChurch/epistemetry#27): `tournaments` tournaments of `calls` calls each, every
     one over its own `items` items, a call a uniformly drawn pair in a random order. Instrument s is judge
     `judges[s]`'s under `pooled_by("judge", judges)`: its order advantage and affinity bonus its judge's N(0,
     judge_sd^2) plus its own N(0, deviation_spread^2), its offsets, sensitivities and pair terms at `instrument_spread`;

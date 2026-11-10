@@ -4,7 +4,7 @@
 # So CI installs the extra and asserts it imported, which is what makes the annotations a contract
 # rather than decoration.
 #
-# Cost (#16): a run is about 30 min of the account's private-repo minutes, which ran out on 2026-11-05.
+# Cost (#23): a run is about 30 min of the account's private-repo minutes, which ran out on 2026-11-05.
 # So a branch is tested when its PR opens, not on every WIP push, and a push supersedes its branch's
 # run in progress. The private-repo runner has 2 vCPUs (OpenBLAS reports num_threads 2), so the
 # suite runs on one xdist worker per vCPU, each BLAS single-threaded so the workers don't contend,
