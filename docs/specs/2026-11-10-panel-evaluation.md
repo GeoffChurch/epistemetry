@@ -1,6 +1,6 @@
 # Evaluating the panel pipeline: which of its choices survive, and as what
 
-Status: in progress; steps 1 to 3 done.
+Status: in progress; steps 1 to 3 done, and the loading weight added after them.
 Issues: #29 (the reliability weight), #30 (`coembedding_em`), both answered by this evaluation.
 
 ## Why
@@ -184,9 +184,32 @@ Found in `panel_fit`, reported and not fixed in this step:
 - a quality factor that vanishes is not reported as such: the reliabilities go to 0 and the scores to 10⁻¹⁵⁵ with no `NotIdentified`, and the EM runs to its cap;
 - scores with a point mass, read as exact, raise in the posterior's Cholesky rather than being refused or flagged, and `UndeclaredStart` passes the raise on, so a fit with both starts fails on any zero-inflated panel even where the data start alone succeeds.
 
+## After step 3: the loading as a weight
+
+The loading `r = 1 − nf` itself, added as a weight (and `oracle_loading` from the true reliability), rerun at 100 seeds; every earlier arm's numbers are unchanged on every panel.
+`relational/loading/percentile/median` is the only candidate undominated in all 12 cells.
+
+Against `r²` (percentile, median), averaged over regimes, by panel size [range over regimes]:
+
+| | 3 embedders | 6 | 14 |
+|---|---|---|---|
+| detection | −0.005 [−0.016, +0.002] | −0.007 | −0.004 |
+| worst-case artifact | **+0.066** [−0.004, +0.147] | +0.047 [+0.002, +0.129] | +0.024 |
+| random artifact | +0.018 | 0.000 | −0.004 |
+| conflict | **+0.084** [+0.013, +0.172] | −0.008 | −0.007 |
+| efficiency | −0.017 [−0.039, 0.000] | −0.017 [−0.060, +0.001] | −0.003 |
+
+Against uniform it gains +0.052, +0.029 and +0.007 detection and +0.108, +0.044 and +0.007 efficiency at 3, 6 and 14 embedders, and gives back 0.153, 0.063 and 0.020 of worst-case artifact filtering.
+So it is the middle of the dial the step-2 table showed, and on small panels most of what `r²` gains over uniform it keeps at about half the cost in robustness.
+
 ## Questions step 2 leaves for step 5
 
-- **One dial or named weights.** Uniform, `r²` and precision are three points on one axis of how far the panel trusts its best instrument; a single concentration parameter may describe it better than three Strategies.
+- **The weights as one family with named instances (agreed).**
+  Uniform, `r²` and precision are points on one axis, how far the panel trusts its best instrument, and in factor-model terms (loading `r`, unique variance `1 − r²`) all of them are `loading^a × (unique variance)^(−b)`: uniform (0, 0), the loading `r` (1, 0), `r²` (2, 0), precision (1, 1).
+  So one Strategy, `FactorWeight(loading_power=, unique_power=, unique_floor=)`, every field required and keyword-only, with the named weights as frozen instances of it rather than subclasses: a run records what its weight computes, and two spellings of one weight compare equal.
+  `unique_floor` bounds precision as `r → 1` (the experiment clips `r` at 0.99, a weight of at most 50); it is required in every instance, unused where `unique_power` is 0, since a required field some instances ignore costs less than a second class.
+  A continuous setting is offered only if the evaluation shows the best point moving between regimes in a way the named instances cannot follow.
+  The loading `r` was added as an arm after step 3, because it keeps the best of three instruments under half the weight (44.5% at reliabilities 0.98, 0.80, 0.42, where `r²` gives 54%), so on such a panel the other two instruments, agreeing, outvote it in the weighted median.
 - **Presets, as operating points:** one that reads conflict as disagreement and uses the reliable instruments (`r²`, percentile, median); one that survives its best instrument failing (uniform, raw, median, or co-embedding on small panels); whether an efficiency-first preset earns a place once `panel_fit` is in the table.
 
 ## Open questions

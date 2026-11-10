@@ -15,8 +15,9 @@ Panels are `tests.panel_sim`'s, one per (regime, panel size, seed). Four corrupt
 An arm is a scorer, a weight, a score scale and a location; the conflict is always the weighted inter-quartile width
 of the scaled scores. Scorers: `relational` (`anomaly_from_stack`, today's) and `coembedding` (`coembedding_em` at
 `--em-iters` iterations and the geometry's rank, #30). Weights, per (embedder, language): `uniform`; `plugin`, today's
-`(1 - nf)^2`; `precision`, the factor model's `r / (1 - r^2)` with `r = 1 - nf` clipped to [0, 0.99] (a weight of at most 50); and two oracles from the true
-reliability `t`, `oracle_r2` (`t^2`) and `oracle_precision` (`t / (1 - t^2)`), ceilings rather than candidates.
+`(1 - nf)^2`; `loading`, `r = 1 - nf` itself (the one-factor loading, which keeps the best of three instruments of
+reliability 0.98, 0.80 and 0.42 under half the weight, where `r^2` gives it 54%); `precision`, the factor model's `r / (1 - r^2)` with `r = 1 - nf` clipped to [0, 0.99] (a weight of at most 50); and three oracles from the true
+reliability `t`, `oracle_loading` (`t`), `oracle_r2` (`t^2`) and `oracle_precision` (`t / (1 - t^2)`), ceilings rather than candidates.
 A further weight, `panel_fit`, is each embedder's fitted reliability (`PanelVerdict.reliability`, its R^2 against the
 quality) from the rank-0 `panel_fit` of the relational scores, the same for every language (a per-language fit would
 have 40 items); an instrument the fit's `CleanSupport` finds not identified gets weight 0. It is run with the
@@ -108,7 +109,7 @@ REGIMES: dict[str, Callable[[int], Regime]] = {
     "one_excellent": lambda F: OneExcellent(best=0.1, rest=1.0),
     "blind": lambda F: Blind(count=1 if F <= 3 else 2, low=0.2, high=1.0, blind=50.0),
 }
-WEIGHTS = ("uniform", "plugin", "precision", "oracle_r2", "oracle_precision")
+WEIGHTS = ("uniform", "loading", "plugin", "precision", "oracle_loading", "oracle_r2", "oracle_precision")
 #: The weights the relational scorer alone is run with: `panel_fit` is fitted to its scores.
 RELATIONAL_WEIGHTS = ("panel_fit",)
 SCALES = ("raw", "percentile")
@@ -203,9 +204,12 @@ def _weights(kind: str, results: list[AnomalyResult], panel: Panel, fitted: _Fit
         return np.ones_like(nf)
     if kind == "plugin":
         return frame_reliability(nf)
-    r = np.clip(1.0 - nf, 0.0, 0.99) if kind == "precision" else np.clip(panel.true_reliability, 0.0, 0.99)
+    r = (np.clip(panel.true_reliability, 0.0, 0.99) if kind.startswith("oracle_")
+         else np.clip(1.0 - nf, 0.0, 0.99))
     if kind in ("precision", "oracle_precision"):
         return r / (1.0 - r ** 2)
+    if kind in ("loading", "oracle_loading"):
+        return r
     if kind == "oracle_r2":
         return r ** 2
     raise ValueError(f"no weight {kind!r}")
