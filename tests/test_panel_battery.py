@@ -12,14 +12,17 @@ this file checks is what they rest on, in two layers:
   against the fault it exists to catch, a weighted mean in place of the weighted median.
 
 Exact properties of the reduction are not the battery's numbers on embeddings, where frames spike by
-different amounts. On simulated panels (`experiments/panel_battery.py --embedders 6 14 --seeds 15`:
-the scorer test's geometry below, embedder noise 0.2-0.8, 3% of cells), with 6 and 14 embedders:
-- REAL: score AUC 0.978 and 0.982;
-- ARTIFACT: score AUC 0.519 and 0.508, but 0.69 and 0.63 on the worst seed, since a lone frame moves
-  the lower median by one order statistic of the others, which matters more on a small panel;
-- SPLIT: conflict AUC 0.981 and 0.977, while the score still rises (AUC 0.74 and 0.81) rather than
-  abstaining as it does on the exact panels below;
-- conflict also reads REAL at 0.96: a unanimous error is not unanimous in size.
+different amounts. On simulated panels (`experiments/panel_battery.py --embedders 6 14 --seeds 15
+--noise 0.2 1.5`: embedders from true reliability 0.98 down to 0.42, 3% of cells), with 6 and 14
+embedders:
+- REAL: score AUC 0.964 and 0.981;
+- ARTIFACT, made in the most reliable embedder: score AUC 0.660 and 0.583. That embedder's weight
+  pulls the lower median toward it, and a lone frame moves the median by one order statistic of the
+  others, which matters more on a small panel. On a panel of near-equal embedders (`--noise 0.2 0.8`)
+  it is 0.552 and 0.518;
+- SPLIT: conflict AUC 0.963 at both sizes, while the score still rises (AUC 0.84 and 0.79) rather
+  than abstaining as it does on the exact panels below;
+- conflict also reads REAL at 0.93 and 0.95: a unanimous error is not unanimous in size.
 """
 from __future__ import annotations
 

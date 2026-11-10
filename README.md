@@ -125,9 +125,10 @@ them (0.9922, band ≥ 0.95). Those numbers need that panel. What they rest on i
 (`tests/test_panel_battery.py`): a swapped reference ranks first or second among its frame's cells,
 and on exact panels a lone frame below half the weight cannot move the score, every frame agreeing
 moves it by the full amount, and a panel split in half is conflict while the lower median abstains.
-`experiments/panel_battery.py` runs the battery on simulated panels: ARTIFACT's filtering weakens
-with fewer embedders (AUC 0.51 at 14, up to 0.69 on a bad seed at 6), and conflict also reads REAL
-(0.96), since a unanimous error is not unanimous in size.
+`experiments/panel_battery.py` runs the battery on simulated panels: ARTIFACT's filtering weakens on
+smaller panels and when the corrupted embedder is the most reliable, whose weight pulls the median
+(score AUC 0.58 at 14 embedders and 0.66 at 6, with true reliabilities from 0.98 to 0.42), and
+conflict also reads REAL (0.95), since a unanimous error is not unanimous in size.
 
 **Earned, and stated by the caller: how many instruments a panel really has.** Correlated
 instruments are not independent evidence: on a 14-embedder panel the effective count is **7.35** of

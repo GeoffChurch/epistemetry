@@ -43,13 +43,17 @@ The reliability scope (`AUDITING`/`POOLING`) and the instrument counting (`Frame
 ## The simulator
 
 `experiments/panel_battery.py`'s, extended.
-Concepts share a rank-8 geometry; each language's references lie near them; each embedder sees the references with its own noise, which is its true quality.
+`tests/panel_sim.py`: concepts share a rank-8 geometry at unit variance per dimension; each language's references lie near them; each embedder sees the references with its own noise.
+Each embedder's true reliability per language is the fidelity of its kernel to the references' kernel (the median over concepts of the kernel rows' Pearson correlation, the diagonal left out): noise 0.2 is 0.98, 0.5 is 0.89, 1.0 is 0.64, 2.0 is 0.28, 50 is 0.
+Corruptions can be graded: a vector moved toward another concept's by a size in (0, 1], so the efficiency metric has a true size to recover.
 Corruptions as in the battery: REAL (every embedder), ARTIFACT (one), SPLIT (half, spanning the range of noise), each in 3% of cells.
 
 Regimes, crossed:
 
 - panel size: 3, 6 and 14 embedders;
-- quality: homogeneous; a wide spread; one excellent instrument among weak ones; one or two blind instruments (noise so large their kernels carry nothing).
+- quality (`Regime`s): homogeneous (noise 0.7, reliability 0.80); a wide spread (0.2 to 1.5, reliability 0.98 to 0.42); one excellent instrument among weak ones (0.1 and 1.0: 0.995 and 0.64); one or two blind instruments (noise 50) beside a spread of 0.2 to 1.0.
+
+The battery's artifact is made in the most reliable embedder, the hardest case for any weighting that trusts it: on the wide spread, today's plug-in lets it through at score AUC 0.66 with 6 embedders and 0.58 with 14 (`experiments/panel_battery.py --noise 0.2 1.5`).
 
 25 seeds per cell.
 
