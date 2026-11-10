@@ -39,8 +39,13 @@ from epistemetry.panel.redundancy import FrameCounting
 class ConsensusResult:
     """The cross-frame consensus verdict as a bilattice element per cell: `score` is the truth coordinate (the
     reliability-weighted-median anomaly); `confidence` (per language) is the ⊥/coverage axis — low =
-    unobserved/ignorance; `conflict` (per cell) is the ⊤ axis = reliable-frame disagreement, the inter-quartile
-    width across frames, high ONLY when reliable frames split (a lone outlier or down-weighted dissent reads ≈0).
+    unobserved/ignorance; `conflict` (per cell) is the ⊤ axis, the reliability-weighted inter-quartile width of the
+    frames' scores. It is meant as disagreement among reliable frames, and two of its measured behaviors fall short:
+    it is the spread of the scores' MAGNITUDE, so frames that all flag a cell by different amounts read as conflict
+    (a unanimous error reads at AUC 0.96 on simulated embedder panels, `experiments/panel_battery.py`), and on
+    three frames or fewer a lone dissenter is inside the IQR and reads as conflict; from four frames on a lone
+    dissenter, or down-weighted dissent, reads 0 (`tests/test_panel_battery.py`). The design under evaluation is
+    `docs/specs/2026-11-10-panel-evaluation.md`.
     A struct, not a tuple, so a field can be added without shifting the others."""
     score: np.ndarray            # (N, C) reliability-weighted-median consensus anomaly (truth)
     confidence: np.ndarray       # (N,)   REDUNDANCY-CORRECTED reliability per language -- see n_eff
