@@ -272,6 +272,17 @@ instance with inference of its own, the fitted panel model (`panel_fit`).
   its `jacobian`). `fit_reml(progress=)`, a `Progress` (default `QUIET`), is told each
   L-BFGS-B iteration's objective and the time so far as it completes, the same fit bit for bit. Each carried factor is added to the latent cells' covariance only
   at the cell pairs it can relate (`Kernel.pairs`), the same sum bit for bit.
+  What a Laplace approximation over the hyperparameters reads also comes from one factorization:
+  `restricted_curvature(theta, names=, log_scale=)` and `log_prior_curvature` give a `Curvature(names, value,
+  gradient, hessian)` in the search's coordinates, and `posterior_tangents(theta, beta=, targets=, names=,
+  log_scale=)` the targets' posterior with its mean and covariance Jacobians (each factor's dC is the design's own,
+  `CompiledFactor.cross_tangents`). On a simulated history of 3029 observations, 1405 latent cells and 43
+  hyperparameters, one thread, the exact Hessian took 7.3 s against 87 s for central differences of the gradient, and
+  the Jacobian 1.4 s against 37 s for differences of `posterior` (`experiments/hyperposterior_cost.py`). The design's
+  own second derivatives at the held adjoint are central differences of each piece's exact first derivative (the
+  pieces state first derivatives only), no factorization; every term that reads the factorization is exact.
+  `restricted_posterior` is `restricted` and `posterior` from one factorization, and `digest()` a content digest of
+  the model.
 - `hyperpriors`: priors over an exact model's hyperparameters that `fit_reml` maximizes with it, a Strategy
   (`HyperPrior`: the names it reads, those whose density it states on their log, which the search must then move on the
   log scale, and its `LogPrior`). `ExchangeableLogNormal(spreads=, tau=)` is a group of spreads' (per-pair interaction
@@ -280,7 +291,10 @@ instance with inference of its own, the fitted panel model (`panel_fit`).
   (`ExchangeableLogNormal(name=, spreads=, tau=)`): `ExactGaussian.placed(theta, fitted=)` gives a model its
   hyperparameters from a fit made under another model's hyperpriors (`fitted`), a member the fit did not hold placed by
   the fit's prior of the same name at the geometric mean of every member it measured, those this model does not declare
-  included.
+  included. `NestedByAxis(name=, spreads=, axes=, nested=, tau=, share_points=)` is the same group with a hierarchy
+  inside: members are pairs of axes, and each axis in `nested` has a center of its own for its members' log sds, the
+  share of their spread that is the axis's uniform and integrated by Gauss-Legendre points; each member is still
+  N(mu, tau^2) marginally. Every `HyperPrior` states its Hessian (`log_prior_hessian`).
 
 - `spread_priors`: the spreads' priors as Strategies over named hyperparameters (`Treatments` of `JointDivision`,
   `PenalizedComplexity`, `Pooled`), each owning the coordinates its spreads are carried in, with its log density, every

@@ -456,6 +456,11 @@ class _NormalOnLog:
         z = (math.log(theta[self.spread]) - self.at) / self.sd
         return LogPrior(value=-0.5 * z ** 2, gradient={self.spread: -z / (self.sd * theta[self.spread])})
 
+    def log_prior_hessian(self, theta: Mapping[str, float]) -> np.ndarray:
+        s = theta[self.spread]
+        z = (math.log(s) - self.at) / self.sd
+        return np.array([[(z * self.sd - 1.0) / (self.sd * s) ** 2]])
+
     def placed(self, theta: Mapping[str, float], *, members: Sequence[str]) -> dict[str, float]:
         return dict.fromkeys(members, math.exp(self.at))
 

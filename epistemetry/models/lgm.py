@@ -88,6 +88,20 @@ def _sums(index: Int[np.ndarray, "k"], weights: Float[np.ndarray, "k"], size: in
     return np.asarray(np.bincount(index, weights=weights, minlength=size), dtype=np.float64)
 
 
+def _level_sums(index: Int[np.ndarray, "k"], rows: Float[np.ndarray, "k c"], size: int) -> Float[np.ndarray, "size c"]:
+    """`rows` summed by `index`, row by row, over 0 to `size` - 1: a sparse indicator's transpose times `rows`."""
+    indicator = sp.csr_matrix((np.ones(len(index)), (index, np.arange(len(index)))), shape=(size, len(index)))
+    return np.asarray(indicator @ rows, dtype=np.float64)
+
+
+class FactorTangents(NamedTuple):
+    """A compiled factor's forward derivatives (`CompiledFactor.tangents`): each of its hyperparameters' derivative
+    of every row's reading, and of the correlation at each of some level pairs (zero where it does not move them)."""
+
+    readings: Mapping[str, Float[np.ndarray, "n"]]
+    correlation: Mapping[str, Float[np.ndarray, "p"]]
+
+
 @dataclass(frozen=True, kw_only=True)
 class Unscaled:
     """A spread with no scale: every reading weighted 1 (a factor declared with a plain or grouped spread)."""
@@ -131,6 +145,11 @@ class Shift(Protocol):
         there."""
         ...
 
+    def jacobian(self) -> Mapping[str, Float[np.ndarray, "L"]]:
+        """Each offset's derivative of what the kernel reads at each level (`at`): `gradient`'s transpose, the
+        forward derivative a second-order quantity reads (`CompiledFactor.tangents`)."""
+        ...
+
 
 @dataclass(frozen=True, kw_only=True)
 class Unshifted:
@@ -151,6 +170,9 @@ class Unshifted:
 
     def key(self, levels: Sequence[int]) -> tuple[str | None, ...]:
         return (None,) * len(levels)
+
+    def jacobian(self) -> Mapping[str, Float[np.ndarray, "L"]]:
+        return {}
 
 
 @dataclass(frozen=True, eq=False, kw_only=True)
@@ -180,6 +202,10 @@ class Shifted:
 
     def key(self, levels: Sequence[int]) -> tuple[str | None, ...]:
         return tuple(self.offsets[int(self.offset_of[k])] for k in levels)
+
+    def jacobian(self) -> Mapping[str, Float[np.ndarray, "L"]]:
+        """An offset moves the levels that read it one for one, and no other."""
+        return {o: (self.offset_of == k).astype(np.float64) for k, o in enumerate(self.offsets)}
 
 
 @runtime_checkable
@@ -350,6 +376,66 @@ class CompiledFactor:
                      + _sums(level_b, others * g.second, len(self.levels)))
             for name, d in shift.gradient(moved).items():
                 out[name] += d
+        return out
+
+    def tangents(self, theta: Mapping[str, float], *, level_a: Int[np.ndarray, "p"],
+                 level_b: Int[np.ndarray, "p"]) -> FactorTangents:
+        """`pullback`'s forward counterpart: each of its hyperparameters' derivative of every row's reading
+        (`readings`) and of the correlation between levels `level_a[i]` and `level_b[i]` (`pair_correlation`), the
+        same chain rule taken the other way. What a second-order quantity reads, where the gradient's one adjoint
+        is replaced by one per hyperparameter (`ExactGaussian.restricted_curvature`, `posterior_tangents`)."""
+        n = len(self.level_of)
+        readings = {h: np.zeros(n) for h in self.hyperparameters}
+        correlation = {h: np.zeros(len(level_a)) for h in self.hyperparameters}
+        rows = np.flatnonzero(self.level_of >= 0)
+        sd = np.array([theta[s] for s in self.spreads], dtype=np.float64)
+        w = self.scale.weight(self.scale_at, theta=theta)
+        spread_of, scale_of = self.spread_of[rows], self.scale_of[rows]
+        for s, name in enumerate(self.spreads):
+            mine = spread_of == s
+            readings[name][rows[mine]] += w[scale_of[mine]]
+        for name, dw in self.scale.weight_gradient(self.scale_at, theta=theta).items():
+            readings[name][rows] += sd[spread_of] * dw[scale_of]
+        if self.projection is not None:
+            return FactorTangents(readings=readings, correlation=correlation)
+        at = [shift.at(v, theta=theta) for v, shift in zip(self.values, self.shifts, strict=True)]
+        ks = [kernel.pairs(x[level_a], x[level_b], theta=theta) for kernel, x in zip(self.kernels, at, strict=True)]
+        for j, (kernel, shift) in enumerate(zip(self.kernels, self.shifts, strict=True)):
+            if not kernel.hyperparameters and not shift.hyperparameters:
+                continue
+            others = np.ones(len(level_a))
+            for i, k in enumerate(ks):
+                if i != j:
+                    others = others * k
+            g = kernel.pair_gradients(at[j][level_a], at[j][level_b], theta=theta)
+            for name, dk in g.hyperparameters.items():
+                correlation[name] += others * dk
+            for name, moves in shift.jacobian().items():
+                correlation[name] += others * (g.first * moves[level_a] + g.second * moves[level_b])
+        return FactorTangents(readings=readings, correlation=correlation)
+
+    def cross_tangents(self, theta: Mapping[str, float], a: Int[np.ndarray, "i"], b: Int[np.ndarray, "j"],
+                       v: Float[np.ndarray, "j k"]) -> dict[str, Float[np.ndarray, "i k"]]:
+        """Each of its hyperparameters' derivative of `cross(theta, a, b)`, applied to `v`: with W the readings and K
+        the correlation, d(W_a K W_b) = dW_a K W_b + W_a K dW_b + W_a dK W_b, each product taken through the levels
+        `b` reads (their rows of `v` summed by level), so no units-by-units derivative is formed."""
+        la, lb = self.level_of[a], self.level_of[b]
+        ua, inverse_a = np.unique(np.where(la >= 0, la, 0), return_inverse=True)
+        ub, inverse_b = np.unique(np.where(lb >= 0, lb, 0), return_inverse=True)
+        ia, ib = np.asarray(inverse_a).reshape(-1), np.asarray(inverse_b).reshape(-1)
+        k = self._correlation(ua, ub, theta)
+        t = self.tangents(theta, level_a=np.repeat(ua, len(ub)), level_b=np.tile(ub, len(ua)))
+        w = self.readings(theta)
+        by_level = _level_sums(ib, w[b][:, None] * v, len(ub))
+        through = k[ia] @ by_level                                   # K W_b v, at a's levels
+        out = {}
+        for h in self.hyperparameters:
+            dw = t.readings[h]
+            dk = t.correlation[h].reshape(len(ua), len(ub))
+            moved = dw[a][:, None] * through + w[a][:, None] * (dk[ia] @ by_level)
+            if np.any(dw[b]):
+                moved += w[a][:, None] * (k[ia] @ _level_sums(ib, dw[b][:, None] * v, len(ub)))
+            out[h] = moved
         return out
 
     def incidence(self, theta: Mapping[str, float]) -> Float[np.ndarray, "n L"]:
@@ -1081,6 +1167,190 @@ class RestrictedGradient(NamedTuple):
     gradient: Mapping[str, float]
 
 
+class Curvature(NamedTuple):
+    """A log density at one theta (`ExactGaussian.restricted_curvature`'s restricted log-likelihood,
+    `log_prior_curvature`'s log prior), with its gradient and Hessian over `names` in the search's coordinates (each
+    name `log_scale` holds on its log, every other on its own scale)."""
+
+    names: tuple[str, ...]
+    value: float
+    gradient: Float[np.ndarray, "k"]
+    hessian: Float[np.ndarray, "k k"]
+
+
+class RestrictedPosterior(NamedTuple):
+    """`ExactGaussian.restricted` and `posterior` at one theta, from one factorization."""
+
+    value: float
+    mean: Float[np.ndarray, "t"]
+    cov: Float[np.ndarray, "t t"]
+
+
+class PosteriorTangents(NamedTuple):
+    """The latent predictor's posterior at some targets (`ExactGaussian.posterior`), and its first derivatives in
+    `names` in the search's coordinates: `mean_jacobian[:, i]` the mean's, `cov_jacobian[i]` the covariance's."""
+
+    names: tuple[str, ...]
+    mean: Float[np.ndarray, "t"]
+    cov: Float[np.ndarray, "t t"]
+    mean_jacobian: Float[np.ndarray, "t k"]
+    cov_jacobian: Float[np.ndarray, "k t t"]
+
+
+class _Work(NamedTuple):
+    """What the gradient and the curvature read off one factorization (`ExactGaussian._work`): P y; Sigma^-1 X's
+    part P takes off, sx (P = Sigma^-1 - sx sx^T); T = R^-1 L^T (L B^-1 L^T = T^T T); T A's cells columns; U's
+    cells part transposed times sx and times P y; and U's cells part itself."""
+
+    py: np.ndarray
+    sx: np.ndarray
+    t: np.ndarray
+    ta: np.ndarray
+    zx: np.ndarray
+    g: np.ndarray
+    cells: Any
+
+
+class _Adjoint(NamedTuple):
+    """Q = -1/2 P + 1/2 (P y)(P y)^T where Sigma's derivative can be non-zero: U^T Q U's cells corner (`cells`), Q's
+    diagonal (`diagonal`), and its entries within the noise blocks (between units `row` and `col`, observed positions
+    `position_row` and `position_col`: `within`)."""
+
+    cells: np.ndarray
+    diagonal: np.ndarray
+    row: np.ndarray
+    col: np.ndarray
+    position_row: np.ndarray
+    position_col: np.ndarray
+    within: np.ndarray
+
+
+class _SigmaTangent(NamedTuple):
+    """One hyperparameter's derivative of Sigma = N + U C U^T (in the search's coordinates): C's, between the latent
+    cells (`cells`), and N's, the noise's diagonal and the folded factors' blocks over the observed positions
+    (`noise`); None where it does not move that part."""
+
+    cells: sp.csr_matrix | None
+    noise: sp.csr_matrix | None
+
+
+#: The step, in the search's coordinates, of the central differences that give Sigma's second derivative against a
+#: fixed adjoint (`ExactGaussian._design_curvature`): a share of the hyperparameter's own size off the log scale (the
+#: step itself at zero). Those differences read no factorization, only each piece's own exact first derivative, so
+#: the step sets their error alone, about its square times the third derivative (1e-8 relative); the rest of the
+#: Hessian is exact.
+CURVATURE_STEP = 1e-4
+
+
+class _ThroughLevels(NamedTuple):
+    """One carried factor's part of C_i G read through its levels: with E the cells' levels (`level`, -1 where the
+    factor does not apply), W its readings and D their derivative (`slope`), K its levels' correlation and dK its
+    derivative, C_i G = D E (K E^T W G) + W E (K E^T D G + dK E^T W G), the two bracketed level-by-cell matrices
+    `p` and `q`."""
+
+    level: np.ndarray
+    readings: np.ndarray
+    slope: np.ndarray
+    p: np.ndarray
+    q: np.ndarray
+
+    def rows(self, block: slice, g: np.ndarray) -> np.ndarray:
+        level = self.level[block]
+        out = self.slope[block, None] * self.p[level] + self.readings[block, None] * self.q[level]
+        out[level < 0] = 0.0
+        return out
+
+    def cols(self, block: slice, g: np.ndarray) -> np.ndarray:
+        out = self.slope[:, None] * self.p[self.level, block] + self.readings[:, None] * self.q[self.level, block]
+        out[self.level < 0] = 0.0
+        return out
+
+
+class _ThroughPairs(NamedTuple):
+    """One carried factor's part of C_i G read through its cell pairs: C_i itself, sparse."""
+
+    cells: sp.csr_matrix
+
+    def rows(self, block: slice, g: np.ndarray) -> np.ndarray:
+        return np.asarray(self.cells[block] @ g)
+
+    def cols(self, block: slice, g: np.ndarray) -> np.ndarray:
+        return np.asarray(self.cells @ g[:, block])
+
+
+#: How many entries of X_i the block of `_paired_traces` holds over all names at once: bounds its memory (two such
+#: blocks, 8 bytes an entry) without changing a result, every block's products summing to the same traces.
+TRACE_BLOCK_ENTRIES = 4_000_000
+
+
+def _paired_traces(products: Sequence[Sequence[_ThroughLevels | _ThroughPairs]], g: np.ndarray) -> np.ndarray:
+    """tr(X_i X_j) over every pair of names, X_i = C_i G the sum of `products[i]`: over blocks R of rows,
+    sum_R <X_i[R, :], X_j[:, R]^T>, the blocks' rows of every X_i against their columns as one matrix product."""
+    k, c = len(products), len(g)
+    out = np.zeros((k, k))
+    size = max(1, TRACE_BLOCK_ENTRIES // max(1, k * c))
+    for start in range(0, c, size):
+        block = slice(start, min(c, start + size))
+        rows = np.zeros((k, block.stop - block.start, c))
+        cols = np.zeros((k, block.stop - block.start, c))
+        for i, terms in enumerate(products):
+            for term in terms:
+                rows[i] += term.rows(block, g)
+                cols[i] += term.cols(block, g).T
+        out += rows.reshape(k, -1) @ cols.reshape(k, -1).T
+    return out
+
+
+def _assembled(triplets: Sequence[tuple[np.ndarray, np.ndarray, np.ndarray]], size: int) -> sp.csr_matrix | None:
+    """A size-square sparse matrix from (rows, cols, values) triplets, repeated entries summed; None for none."""
+    if not triplets:
+        return None
+    rows, cols, values = (np.concatenate(part) for part in zip(*triplets, strict=True))
+    return sp.csr_matrix((values, (rows, cols)), shape=(size, size))
+
+
+def _inner(a: sp.csr_matrix, b: np.ndarray) -> float:
+    """The Frobenius inner product of a sparse matrix with a dense one, read at the sparse one's entries."""
+    return float(a.multiply(b).sum())
+
+
+def _noise_inverse(fz: _Factorized) -> sp.csr_matrix:
+    """N^-1, sparse: the diagonal's inverse, and each noise block's inverse in its place."""
+    from scipy.linalg import cho_solve
+
+    m = len(fz.diagonal)
+    rows, cols, values = [np.arange(m)], [np.arange(m)], [1.0 / fz.diagonal]
+    keep = np.ones(m, dtype=bool)
+    for block in fz.blocks:
+        b = block.at
+        keep[b] = False
+        rows.append(np.repeat(b, len(b)))
+        cols.append(np.tile(b, len(b)))
+        values.append(cho_solve((block.chol, True), np.eye(len(b))).reshape(-1))
+    rows[0], cols[0], values[0] = rows[0][keep], cols[0][keep], values[0][keep]
+    return sp.csr_matrix((np.concatenate(values), (np.concatenate(rows), np.concatenate(cols))), shape=(m, m))
+
+
+def _differenced(out: np.ndarray, piece: Callable[[Mapping[str, float]], Mapping[str, float]],
+                 at: Mapping[str, float], *, mine: tuple[str, ...], index: Mapping[str, int],
+                 log_scale: frozenset[str]) -> None:
+    """Add to `out` the central differences, in each of `mine` (search coordinates: `log_scale`'s on their log),
+    of `piece`'s exact derivative in `mine` on the search's scale: the piece's block of the Hessian, at `at`. See
+    `CURVATURE_STEP`."""
+    for h in mine:
+        v = at[h]
+        on_log = h in log_scale
+        step = CURVATURE_STEP if on_log or v == 0.0 else CURVATURE_STEP * abs(v)
+        sides = []
+        for d in (step, -step):
+            moved = {**at, h: v * math.exp(d) if on_log else v + d}
+            g = piece(moved)
+            sides.append(np.array([g[j] * (moved[j] if j in log_scale else 1.0) for j in mine]))
+        column = (sides[0] - sides[1]) / (2 * step)
+        for j, d in zip(mine, column, strict=True):
+            out[index[j], index[h]] += d
+
+
 def _root(c: np.ndarray) -> np.ndarray:
     """L with L L^T = C: Cholesky, or for a singular C (a spread at zero) the symmetric square root."""
     try:
@@ -1327,47 +1597,46 @@ class ExactGaussian:
         value makes (the module docstring's Q; the REML term for the flat-prior columns is P's second part).
 
         Once: T = R^-1 L^T (B = R R^T), so L B^-1 L^T = T^T T and U^T Sigma^-1 U = A - (T A)^T (T A); with
-        Sigma^-1 X's part taken off, its cells' corner is G = Z^T P Z, and g = Z^T P y. Then each carried factor's
-        hyperparameters are sums over its cell pairs alone (`_CellPairs`) of Q's entries there against its own
-        derivative (`CompiledFactor.pullback`); the noise's read P's diagonal, and each folded factor's P within the
-        noise blocks, both through T's columns the observations read, never an observations-square matrix. The
-        noise's `bound` adds its own derivative (a mixture's at its held responsibilities)."""
-        from scipy.linalg import cho_solve, solve_triangular
-        from scipy.sparse import csr_matrix
-
+        Sigma^-1 X's part taken off, its cells' corner is G = Z^T P Z, and g = Z^T P y (`_work`, `_adjoint`). Then
+        each carried factor's hyperparameters are sums over its cell pairs alone (`_CellPairs`) of Q's entries there
+        against its own derivative (`CompiledFactor.pullback`); the noise's read P's diagonal, and each folded
+        factor's P within the noise blocks, both through T's columns the observations read, never an
+        observations-square matrix (`_pulled`). The noise's `bound` adds its own derivative (a mixture's at its held
+        responsibilities)."""
         dt, nt = self._split(theta)
         r = self._restricted(theta)
-        fz, o = r.fz, self.observed
+        adjoint = self._adjoint(r, self._work(r))
+        gradient = self._pulled(dt, nt, adjoint)
+        for name, d in self.noise.bound_gradient(nt, y=self.y).items():
+            gradient[name] += d
+        return RestrictedGradient(value=r.value, gradient=gradient)
+
+    def _work(self, r: _Restricted) -> _Work:
+        from scipy.linalg import solve_triangular
+
+        fz = r.fz
         n_cells = len(self.representative)
-        gradient = dict.fromkeys(self.hyperparameters, 0.0)
         py = r.siy - r.six @ r.beta                                  # P y
         sx = np.linalg.solve(r.chol_x, r.six.T).T                    # P = Sigma^-1 - sx sx^T
         t = solve_triangular(fz.chol_b, fz.root.T, lower=True)
         # A is sparse wherever the noise blocks join few cells, so T A costs no dense product.
-        ta = np.ascontiguousarray(np.asarray(csr_matrix(fz.a) @ t.T).T[:, :n_cells])
-        zx = np.asarray(fz.u.T @ sx)[:n_cells]
-        g = np.asarray(fz.u.T @ py)[:n_cells]
-        # Q between the cells, -1/2 G + 1/2 g g^T, built in place.
-        q_cells = ta.T @ ta
+        ta = np.ascontiguousarray(np.asarray(sp.csr_matrix(fz.a) @ t.T).T[:, :n_cells])
+        return _Work(py=py, sx=sx, t=t, ta=ta, zx=np.asarray(fz.u.T @ sx)[:n_cells],
+                     g=np.asarray(fz.u.T @ py)[:n_cells], cells=sp.csr_matrix(fz.u[:, :n_cells]))
+
+    def _adjoint(self, r: _Restricted, work: _Work) -> _Adjoint:
+        """Q where Sigma's derivative can be non-zero (`_Adjoint`): between the cells -1/2 G + 1/2 g g^T, and P on
+        the diagonal and within the blocks, N^-1 - N^-1 U (T^T T) U^T N^-1 - sx sx^T there."""
+        from scipy.linalg import cho_solve
+
+        fz, o = r.fz, self.observed
+        n_cells = len(self.representative)
+        py, sx, t, ta, zx, g = work.py, work.sx, work.t, work.ta, work.zx, work.g
+        q_cells = ta.T @ ta                                          # built in place
         q_cells -= fz.a[:n_cells, :n_cells]
         q_cells += zx @ zx.T
         q_cells += np.outer(g, g)
         q_cells *= 0.5
-        entries = q_cells.reshape(-1)
-        for f, p in zip(self.carried, self.cell_pairs, strict=True):
-            w = f.readings(dt)[self.representative]
-            k = f.pair_correlation(p.level_row, p.level_col, dt)
-            at_pair = entries[p.entry]
-            # Q and the pairs are symmetric, so the row cell's side is half of a reading's derivative.
-            read = 2.0 * _sums(p.row, at_pair * k[p.level_pair] * w[p.col], n_cells)
-            readings = np.zeros(len(f.level_of))
-            readings[self.representative] = read
-            correlation = _sums(p.level_pair, at_pair * w[p.row] * w[p.col], len(p.level_row))
-            for name, d in f.pullback(dt, readings=readings, level_a=p.level_row, level_b=p.level_col,
-                                      correlation=correlation).items():
-                gradient[name] += d
-
-        # P on the diagonal and within the blocks: N^-1 - N^-1 U (T^T T) U^T N^-1 - sx sx^T there.
         tc, tq = t[:, :n_cells], t[:, n_cells:]
         xn = self.design.fixed.x[o][:, self.normal]
         cells = self.cell_of
@@ -1383,23 +1652,332 @@ class ExactGaussian:
             rows.append(np.repeat(b, len(b)))
             cols.append(np.tile(b, len(b)))
             within.append((0.5 * (np.outer(py[b], py[b]) - p_block)).reshape(-1))
-        q_diagonal = 0.5 * (py ** 2 - p_diagonal)
-        for name, dv in self.noise.variance_gradient(nt).items():
-            gradient[name] += float(q_diagonal @ dv)
-        for name, d in self.noise.bound_gradient(nt, y=self.y).items():
+        position_row, position_col = np.concatenate(rows), np.concatenate(cols)
+        return _Adjoint(cells=q_cells, diagonal=0.5 * (py ** 2 - p_diagonal), row=o[position_row],
+                        col=o[position_col], position_row=position_row, position_col=position_col,
+                        within=np.concatenate(within))
+
+    def _pulled(self, dt: Mapping[str, float], nt: Mapping[str, float], adjoint: _Adjoint) -> dict[str, float]:
+        """<Q, dSigma/dtheta> in every hyperparameter: each carried factor's, each folded factor's and the noise
+        variance's (`_carried_pulled`, `_folded_pulled`, `_noise_pulled`); the noise's bound is apart."""
+        gradient = dict.fromkeys(self.hyperparameters, 0.0)
+        entries = adjoint.cells.reshape(-1)
+        for f, p in zip(self.carried, self.cell_pairs, strict=True):
+            for name, d in self._carried_pulled(dt, f=f, p=p, entries=entries).items():
+                gradient[name] += d
+        for name, d in self._noise_pulled(nt, diagonal=adjoint.diagonal, bound=False).items():
             gradient[name] += d
-        row, col, at_pair = o[np.concatenate(rows)], o[np.concatenate(cols)], np.concatenate(within)
         for f in self.folding:
-            both = (f.level_of[row] >= 0) & (f.level_of[col] >= 0)
-            ra, rb, at_both = row[both], col[both], at_pair[both]
+            for name, d in self._folded_pulled(dt, f=f, adjoint=adjoint).items():
+                gradient[name] += d
+        return gradient
+
+    def _carried_pulled(self, dt: Mapping[str, float], *, f: CompiledFactor, p: _CellPairs,
+                        entries: np.ndarray) -> dict[str, float]:
+        """<Q, d(the carried factor's cell covariance)/dtheta>, Q's cells corner flattened (`entries`), read at its
+        cell pairs alone."""
+        n_cells = len(self.representative)
+        w = f.readings(dt)[self.representative]
+        k = f.pair_correlation(p.level_row, p.level_col, dt)
+        at_pair = entries[p.entry]
+        # Q and the pairs are symmetric, so the row cell's side is half of a reading's derivative.
+        read = 2.0 * _sums(p.row, at_pair * k[p.level_pair] * w[p.col], n_cells)
+        readings = np.zeros(len(f.level_of))
+        readings[self.representative] = read
+        correlation = _sums(p.level_pair, at_pair * w[p.row] * w[p.col], len(p.level_row))
+        return f.pullback(dt, readings=readings, level_a=p.level_row, level_b=p.level_col, correlation=correlation)
+
+    def _folded_pulled(self, dt: Mapping[str, float], *, f: CompiledFactor, adjoint: _Adjoint) -> dict[str, float]:
+        """<Q, d(the folded factor's noise blocks)/dtheta>, Q read within the blocks."""
+        row, col = adjoint.row, adjoint.col
+        both = (f.level_of[row] >= 0) & (f.level_of[col] >= 0)
+        ra, rb, at_both = row[both], col[both], adjoint.within[both]
+        la, lb = f.level_of[ra], f.level_of[rb]
+        w = f.readings(dt)
+        k = f.pair_correlation(la, lb, dt)
+        readings = 2.0 * _sums(ra, at_both * k * w[rb], len(w))
+        return f.pullback(dt, readings=readings, level_a=la, level_b=lb, correlation=at_both * w[ra] * w[rb])
+
+    def _noise_pulled(self, nt: Mapping[str, float], *, diagonal: np.ndarray, bound: bool) -> dict[str, float]:
+        """<Q, d(the noise's variances)/dtheta>, Q's diagonal (`diagonal`), with the bound's own derivative where
+        `bound`."""
+        out = {name: float(diagonal @ dv) for name, dv in self.noise.variance_gradient(nt).items()}
+        if bound:
+            for name, d in self.noise.bound_gradient(nt, y=self.y).items():
+                out[name] += d
+        return out
+
+    def restricted_curvature(self, theta: Mapping[str, float], *, names: Sequence[str],
+                             log_scale: frozenset[str]) -> Curvature:
+        """`restricted` at `theta` with its gradient and Hessian in `names`, in the search's coordinates (those in
+        `log_scale` on their log), from one factorization: what a Laplace approximation over the hyperparameters reads
+        (`hyperposterior.LaplaceHyperposterior`), where central differences of `restricted_gradient` cost two
+        factorizations per name.
+
+        With Sigma_i = dSigma/dx_i and r = P y, the Hessian is
+            <Q, Sigma_ij> + 1/2 tr(P Sigma_i P Sigma_j) - (Sigma_i r)^T P (Sigma_j r)
+        (the second derivative of the noise's bound added to the first term). The last two read the factorization,
+        and are exact: Sigma_i = U C_i U^T + N_i (C_i between the cells, N_i the noise's and the folded factors' part,
+        `_sigma_tangents`), so tr(P Sigma_i P Sigma_j) = tr(G C_i G C_j) + tr(C_i W^T N_j W) + tr(C_j W^T N_i W) +
+        tr(P N_i P N_j), with G = U^T P U, W = P U, and P = N^-1 - Z Z^T low rank beside N (`_factorized_curvature`).
+        The first reads no factorization, only each piece's own second derivative at the fixed Q, and the pieces state
+        first derivatives alone (a `VarianceFunction` is declared with its `jacobian` only), so it is the central
+        difference of each piece's exact first derivative in its own hyperparameters (`_design_curvature`): a few
+        pullbacks, no solve."""
+        names = tuple(names)
+        if len(set(names)) != len(names):
+            raise ValueError(f"the curvature's names must be distinct, got {names}")
+        unknown = sorted(set(names) - set(self.hyperparameters))
+        if unknown:
+            raise ValueError(f"the curvature names {unknown}, which are not the model's hyperparameters")
+        bad = sorted(h for h in log_scale if h not in names or not theta[h] > 0)
+        if bad:
+            raise ValueError(f"a name on the log scale must be a positive one of the names: {bad}")
+        dt, nt = self._split(theta)
+        r = self._restricted(theta)
+        work = self._work(r)
+        adjoint = self._adjoint(r, work)
+        chain = np.array([theta[h] if h in log_scale else 1.0 for h in names])
+        pulled = self._pulled(dt, nt, adjoint)
+        for name, d in self.noise.bound_gradient(nt, y=self.y).items():
+            pulled[name] += d
+        gradient = np.array([pulled[h] for h in names]) * chain
+        tangents = self._sigma_tangents(dt, nt, names=names, chain=chain, fz=r.fz)
+        hessian = (self._design_curvature(dt, nt, names=names, log_scale=log_scale, adjoint=adjoint)
+                   + self._factorized_curvature(r, work, tangents, dt=dt, names=names, chain=chain))
+        return Curvature(names=names, value=r.value, gradient=gradient, hessian=(hessian + hessian.T) / 2)
+
+    def _sigma_tangents(self, dt: Mapping[str, float], nt: Mapping[str, float], *, names: tuple[str, ...],
+                        chain: np.ndarray, fz: _Factorized) -> tuple[_SigmaTangent, ...]:
+        """Each name's dSigma/dx (`_SigmaTangent`), x its search coordinate (`chain` its dtheta/dx): each carried
+        factor's at its cell pairs (`CompiledFactor.tangents`), the noise's on the diagonal, and each folded factor's
+        within the noise blocks."""
+        index = {h: i for i, h in enumerate(names)}
+        n_cells, m = len(self.representative), len(self.observed)
+        cells: list[list[tuple[np.ndarray, np.ndarray, np.ndarray]]] = [[] for _ in names]
+        noise: list[list[tuple[np.ndarray, np.ndarray, np.ndarray]]] = [[] for _ in names]
+        for f, p in zip(self.carried, self.cell_pairs, strict=True):
+            mine = [h for h in f.hyperparameters if h in index]
+            if not mine:
+                continue
+            w = f.readings(dt)[self.representative]
+            k = f.pair_correlation(p.level_row, p.level_col, dt)[p.level_pair]
+            t = f.tangents(dt, level_a=p.level_row, level_b=p.level_col)
+            ww = w[p.row] * w[p.col]
+            for h in mine:
+                dw = t.readings[h][self.representative]
+                value = (dw[p.row] * w[p.col] + w[p.row] * dw[p.col]) * k + ww * t.correlation[h][p.level_pair]
+                cells[index[h]].append((p.row, p.col, value * chain[index[h]]))
+        diagonal = np.arange(m)
+        for h, dv in self.noise.variance_gradient(nt).items():
+            if h in index:
+                noise[index[h]].append((diagonal, diagonal, dv * chain[index[h]]))
+        rows = np.concatenate([np.repeat(b.at, len(b.at)) for b in fz.blocks] or [np.zeros(0, dtype=np.int64)])
+        cols = np.concatenate([np.tile(b.at, len(b.at)) for b in fz.blocks] or [np.zeros(0, dtype=np.int64)])
+        o = self.observed
+        for f in self.folding:
+            mine = [h for h in f.hyperparameters if h in index]
+            if not mine:
+                continue
+            both = (f.level_of[o[rows]] >= 0) & (f.level_of[o[cols]] >= 0)
+            pa, pb = rows[both], cols[both]
+            ra, rb = o[pa], o[pb]
             la, lb = f.level_of[ra], f.level_of[rb]
             w = f.readings(dt)
             k = f.pair_correlation(la, lb, dt)
-            readings = 2.0 * _sums(ra, at_both * k * w[rb], len(w))
-            for name, d in f.pullback(dt, readings=readings, level_a=la, level_b=lb,
-                                      correlation=at_both * w[ra] * w[rb]).items():
-                gradient[name] += d
-        return RestrictedGradient(value=r.value, gradient=gradient)
+            t = f.tangents(dt, level_a=la, level_b=lb)
+            for h in mine:
+                dw = t.readings[h]
+                value = (dw[ra] * w[rb] + w[ra] * dw[rb]) * k + w[ra] * w[rb] * t.correlation[h]
+                noise[index[h]].append((pa, pb, value * chain[index[h]]))
+        return tuple(_SigmaTangent(cells=_assembled(c, n_cells), noise=_assembled(nz, m))
+                     for c, nz in zip(cells, noise, strict=True))
+
+    def _cell_products(self, dt: Mapping[str, float], *, names: tuple[str, ...], chain: np.ndarray,
+                       g: np.ndarray) -> list[list[_ThroughLevels | _ThroughPairs]]:
+        """Each name's C_i G, as one term per carried factor that reads it: through the factor's levels where it has
+        few enough that C = W E K E^T W (readings W, cells-to-levels E, the levels' correlation K) is cheaper read
+        that way than pair by pair (`_ThroughLevels`), else through its cell pairs (`_ThroughPairs`). The choice is
+        the cheaper one and moves nothing but the cost."""
+        index = {h: i for i, h in enumerate(names)}
+        n_cells = len(self.representative)
+        out: list[list[_ThroughLevels | _ThroughPairs]] = [[] for _ in names]
+        for f, p in zip(self.carried, self.cell_pairs, strict=True):
+            mine = [h for h in f.hyperparameters if h in index]
+            if not mine:
+                continue
+            w = f.readings(dt)[self.representative]
+            levels = f.level_of[self.representative]
+            on = np.flatnonzero(levels >= 0)
+            present, at = np.unique(levels[on], return_inverse=True)
+            n = len(present)
+            if n * n + n_cells < len(p.row):
+                la, lb = np.repeat(present, n), np.tile(present, n)
+                k = f.pair_correlation(la, lb, dt).reshape(n, n)
+                t = f.tangents(dt, level_a=la, level_b=lb)
+                level = np.full(n_cells, -1, dtype=np.int64)
+                level[on] = np.asarray(at).reshape(-1)
+                spread = sp.csr_matrix((w[on], (level[on], on)), shape=(n, n_cells))
+                bw = np.asarray(spread @ g)
+                kbw = k @ bw
+                for h in mine:
+                    dw = t.readings[h][self.representative] * chain[index[h]]
+                    bd = np.asarray(sp.csr_matrix((dw[on], (level[on], on)), shape=(n, n_cells)) @ g)
+                    q = k @ bd + (t.correlation[h].reshape(n, n) * chain[index[h]]) @ bw
+                    out[index[h]].append(_ThroughLevels(level=level, readings=w, slope=dw, p=kbw, q=q))
+            else:
+                kp = f.pair_correlation(p.level_row, p.level_col, dt)[p.level_pair]
+                t = f.tangents(dt, level_a=p.level_row, level_b=p.level_col)
+                for h in mine:
+                    dw = t.readings[h][self.representative]
+                    value = (dw[p.row] * w[p.col] + w[p.row] * dw[p.col]) * kp + w[p.row] * w[p.col] * t.correlation[
+                        h][p.level_pair]
+                    cells = sp.csr_matrix((value * chain[index[h]], (p.row, p.col)), shape=(n_cells, n_cells))
+                    out[index[h]].append(_ThroughPairs(cells=cells))
+        return out
+
+    def _design_curvature(self, dt: Mapping[str, float], nt: Mapping[str, float], *, names: tuple[str, ...],
+                          log_scale: frozenset[str], adjoint: _Adjoint) -> np.ndarray:
+        """<Q, Sigma_ij> (and the bound's Hessian), Q held: piece by piece (each carried factor, each folded factor,
+        the noise), the central difference of the piece's exact first derivative in each of its own names, so a
+        piece moves only its own block. See `CURVATURE_STEP`."""
+        index = {h: i for i, h in enumerate(names)}
+        out = np.zeros((len(names), len(names)))
+        entries = adjoint.cells.reshape(-1)
+        for f, p in zip(self.carried, self.cell_pairs, strict=True):
+            mine = tuple(h for h in f.hyperparameters if h in index)
+            if mine:
+                piece = functools.partial(self._carried_pulled, f=f, p=p, entries=entries)
+                _differenced(out, piece, dt, mine=mine, index=index, log_scale=log_scale)
+        for f in self.folding:
+            mine = tuple(h for h in f.hyperparameters if h in index)
+            if mine:
+                piece = functools.partial(self._folded_pulled, f=f, adjoint=adjoint)
+                _differenced(out, piece, dt, mine=mine, index=index, log_scale=log_scale)
+        mine = tuple(h for h in self.noise.hyperparameters if h in index)
+        if mine:
+            piece = functools.partial(self._noise_pulled, diagonal=adjoint.diagonal, bound=True)
+            _differenced(out, piece, nt, mine=mine, index=index, log_scale=log_scale)
+        return out
+
+    def _factorized_curvature(self, r: _Restricted, work: _Work, tangents: tuple[_SigmaTangent, ...], *,
+                              dt: Mapping[str, float], names: tuple[str, ...], chain: np.ndarray) -> np.ndarray:
+        """1/2 tr(P Sigma_i P Sigma_j) - (Sigma_i r)^T P (Sigma_j r) over every pair of names, exactly
+        (`restricted_curvature`'s expansion of the trace). Its cells' part, tr(G C_i G C_j) = tr(X_i X_j) with
+        X_i = C_i G, is read block of rows by block (`_paired_traces`), each X_i through the factors that read the
+        name (`_cell_products`)."""
+        fz = r.fz
+        m, k = len(self.observed), len(tangents)
+        n_cells = len(self.representative)
+        u_cells = work.cells
+        s = np.zeros((m, k))
+        for i, tan in enumerate(tangents):
+            if tan.cells is not None:
+                s[:, i] += u_cells @ (tan.cells @ work.g)
+            if tan.noise is not None:
+                s[:, i] += tan.noise @ work.py
+        ps = self._solve(fz, s) - work.sx @ (work.sx.T @ s)
+        out = -s.T @ ps
+        trace = np.zeros((k, k))
+        carried = [(i, tan.cells) for i, tan in enumerate(tangents) if tan.cells is not None]
+        noisy = [(i, tan.noise) for i, tan in enumerate(tangents) if tan.noise is not None]
+        if carried:
+            g_cells = fz.a[:n_cells, :n_cells] - work.ta.T @ work.ta - work.zx @ work.zx.T
+            products = self._cell_products(dt, names=names, chain=chain, g=g_cells)
+            at = [i for i, _ in carried]
+            trace[np.ix_(at, at)] += _paired_traces([products[i] for i in at], g_cells)
+        if noisy:
+            w = self._solve(fz, u_cells.toarray()) - work.sx @ work.zx.T              # W = P U, its cells part
+            y = self._solve_noise(fz, np.asarray(fz.u @ work.t.T))
+            z = np.hstack([y, work.sx])                                                # P = N^-1 - Z Z^T
+            inverse = _noise_inverse(fz)
+            pieces = []
+            for j, n_j in noisy:
+                v = w.T @ np.asarray(n_j @ w)                                          # W^T N_j W
+                for i, c_i in carried:
+                    both = _inner(c_i, v)
+                    trace[i, j] += both
+                    trace[j, i] += both
+                f = np.asarray(n_j @ z)
+                pieces.append((j, sp.csr_matrix(inverse @ n_j), f, self._solve_noise(fz, f), z.T @ f))
+            for i, e_i, _, nf_i, m_i in pieces:
+                for j, e_j, f_j, _, m_j in pieces:
+                    trace[i, j] += (float(e_i.multiply(e_j.T).sum()) - 2.0 * float(np.sum(f_j * nf_i))
+                                    + float(np.sum(m_i * m_j)))
+        return out + 0.5 * trace
+
+    def restricted_posterior(self, theta: Mapping[str, float], *, beta: Float[np.ndarray, "p"],
+                             targets: Int[np.ndarray, "t"]) -> RestrictedPosterior:
+        """`restricted(theta)` and `posterior(theta, beta=, targets=)` from one factorization: the same numbers the
+        two give apart, each of which factorizes Sigma. What a quadrature node over the hyperparameters reads."""
+        beta = self._beta(beta)
+        targets = self._targets(targets)
+        r = self._restricted(theta)
+        dt, _ = self._split(theta)
+        mean, cov = self._posterior(r.fz, dt, beta=beta, targets=targets)
+        return RestrictedPosterior(value=r.value, mean=mean, cov=cov)
+
+    def posterior_tangents(self, theta: Mapping[str, float], *, beta: Float[np.ndarray, "p"],
+                           targets: Int[np.ndarray, "t"], names: Sequence[str],
+                           log_scale: frozenset[str]) -> PosteriorTangents:
+        """`posterior(theta, beta=, targets=)` and its derivatives in `names` (search coordinates, those in
+        `log_scale` on their log), the flat columns held at `beta`, from one factorization. With e = y - X beta,
+        a = Sigma^-1 e and B = Sigma^-1 C_yt:
+            d mean = dC_ty a - B^T Sigma_i a,    d cov = dC_tt - dC_ty B - (dC_ty B)^T + B^T Sigma_i B,
+        each factor's dC (`CompiledFactor.cross_tangents`) and Sigma_i (`_sigma_tangents`) the design's own
+        derivatives, where central differences of `posterior` cost two factorizations per name."""
+        names = tuple(names)
+        if len(set(names)) != len(names):
+            raise ValueError(f"the tangents' names must be distinct, got {names}")
+        unknown = sorted(set(names) - set(self.hyperparameters))
+        if unknown:
+            raise ValueError(f"the tangents name {unknown}, which are not the model's hyperparameters")
+        bad = sorted(h for h in log_scale if h not in names or not theta[h] > 0)
+        if bad:
+            raise ValueError(f"a name on the log scale must be a positive one of the names: {bad}")
+        beta = self._beta(beta)
+        targets = self._targets(targets)
+        dt, nt = self._split(theta)
+        fz = self._factorize(theta)
+        o = self.observed
+        xf = self.design.fixed.x[:, self.flat]
+        c_yt = self._cross(dt, o, targets)
+        a = self._solve(fz, self.y - xf[o] @ beta)
+        b = self._solve(fz, c_yt)
+        mean = xf[targets] @ beta + c_yt.T @ a
+        cov = self._cross(dt, targets, targets) - c_yt.T @ b
+        chain = np.array([theta[h] if h in log_scale else 1.0 for h in names])
+        index = {h: i for i, h in enumerate(names)}
+        n = len(targets)
+        x = np.hstack([a[:, None], b])
+        applied = np.zeros((len(names), n, n + 1))
+        within = np.zeros((len(names), n, n))
+        for f in self.design.factors:
+            if not any(h in index for h in f.hyperparameters):
+                continue
+            for h, d in f.cross_tangents(dt, targets, o, x).items():
+                if h in index:
+                    applied[index[h]] += d
+            for h, d in f.cross_tangents(dt, targets, targets, np.eye(n)).items():
+                if h in index:
+                    within[index[h]] += d
+        tangents = self._sigma_tangents(dt, nt, names=names, chain=chain, fz=fz)
+        u_cells = sp.csr_matrix(fz.u[:, :len(self.representative)])
+        ux = np.asarray(u_cells.T @ x)
+        mean_jacobian = np.zeros((n, len(names)))
+        cov_jacobian = np.zeros((len(names), n, n))
+        for i, tan in enumerate(tangents):
+            sx = np.zeros_like(x)
+            if tan.cells is not None:
+                sx += u_cells @ np.asarray(tan.cells @ ux)
+            if tan.noise is not None:
+                sx += np.asarray(tan.noise @ x)
+            d_ty_b = chain[i] * applied[i][:, 1:]
+            mean_jacobian[:, i] = chain[i] * applied[i][:, 0] - b.T @ sx[:, 0]
+            d_cov = chain[i] * within[i] - d_ty_b - d_ty_b.T + b.T @ sx[:, 1:]
+            cov_jacobian[i] = (d_cov + d_cov.T) / 2
+        return PosteriorTangents(names=names, mean=mean, cov=(cov + cov.T) / 2, mean_jacobian=mean_jacobian,
+                                 cov_jacobian=cov_jacobian)
 
     def log_prior(self, theta: Mapping[str, float]) -> LogPrior:
         """The log prior density at `theta` and its gradient, what `fit_reml` adds to the restricted log-likelihood:
@@ -1425,6 +2003,41 @@ class ExactGaussian:
             for h, d in stated.gradient.items():
                 gradient[h] += d
         return LogPrior(value=math.fsum(terms), gradient=gradient)
+
+    def log_prior_curvature(self, theta: Mapping[str, float], *, names: Sequence[str],
+                            log_scale: frozenset[str]) -> Curvature:
+        """`log_prior` at `theta` with its gradient and Hessian over `names`, in the search's coordinates (those in
+        `log_scale` on their log): each offset's term's, -1/s^2 in the offset d, 2 d / s^3 across, and
+        1/s^2 - 3 d^2 / s^4 in its sd s, and each hyperprior's own (`HyperPrior.log_prior_hessian`). On the log scale
+        a name's row and column are times its value and its diagonal gains its gradient times its value."""
+        names = tuple(names)
+        index = {h: i for i, h in enumerate(names)}
+        unknown = sorted(set(names) - set(self.hyperparameters))
+        if unknown or len(index) != len(names):
+            raise ValueError(f"the curvature's names must be distinct hyperparameters of the model, got {names}")
+        bad = sorted(h for h in log_scale if h not in index or not theta[h] > 0)
+        if bad:
+            raise ValueError(f"a name on the log scale must be a positive one of the names: {bad}")
+        prior = self.log_prior(theta)
+        dt, _ = self._split(theta)
+        hessian = np.zeros((len(names), len(names)))
+        for offset, sd in self.offsets.items():
+            d, s = dt[offset], dt[sd]
+            for a, b, v in ((offset, offset, -1.0 / s ** 2), (offset, sd, 2 * d / s ** 3), (sd, offset, 2 * d / s ** 3),
+                            (sd, sd, 1.0 / s ** 2 - 3 * d ** 2 / s ** 4)):
+                if a in index and b in index:
+                    hessian[index[a], index[b]] += v
+        for hp in self.hyperpriors:
+            stated = hp.log_prior_hessian(theta)
+            at = [(k, index[h]) for k, h in enumerate(hp.hyperparameters) if h in index]
+            if at:
+                mine, ours = (np.array(part) for part in zip(*at, strict=True))
+                hessian[np.ix_(ours, ours)] += stated[np.ix_(mine, mine)]
+        gradient = np.array([prior.gradient[h] for h in names])
+        on_log = np.array([h in log_scale for h in names], dtype=bool)
+        chain = np.where(on_log, [theta[h] for h in names], 1.0)
+        hessian = hessian * np.outer(chain, chain) + np.diag(np.where(on_log, gradient * chain, 0.0))
+        return Curvature(names=names, value=prior.value, gradient=gradient * chain, hessian=(hessian + hessian.T) / 2)
 
     def placed(self, theta: Mapping[str, float], *, fitted: Sequence[HyperPrior]) -> dict[str, float]:
         """This model's hyperparameters from a fit's `theta`, made under a model whose hyperpriors were `fitted`: each
@@ -1481,16 +2094,37 @@ class ExactGaussian:
         """The latent predictor's posterior mean and covariance at `targets` (units of the design), the flat-prior
         columns held at `beta`: X_t beta + C_ty Sigma^-1 (y - X beta), and C_tt - C_ty Sigma^-1 C_yt."""
         beta = self._beta(beta)
+        targets = self._targets(targets)
+        dt, _ = self._split(theta)
+        return self._posterior(self._factorize(theta), dt, beta=beta, targets=targets)
+
+    def _targets(self, targets: Int[np.ndarray, "t"]) -> np.ndarray:
         targets = np.asarray(targets, dtype=np.int64)
         if targets.ndim != 1 or (targets.size and (targets.min() < 0 or targets.max() >= self.design.units)):
             raise ValueError(f"the targets must be units of the design, 0 to {self.design.units - 1}")
-        dt, _ = self._split(theta)
-        fz = self._factorize(theta)
+        return targets
+
+    def _posterior(self, fz: _Factorized, dt: Mapping[str, float], *, beta: np.ndarray,
+                   targets: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         xf = self.design.fixed.x[:, self.flat]
         c_ty = self._cross(dt, targets, self.observed)
         mean = xf[targets] @ beta + c_ty @ self._solve(fz, self.y - xf[self.observed] @ beta)
         cov = self._cross(dt, targets, targets) - c_ty @ self._solve(fz, c_ty.T)
         return mean, (cov + cov.T) / 2
+
+    def digest(self) -> str:
+        """A digest of everything the model computes from: its responses and their units, its compiled design, its
+        noise, its folding and its hyperpriors (each as pickled: a model that ships to a process digests). Equal
+        digests are one model, so a consumer asks "is this the history I expanded" by comparing two strings
+        (`hyperposterior.LaplaceHyperposterior.digest`)."""
+        import hashlib
+        import pickle
+
+        h = hashlib.sha256()
+        for part in (self.y.tobytes(), self.observed.tobytes(), pickle.dumps(self.design), pickle.dumps(self.noise),
+                     pickle.dumps(sorted(self.folded)), pickle.dumps(self.hyperpriors)):
+            h.update(hashlib.sha256(part).digest())
+        return h.hexdigest()
 
 
 @dataclass(frozen=True, eq=False, kw_only=True)

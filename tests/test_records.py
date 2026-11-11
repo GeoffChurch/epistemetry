@@ -73,6 +73,10 @@ FITTING = Fitting(newton=Newton(tolerance=1e-20, max_iterations=100),
 #: One instance of every recordable configuration class, nested ones included.
 EXAMPLES: tuple[Recordable, ...] = (
     hyperpriors.ExchangeableLogNormal(name="pairs", spreads=("pair_sd[blend&kernel]", "pair_sd[blend&stop]"), tau=1.0),
+    hyperpriors.NestedByAxis(name="pairs", spreads=("pair_sd[blend&kernel]", "pair_sd[blend&stop]"),
+                             axes={"pair_sd[blend&kernel]": frozenset({"blend", "kernel"}),
+                                   "pair_sd[blend&stop]": frozenset({"blend", "stop"})},
+                             nested=frozenset({"kernel"}), tau=1.0, share_points=4),
     StandardErrors(k=2.0),
     BestArm(), ThreeWay(margin=0.5), LevelSet(threshold=-0.1), AdoptKeepAsk(low=0.01, high=0.1), STAKE,
     Priced(target=ThreeWay(margin=0.5), price=3e-5),
