@@ -1178,19 +1178,13 @@ class Curvature(NamedTuple):
     hessian: Float[np.ndarray, "k k"]
 
 
-class RestrictedPosterior(NamedTuple):
-    """`ExactGaussian.restricted` and `posterior` at one theta, from one factorization."""
-
-    value: float
-    mean: Float[np.ndarray, "t"]
-    cov: Float[np.ndarray, "t t"]
-
-
 class PosteriorTangents(NamedTuple):
     """The latent predictor's posterior at some targets (`ExactGaussian.posterior`), and its first derivatives in
-    `names` in the search's coordinates: `mean_jacobian[:, i]` the mean's, `cov_jacobian[i]` the covariance's."""
+    `names` in the search's coordinates: `mean_jacobian[:, i]` the mean's, `cov_jacobian[i]` the covariance's; and
+    `restricted` at the same theta (`value`), from the same factorization."""
 
     names: tuple[str, ...]
+    value: float
     mean: Float[np.ndarray, "t"]
     cov: Float[np.ndarray, "t t"]
     mean_jacobian: Float[np.ndarray, "t k"]
@@ -1906,17 +1900,6 @@ class ExactGaussian:
                                     + float(np.sum(m_i * m_j)))
         return out + 0.5 * trace
 
-    def restricted_posterior(self, theta: Mapping[str, float], *, beta: Float[np.ndarray, "p"],
-                             targets: Int[np.ndarray, "t"]) -> RestrictedPosterior:
-        """`restricted(theta)` and `posterior(theta, beta=, targets=)` from one factorization: the same numbers the
-        two give apart, each of which factorizes Sigma. What a quadrature node over the hyperparameters reads."""
-        beta = self._beta(beta)
-        targets = self._targets(targets)
-        r = self._restricted(theta)
-        dt, _ = self._split(theta)
-        mean, cov = self._posterior(r.fz, dt, beta=beta, targets=targets)
-        return RestrictedPosterior(value=r.value, mean=mean, cov=cov)
-
     def posterior_tangents(self, theta: Mapping[str, float], *, beta: Float[np.ndarray, "p"],
                            targets: Int[np.ndarray, "t"], names: Sequence[str],
                            log_scale: frozenset[str]) -> PosteriorTangents:
@@ -1925,7 +1908,9 @@ class ExactGaussian:
         a = Sigma^-1 e and B = Sigma^-1 C_yt:
             d mean = dC_ty a - B^T Sigma_i a,    d cov = dC_tt - dC_ty B - (dC_ty B)^T + B^T Sigma_i B,
         each factor's dC (`CompiledFactor.cross_tangents`) and Sigma_i (`_sigma_tangents`) the design's own
-        derivatives, where central differences of `posterior` cost two factorizations per name."""
+        derivatives, where central differences of `posterior` cost two factorizations per name. `restricted(theta)`
+        comes with them (`PosteriorTangents.value`): what a quadrature node over the hyperparameters reads, with the
+        tangents that carry it (`subspace.SubspaceIntegral`)."""
         names = tuple(names)
         if len(set(names)) != len(names):
             raise ValueError(f"the tangents' names must be distinct, got {names}")
@@ -1938,7 +1923,8 @@ class ExactGaussian:
         beta = self._beta(beta)
         targets = self._targets(targets)
         dt, nt = self._split(theta)
-        fz = self._factorize(theta)
+        r = self._restricted(theta)
+        fz = r.fz
         o = self.observed
         xf = self.design.fixed.x[:, self.flat]
         c_yt = self._cross(dt, o, targets)
@@ -1976,8 +1962,8 @@ class ExactGaussian:
             mean_jacobian[:, i] = chain[i] * applied[i][:, 0] - b.T @ sx[:, 0]
             d_cov = chain[i] * within[i] - d_ty_b - d_ty_b.T + b.T @ sx[:, 1:]
             cov_jacobian[i] = (d_cov + d_cov.T) / 2
-        return PosteriorTangents(names=names, mean=mean, cov=(cov + cov.T) / 2, mean_jacobian=mean_jacobian,
-                                 cov_jacobian=cov_jacobian)
+        return PosteriorTangents(names=names, value=r.value, mean=mean, cov=(cov + cov.T) / 2,
+                                 mean_jacobian=mean_jacobian, cov_jacobian=cov_jacobian)
 
     def log_prior(self, theta: Mapping[str, float]) -> LogPrior:
         """The log prior density at `theta` and its gradient, what `fit_reml` adds to the restricted log-likelihood:

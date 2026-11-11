@@ -1,7 +1,7 @@
 """The exact Hessian of the restricted log-likelihood and of the log prior, and the exact Jacobian of the targets'
 posterior in the hyperparameters (`ExactGaussian.restricted_curvature`, `log_prior_curvature`, `posterior_tangents`),
 checked against central differences of the exact gradient (`restricted_gradient`, `log_prior`) and of `posterior`;
-the value and posterior one factorization gives (`restricted_posterior`) and the model's digest.
+the restricted value the tangents come with, and the model's digest.
 
 Each case is a design `test_models_reml_gradient` checks the gradient on, so between them they hold every piece with a
 hyperparameter: spreads and kernel lengths carried and folded, normal-prior columns, grouped and scaled spreads,
@@ -19,7 +19,7 @@ from epistemetry.models.declarations import FinitePoolScale, PowerScale
 from epistemetry.models.hyperpriors import ExchangeableLogNormal
 from epistemetry.models.kernels import Exponential, FinitePoolNesting, Log2
 from epistemetry.models.lgm import (
-    CarryAll, Curvature, Design, ExactGaussian, FoldCheapest, PosteriorTangents, RestrictedPosterior,
+    CarryAll, Curvature, Design, ExactGaussian, FoldCheapest, PosteriorTangents,
 )
 from tests import test_models_exact as exact
 from tests import test_models_mixture as mixture
@@ -158,7 +158,7 @@ def test_the_posterior_s_jacobian_is_its_differences(case: str) -> None:
     names = c.model.hyperparameters
     beta = c.model.gls(c.theta)
     got = c.model.posterior_tangents(c.theta, beta=beta, targets=c.targets, names=names, log_scale=c.log_scale)
-    assert isinstance(got, PosteriorTangents) and got.names == names
+    assert isinstance(got, PosteriorTangents) and got.names == names and got.value == c.model.restricted(c.theta)
     mean, cov = c.model.posterior(c.theta, beta=beta, targets=c.targets)
     assert np.allclose(got.mean, mean, rtol=1e-10, atol=1e-14) and np.allclose(got.cov, cov, rtol=1e-10, atol=1e-14)
     want_mean = differenced(lambda t: c.model.posterior(t, beta=beta, targets=c.targets)[0], c.theta, names=names,
@@ -214,15 +214,6 @@ def test_the_log_prior_s_hessian_is_its_gradient_s_differences(case: str) -> Non
         want = differenced(lambda t: _on_search(model.log_prior(t).gradient, t, names, log_scale), c.theta,
                            names=names, log_scale=log_scale)
         assert np.abs(got.hessian - want).max() < 1e-7 * max(1.0, np.abs(want).max())
-
-
-def test_one_factorization_gives_the_value_and_the_posterior() -> None:
-    c = CASES["folded+normal"]()
-    beta = c.model.gls(c.theta)
-    got = c.model.restricted_posterior(c.theta, beta=beta, targets=c.targets)
-    mean, cov = c.model.posterior(c.theta, beta=beta, targets=c.targets)
-    assert isinstance(got, RestrictedPosterior) and got.value == c.model.restricted(c.theta)
-    assert np.array_equal(got.mean, mean) and np.array_equal(got.cov, cov)
 
 
 def test_the_digest_is_the_model_s() -> None:

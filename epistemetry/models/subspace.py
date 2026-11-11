@@ -15,12 +15,14 @@ dimension, the test of whether nodes made earlier still serve; `split` rotates a
 standard normal, into directions that move a coordinate the observations read (outer: each node one factorization)
 and directions that move only additive spreads (inner: each node a conditioning).
 
-THE INTEGRAL. A product Gauss-Hermite rule on the live Laplace over the subspace: outer nodes one exact
-`restricted_posterior` each, inner nodes conditionings batched as matrix products over C + sum_a c_a K_a, every node
+THE INTEGRAL. A product Gauss-Hermite rule on the live Laplace over the subspace: outer nodes one factorization each
+(the restricted log-likelihood, the targets' posterior and its Jacobians: `ExactGaussian.posterior_tangents`), inner
+nodes conditionings batched as matrix products over C + sum_a c_a K_a, every node
 weighted by its exact log p(x | H) and log p(T | H, x) over the rule's standard normal (importance weights). The box
 is the support: a node outside it weighs nothing and is not computed. The nodes are kept across updates: reweighted
-for new results, the live mode's move off the subspace since they were made carried to first order by the expansion
-(the covariance's carry clipped to the nearest positive semidefinite matrix). `serves` says when to make them again:
+for new results, the live mode's move off the subspace since they were made carried to first order, each node's
+targets' posterior by its own Jacobians (the covariance clipped to the nearest positive semidefinite matrix) and
+log p(x | H) by the expansion's quadratic. `serves` says when to make them again:
 the subspace has lost its KL share, the importance efficiency (node ESS over the rule's) has fallen under a floor, or
 the expansion has changed. The result is a moment-matched Gaussian over the targets (`Integrated`), with its
 diagnostics; `stats.belief.LinearGaussian.absorbed` makes it a belief over the measurements it has not absorbed.
@@ -213,7 +215,8 @@ def hermite(points: int, dims: int) -> tuple[Float[np.ndarray, "n d"], Float[np.
 
 class _Outer(NamedTuple):
     """An outer node: its standard coordinates and rule weight, its point, its exact log p(x | H), and the targets'
-    exact posterior given H there with every additive spread at 0."""
+    exact posterior given H there with every additive spread at 0, with its own Jacobians in the linearized
+    coordinates (what carries the node when the mode drifts)."""
 
     t: np.ndarray
     weight: float
@@ -221,6 +224,15 @@ class _Outer(NamedTuple):
     log_history: float
     mean: np.ndarray
     cov: np.ndarray
+    mean_jacobian: np.ndarray
+    cov_jacobian: np.ndarray
+
+    def carried(self, d: Float[np.ndarray, "n"]) -> tuple[Float[np.ndarray, "t"], Float[np.ndarray, "t t"]]:
+        """The targets' posterior given H at this node moved by `d` in the linearized coordinates, to first order by
+        its own Jacobians, the covariance clipped to the nearest positive semidefinite matrix."""
+        if not d.any():
+            return self.mean, self.cov
+        return self.mean + self.mean_jacobian @ d, _psd(self.cov + np.tensordot(d, self.cov_jacobian, axes=1))
 
 
 class _Sums(NamedTuple):
@@ -274,9 +286,12 @@ class SubspaceIntegral:
     @classmethod
     def made(cls, posterior: LaplaceHyperposterior, mode: Mode, *, split: Split, outer_points: int,
              inner_points: int) -> SubspaceIntegral:
-        """Nodes over `split` at `mode`: `outer_points` per outer direction (each node inside the box one exact
-        `restricted_posterior`), `inner_points` per inner one."""
+        """Nodes over `split` at `mode`: `outer_points` per outer direction (each node inside the box one
+        factorization: its restricted log-likelihood, the targets' posterior and that posterior's own Jacobians,
+        `ExactGaussian.posterior_tangents`), `inner_points` per inner one."""
         c, e, model = posterior.coordinates, posterior.expansion, posterior.model
+        linear = c.names[:c.linearized]
+        on_log = c.log_scale & frozenset(linear)
         t_out, w_out = hermite(outer_points, split.outer.shape[1])
         t_in, w_in = hermite(inner_points, split.inner.shape[1])
         outer = []
@@ -284,9 +299,11 @@ class SubspaceIntegral:
             x = mode.x + split.outer @ t
             if not c.inside(x):
                 continue
-            node = model.restricted_posterior(c.theta(x, additive_zero=True), beta=e.beta, targets=posterior.targets)
+            node = model.posterior_tangents(c.theta(x, additive_zero=True), beta=e.beta, targets=posterior.targets,
+                                            names=linear, log_scale=on_log)
             outer.append(_Outer(t=t, weight=float(w), x=x, log_history=node.value + posterior.log_prior(x),
-                                mean=node.mean, cov=_psd(node.cov)))
+                                mean=node.mean, cov=_psd(node.cov), mean_jacobian=node.mean_jacobian,
+                                cov_jacobian=node.cov_jacobian))
         weights = np.outer(w_out, w_in).ravel()
         return cls(x=mode.x.copy(), precision=np.linalg.inv(mode.covariance), split=split, outer=tuple(outer),
                    inner_points=t_in, inner_weights=w_in, rule_ess=float(weights.sum() ** 2 / (weights ** 2).sum()),
@@ -299,9 +316,10 @@ class SubspaceIntegral:
     def integrate(self, posterior: LaplaceHyperposterior, mode: Mode, *, results: Results) -> Integrated:
         """The targets' posterior given H and `results` at `mode`, moment-matched over the nodes: each node's point
         its own plus the plugged complement's drift since they were made (the mode's move off their subspace, in their
-        precision's metric), carried to first order by their expansion (its quadratic for log p(x | H), its Jacobians
-        for the targets' posterior, exact in the additive spreads, whose log p(x | H) is the prior's alone); weighted
-        by its rule weight, log p(x | H) and the results' density there, over the rule's standard normal."""
+        precision's metric), carried to first order: the targets' posterior by the node's own Jacobians (its
+        covariance clipped to the nearest positive semidefinite matrix), log p(x | H) by the expansion's quadratic,
+        exact in the additive spreads, whose log p(x | H) is the prior's alone; weighted by its rule weight,
+        log p(x | H) and the results' density there, over the rule's standard normal."""
         c, e = posterior.coordinates, self.expansion
         n = c.linearized
         dirs = self.directions
@@ -311,9 +329,7 @@ class SubspaceIntegral:
         parts = []
         for o in self.outer:
             xo = o.x + drift
-            de = drift[:n]
-            mean = o.mean + e.mean_jacobian @ de
-            cov = _psd(o.cov + np.tensordot(de, e.cov_jacobian, axes=1)) if de.any() else o.cov
+            mean, cov = o.carried(drift[:n])
             keep = c.inside(xo + moves)
             if not keep.any():
                 continue

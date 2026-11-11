@@ -281,7 +281,7 @@ instance with inference of its own, the fitted panel model (`panel_fit`).
   the Jacobian 1.4 s against 37 s for differences of `posterior` (`experiments/hyperposterior_cost.py`). The design's
   own second derivatives at the held adjoint are central differences of each piece's exact first derivative (the
   pieces state first derivatives only), no factorization; every term that reads the factorization is exact.
-  `restricted_posterior` is `restricted` and `posterior` from one factorization, and `digest()` a content digest of
+  `posterior_tangents` also returns `restricted` at the same theta (`value`), and `digest()` is a content digest of
   the model.
 - `hyperpriors`: priors over an exact model's hyperparameters that `fit_reml` maximizes with it, a Strategy
   (`HyperPrior`: the names it reads, those whose density it states on their log, which the search must then move on the
@@ -315,11 +315,12 @@ instance with inference of its own, the fitted panel model (`panel_fit`).
   subspace of that dimension) and `split(directions, outer_share=)` (a rotation keeping the rule's standard normal into
   directions that move a coordinate the observations read and those that move only additive spreads).
   `SubspaceIntegral.made(posterior, mode, split=, outer_points=, inner_points=)` is a product Gauss-Hermite rule there,
-  each outer node one `restricted_posterior`, inner nodes conditionings batched as matrix products, every node
-  weighted by its exact log p(theta | H) and the results' density over the rule (a node outside the box weighs
-  nothing and is not computed); `integrate(posterior, mode, results=)` reweights the kept nodes for new results, the
-  mode's drift off the subspace carried by the expansion, and returns the moment-matched `Integrated` posterior with
-  node and rule ESS and the hyperparameters' means and sds; `serves(...)` says when to make the nodes again.
+  each outer node one factorization (`posterior_tangents`: its value, posterior and that posterior's Jacobians),
+  inner nodes conditionings batched as matrix products, every node weighted by its exact log p(theta | H) and the
+  results' density over the rule (a node outside the box weighs nothing and is not computed);
+  `integrate(posterior, mode, results=)` reweights the kept nodes for new results, the mode's drift off the subspace
+  carried by each node's own Jacobians, and returns the moment-matched `Integrated` posterior with node and rule ESS
+  and the hyperparameters' means and sds; `serves(...)` says when to make the nodes again.
 - `spread_priors`: the spreads' priors as Strategies over named hyperparameters (`Treatments` of `JointDivision`,
   `PenalizedComplexity`, `Pooled`), each owning the coordinates its spreads are carried in, with its log density, every
   Jacobian and constant included, and its gradient.

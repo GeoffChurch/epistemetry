@@ -172,11 +172,31 @@ def test_along_an_inner_direction_the_integral_is_the_exact_line_integral() -> N
     assert np.abs(got.cov - cov).max() < 1e-4 * np.abs(cov).max()
 
 
+def test_a_kept_node_s_posterior_is_the_exact_one_there_to_first_order() -> None:
+    """A node moved by h carries the targets' posterior by its own Jacobians: off the exact posterior at the moved
+    point by O(h^2), so halving h quarters the gap."""
+    post, mode, results, w = _setup()
+    c = post.coordinates
+    sub = DecisionSubspace.of(post, mode, results=results, functionals=w)
+    integral = SubspaceIntegral.made(post, mode, split=sub.split(sub.directions[:, :1], outer_share=0.0),
+                                     outer_points=4, inner_points=1)
+    node = integral.outer[-1]
+    off = sub.directions[:, 2]
+    gaps = []
+    for h in (0.02, 0.04):
+        mean, cov = node.carried(h * off[:c.linearized])
+        want_mean, want_cov = post.model.posterior(c.theta(node.x + h * off, additive_zero=True),
+                                                   beta=post.expansion.beta, targets=post.targets)
+        gaps.append(max(np.abs(mean - want_mean).max(), np.abs(cov - want_cov).max()))
+    assert gaps[1] / gaps[0] == pytest.approx(4.0, rel=0.15)
+    assert node.carried(np.zeros(c.linearized))[0] is node.mean
+
+
 def test_kept_nodes_carry_most_of_the_mode_s_drift() -> None:
-    """Nodes made at one mode and read at a mode moved off their subspace give most of the move in the mean that nodes
-    made there give. The carry is the expansion's (its Jacobian and quadratic at its own point, the mode here), not
-    each node's own, so what it leaves is of order the move times the nodes' distance from the expansion: measured at
-    the build (2026-11-11) under a fifth of the mean's move along the leading direction off the subspace."""
+    """Nodes made at one mode and read at a mode moved off their subspace give most of the move that nodes made there
+    give: each node's posterior carried by its own Jacobians, log p(x | H) by the expansion's quadratic. Measured at the
+    build (2026-11-11) along the leading direction off the subspace, a move of 0.1 sd: 0.98 of the mean's move and
+    0.96 of the covariance's (the expansion's Jacobians carried 0.91 and 0.97)."""
     post, mode, results, w = _setup()
     post.expansion = post.expanded(mode.x)
     sub = DecisionSubspace.of(post, mode, results=results, functionals=w)
@@ -187,7 +207,8 @@ def test_kept_nodes_carry_most_of_the_mode_s_drift() -> None:
     fresh = SubspaceIntegral.made(post, moved, split=split, outer_points=6, inner_points=1).integrate(
         post, moved, results=results)
     carried = kept.integrate(post, moved, results=results)
-    assert np.abs(carried.mean - fresh.mean).max() < 0.2 * np.abs(fresh.mean - before.mean).max()
+    assert np.abs(carried.mean - fresh.mean).max() < 0.05 * np.abs(fresh.mean - before.mean).max()
+    assert np.abs(carried.cov - fresh.cov).max() < 0.1 * np.abs(fresh.cov - before.cov).max()
 
 
 def test_a_node_outside_the_box_is_not_computed_and_serves_says_when_to_remake() -> None:
