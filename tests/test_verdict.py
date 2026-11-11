@@ -25,7 +25,7 @@ FROZEN fixture `tests/test_opinion.py` uses, captured by:
         np.array([[9.0, 90.0], [5.0, 50.0], [100.0, 200.0]]),
     ]
     noise_floors = np.array([[0., 0., 1.], [0., 0., 1.], [0., 0., 1.], [0., 0., 1.]])
-    result = consensus_anomaly(scores, noise_floors, counting=IndependentFrames())
+    result = consensus_anomaly(scores, noise_floors, reduction=R2_RAW_MEDIAN, counting=IndependentFrames())
     print(result.score.tolist(), result.confidence.tolist(), result.conflict.tolist())
     print(frame_reliability(noise_floors).tolist())    # == the `weights` from_fiber is fed
 
@@ -53,6 +53,7 @@ from epistemetry.panel.moments import frame_reliability, weighted_quantile
 from epistemetry.panel.opinion import Opinion
 from epistemetry.panel.redundancy import IndependentFrames
 from epistemetry.panel.verdict import consensus_anomaly, verdict
+from tests.panel_readouts import R2_RAW_MEDIAN, RAW_MEDIAN
 
 # -------------------------------------------------------------------------------------------
 # Shared fixture -- identical to epistemetry/tests/test_opinion.py's _SCORES/_NOISE_FLOORS.
@@ -87,7 +88,7 @@ _EXPECTED_CONFLICT = np.array([[8.0, 80.0], [0.0, 0.0], [np.nan, np.nan]])
 
 
 def test_consensus_anomaly_matches_frozen():
-    result = consensus_anomaly(_SCORES, _NOISE_FLOORS, counting=IndependentFrames())
+    result = consensus_anomaly(_SCORES, _NOISE_FLOORS, reduction=R2_RAW_MEDIAN, counting=IndependentFrames())
     assert isinstance(result, ConsensusResult)
     np.testing.assert_array_equal(result.score, _EXPECTED_SCORE)
     np.testing.assert_array_equal(result.confidence,
@@ -171,7 +172,7 @@ def test_consensus_anomaly_vectorized_matches_perlang_loop_atol0():
     scores = [rng.standard_normal((N, C)) for _ in range(F)]
     nf = rng.uniform(0.0, 0.9, (F, N))
     nf[:, 3] = 1.0  # lang 3 -> reliability 0 -> NaN row
-    res = consensus_anomaly(scores, nf, counting=IndependentFrames())
+    res = consensus_anomaly(scores, nf, reduction=R2_RAW_MEDIAN, counting=IndependentFrames())
     S = np.stack(scores)
     W = frame_reliability(nf)
     out = np.full((N, C), np.nan)
@@ -196,8 +197,8 @@ def test_verdict_reproduces_consensus_anomaly_on_frozen_fixture():
     weights = frame_reliability(_NOISE_FLOORS)
     opinion = Opinion.from_fiber(_SCORES, weights, multiplicity=np.ones(len(_SCORES)))
 
-    v = verdict(opinion)
-    expected = consensus_anomaly(_SCORES, _NOISE_FLOORS, counting=IndependentFrames())
+    v = verdict(opinion, readout=RAW_MEDIAN)
+    expected = consensus_anomaly(_SCORES, _NOISE_FLOORS, reduction=R2_RAW_MEDIAN, counting=IndependentFrames())
 
     assert isinstance(v, ConsensusResult)
     np.testing.assert_array_equal(v.score, expected.score)
@@ -228,8 +229,8 @@ def test_verdict_reproduces_consensus_anomaly_on_a_second_fixture_with_fractiona
     weights = frame_reliability(noise_floors)
     opinion = Opinion.from_fiber(scores, weights, multiplicity=np.ones(len(scores)))
 
-    v = verdict(opinion)
-    expected = consensus_anomaly(scores, noise_floors, counting=IndependentFrames())
+    v = verdict(opinion, readout=RAW_MEDIAN)
+    expected = consensus_anomaly(scores, noise_floors, reduction=R2_RAW_MEDIAN, counting=IndependentFrames())
 
     np.testing.assert_array_equal(v.score, expected.score)
     np.testing.assert_array_equal(v.confidence, expected.confidence)
@@ -245,4 +246,4 @@ def test_verdict_returns_consensus_result_not_a_new_type():
     (score, confidence, conflict) triple would be two types for one bilattice shape."""
     weights = frame_reliability(_NOISE_FLOORS)
     opinion = Opinion.from_fiber(_SCORES, weights, multiplicity=np.ones(len(_SCORES)))
-    assert type(verdict(opinion)) is ConsensusResult
+    assert type(verdict(opinion, readout=RAW_MEDIAN)) is ConsensusResult

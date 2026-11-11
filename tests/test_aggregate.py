@@ -6,7 +6,7 @@ an aggregator returns IS its retention policy. Section 1-2 below cover the momen
 (`WeightedMean`, `Confidence`), both of which return `MomentAcc` -- the COLLAPSING accumulator:
 mean/variance/confidence are functions of a finite sufficient statistic (Σw, Σw·x, Σw·x²), so the
 monoid combines in O(1) and never retains the per-frame fiber (`values`/`weights`). Section 3 covers
-the fiber (RETAINING) family (`WeightedMedian`, `WeightedIQR`, `Consensus`), whose accumulator is
+the fiber (RETAINING) family (`WeightedMedian`, `Conflict`, `Consensus`), whose accumulator is
 `epistemetry.panel.opinion.Opinion` itself -- kept because the median/IQR order statistics are not exactly
 mergeable in fixed dimension (`opinion.py`'s own docstring), unlike the moment family. `Consensus`
 is the `ConsensusResult` triple (score=median, confidence=Σw, conflict=IQR) as ONE aggregator over
@@ -20,12 +20,14 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from epistemetry.panel.aggregate import (Confidence, Consensus, ConsensusResult, WeightedIQR, WeightedMean,
+from epistemetry.panel.aggregate import (Confidence, Consensus, Conflict, ConsensusResult, WeightedMean,
                                        WeightedMedian, moment_prior)
 from epistemetry.panel.moments import frame_reliability
 from epistemetry.panel.opinion import EMPTY_MOMENT, MomentAcc, Opinion, merge_moment
 from epistemetry.panel.redundancy import IndependentFrames, effective_weight
 from epistemetry.panel.verdict import consensus_anomaly, verdict
+from tests.panel_readouts import R2_RAW_MEDIAN, RAW_MEDIAN
+from epistemetry.panel import InterquartileWidth, RawScores
 
 # -------------------------------------------------------------------------------------------
 # 1. WeightedMean / Confidence collapse + match a hand-written reference reduction
@@ -147,7 +149,7 @@ def test_moment_acc_eq_detects_differences():
 
 
 # -------------------------------------------------------------------------------------------
-# 3. The fiber (retaining) family -- WeightedMedian / WeightedIQR / Consensus. Accumulator is
+# 3. The fiber (retaining) family -- WeightedMedian / Conflict / Consensus. Accumulator is
 #    epistemetry.panel.opinion.Opinion (the exact per-frame fiber), because median/IQR are not exactly
 #    mergeable in fixed dimension. `Consensus.present` must reproduce `epistemetry.panel.verdict.verdict`
 #    (equivalently `consensus_anomaly`) bit-identically (atol=0) -- the hard identity gate.
@@ -181,21 +183,21 @@ def test_consensus_aggregator_matches_verdict_bit_identical():
     scores = [rng.standard_normal((3, 5)) for _ in range(4)]  # F=4 frames, N=3, C=5
     nfs = rng.uniform(0, 1, size=(4, 3))  # (F, N)
     op = Opinion.from_fiber(scores, frame_reliability(nfs), multiplicity=np.ones(len(scores)))
-    result = Consensus(counting=IndependentFrames()).present(op)
+    result = Consensus(counting=IndependentFrames(), readout=RAW_MEDIAN).present(op)
     assert isinstance(result, ConsensusResult)
-    assert result == verdict(op)
-    assert result == consensus_anomaly(scores, nfs, counting=IndependentFrames())
+    assert result == verdict(op, readout=RAW_MEDIAN)
+    assert result == consensus_anomaly(scores, nfs, reduction=R2_RAW_MEDIAN, counting=IndependentFrames())
 
 
 def test_weighted_median_matches_verdict_score():
     """Consensus.present computes score/conflict inline (mirroring verdict.py's own body) rather
-    than delegating to WeightedMedian/WeightedIQR instances, so this is the only place
+    than delegating to WeightedMedian/Conflict instances, so this is the only place
     WeightedMedian's own present() is pinned against the ground truth directly."""
     rng = np.random.default_rng(1)
     scores = [rng.standard_normal((3, 5)) for _ in range(4)]
     nfs = rng.uniform(0, 1, size=(4, 3))
     op = Opinion.from_fiber(scores, frame_reliability(nfs), multiplicity=np.ones(len(scores)))
-    np.testing.assert_array_equal(WeightedMedian(counting=IndependentFrames()).present(op), verdict(op).score)
+    np.testing.assert_array_equal(WeightedMedian(counting=IndependentFrames(), scale=RawScores()).present(op), verdict(op, readout=RAW_MEDIAN).score)
 
 
 def test_weighted_iqr_matches_verdict_conflict():
@@ -203,7 +205,7 @@ def test_weighted_iqr_matches_verdict_conflict():
     scores = [rng.standard_normal((3, 5)) for _ in range(4)]
     nfs = rng.uniform(0, 1, size=(4, 3))
     op = Opinion.from_fiber(scores, frame_reliability(nfs), multiplicity=np.ones(len(scores)))
-    np.testing.assert_array_equal(WeightedIQR(counting=IndependentFrames()).present(op), verdict(op).conflict)
+    np.testing.assert_array_equal(Conflict(counting=IndependentFrames(), conflict=InterquartileWidth(scale=RawScores())).present(op), verdict(op, readout=RAW_MEDIAN).conflict)
 
 
 def test_weighted_median_and_iqr_nan_where_confidence_is_zero():
@@ -211,8 +213,8 @@ def test_weighted_median_and_iqr_nan_where_confidence_is_zero():
     reliability 0 every frame -> confidence 0, and score/conflict must read NaN, not garbage from
     weighted_quantile on all-zero weights silently surviving the mask."""
     op = Opinion.from_fiber(_FIBER_SCORES, frame_reliability(_FIBER_NOISE_FLOORS), multiplicity=np.ones(len(_FIBER_SCORES)))
-    median = WeightedMedian(counting=IndependentFrames()).present(op)
-    iqr = WeightedIQR(counting=IndependentFrames()).present(op)
+    median = WeightedMedian(counting=IndependentFrames(), scale=RawScores()).present(op)
+    iqr = Conflict(counting=IndependentFrames(), conflict=InterquartileWidth(scale=RawScores())).present(op)
     assert np.all(np.isnan(median[2])) and np.all(np.isnan(iqr[2]))
     np.testing.assert_array_equal(median[:2], np.array([[1.0, 10.0], [5.0, 50.0]]))
     np.testing.assert_array_equal(iqr[:2], np.array([[8.0, 80.0], [0.0, 0.0]]))
@@ -224,7 +226,7 @@ def test_fiber_prepare_matches_opinion_from_fiber():
     weights = frame_reliability(_FIBER_NOISE_FLOORS)
     expected = Opinion.from_fiber(_FIBER_SCORES, weights, multiplicity=np.ones(len(_FIBER_SCORES)))
     values = np.stack(_FIBER_SCORES)  # (F,N,C), the array form of the same fiber
-    for agg in (WeightedMedian(counting=IndependentFrames()), WeightedIQR(counting=IndependentFrames()), Consensus(counting=IndependentFrames())):
+    for agg in (WeightedMedian(counting=IndependentFrames(), scale=RawScores()), Conflict(counting=IndependentFrames(), conflict=InterquartileWidth(scale=RawScores())), Consensus(counting=IndependentFrames(), readout=RAW_MEDIAN)):
         assert agg.prepare(values, weights, axis=0) == expected
 
 
@@ -235,8 +237,8 @@ def test_fiber_prepare_accepts_non_zero_frame_axis():
     weights = frame_reliability(_FIBER_NOISE_FLOORS)  # (F,N)
     moved_values = np.moveaxis(values, 0, 1)  # (N=3,F=4,C=2)
     moved_weights = np.moveaxis(weights, 0, 1)  # (N=3,F=4)
-    acc = Consensus(counting=IndependentFrames()).prepare(moved_values, moved_weights, axis=1)
-    expected = Consensus(counting=IndependentFrames()).prepare(values, weights, axis=0)
+    acc = Consensus(counting=IndependentFrames(), readout=RAW_MEDIAN).prepare(moved_values, moved_weights, axis=1)
+    expected = Consensus(counting=IndependentFrames(), readout=RAW_MEDIAN).prepare(values, weights, axis=0)
     assert acc == expected
 
 
@@ -244,7 +246,7 @@ def test_fiber_monoid_associativity_and_identity():
     """Same dyadic A/B/C fixtures section 2 uses (exactly float64-representable, so this is a
     genuine associativity check, not float-rounding luck) -- reused here rather than minting a
     parallel set, since both families share the same (F,N,C)/(F,N) input shape contract."""
-    agg = Consensus(counting=IndependentFrames())
+    agg = Consensus(counting=IndependentFrames(), readout=RAW_MEDIAN)
     a = agg.prepare(_A_VALUES, _A_WEIGHTS, axis=0)
     b = agg.prepare(_B_VALUES, _B_WEIGHTS, axis=0)
     c = agg.prepare(_C_VALUES, _C_WEIGHTS, axis=0)
@@ -331,12 +333,12 @@ def test_consensus_and_verdict_match_frozen():
     header comment for the capture script), atol=0. Comparing against a hardcoded literal, not a
     second live call into consensus_anomaly/verdict, is deliberate: see the header comment above for
     why a mutual comparison would be tautological."""
-    result = consensus_anomaly(_FROZEN_SCORES, _FROZEN_NOISE_FLOORS, counting=IndependentFrames())
+    result = consensus_anomaly(_FROZEN_SCORES, _FROZEN_NOISE_FLOORS, reduction=R2_RAW_MEDIAN, counting=IndependentFrames())
     np.testing.assert_array_equal(result.score, _FROZEN_EXPECTED_SCORE)
     np.testing.assert_array_equal(result.conflict, _FROZEN_EXPECTED_CONFLICT)
     weights = frame_reliability(_FROZEN_NOISE_FLOORS)
     opinion = Opinion.from_fiber(_FROZEN_SCORES, weights, multiplicity=np.ones(len(_FROZEN_SCORES)))
-    v = verdict(opinion)
+    v = verdict(opinion, readout=RAW_MEDIAN)
     np.testing.assert_array_equal(v.score, _FROZEN_EXPECTED_SCORE)
     np.testing.assert_array_equal(v.conflict, _FROZEN_EXPECTED_CONFLICT)
     assert v.n_eff == result.n_eff
@@ -354,7 +356,7 @@ def test_consensus_retains_fiber_mean_collapses():
     accumulator is an Opinion (has `.values`/`.weights`, the exact fiber); WeightedMean's
     accumulator is a MomentAcc (no `.values`/`.weights` at all) -- same input shape, structurally
     different retention, with no needs_fiber flag anywhere in the surface."""
-    acc_consensus = Consensus(counting=IndependentFrames()).prepare(_A_VALUES, _A_WEIGHTS, axis=0)
+    acc_consensus = Consensus(counting=IndependentFrames(), readout=RAW_MEDIAN).prepare(_A_VALUES, _A_WEIGHTS, axis=0)
     acc_mean = WeightedMean().prepare(_A_VALUES, _A_WEIGHTS, axis=0)
     assert hasattr(acc_consensus, "values") and hasattr(acc_consensus, "weights")
     assert not hasattr(acc_mean, "values") and not hasattr(acc_mean, "weights")

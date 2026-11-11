@@ -12,18 +12,23 @@ Panels are `tests.panel_sim`'s, one per (regime, panel size, seed). Four corrupt
   Added after the first run showed every reliability weight leaking the worst case; drawn last, so the other
   corruptions are unchanged.
 
-An arm is a scorer, a weight, a score scale and a location; the conflict is always the weighted inter-quartile width
-of the scaled scores. Scorers: `relational` (`anomaly_from_stack`, today's) and `coembedding` (`coembedding_em` at
-`--em-iters` iterations and the geometry's rank, #30). Weights, per (embedder, language): `uniform`; `plugin`, today's
-`(1 - nf)^2`; `loading`, `r = 1 - nf` itself (the one-factor loading, which keeps the best of three instruments of
-reliability 0.98, 0.80 and 0.42 under half the weight, where `r^2` gives it 54%); `precision`, the factor model's `r / (1 - r^2)` with `r = 1 - nf` clipped to [0, 0.99] (a weight of at most 50); and three oracles from the true
-reliability `t`, `oracle_loading` (`t`), `oracle_r2` (`t^2`) and `oracle_precision` (`t / (1 - t^2)`), ceilings rather than candidates.
+A score arm (`PlugIn`) is a scorer, a weight, a score scale and a location, judged on the score's metrics; a conflict
+arm (`Disagreeing`) is a scorer, a weight and a conflict (`CONFLICTS`), judged on the conflict's. No conflict reads
+the score's scale or location and the score reads no conflict, so the frontier of whole reductions is the product of
+the two (step 5; until then the conflict was the inter-quartile width of the score's scaled scores). Scorers: `relational` (`anomaly_from_stack`, today's) and `coembedding` (`coembedding_em` at
+`--em-iters` iterations and the geometry's rank, #30). Weights, per (embedder, language), are the library's
+(`epistemetry.panel.reduction`) of the scorer's noise floor `nf`: `uniform` (`UNIFORM`); `loading` (`LOADING`,
+`r = 1 - nf`, added after step 3); `plugin` (`R_SQUARED`, `r^2`, the only weight before the evaluation); `precision`
+(`PRECISION`, `r / max(1 - r^2, 0.02)`); and the same three of the true reliability `t` (as a floor `1 - t`),
+`oracle_loading`, `oracle_r2` and `oracle_precision`, ceilings rather than candidates. Until step 5 the prototype's
+precision clipped `r` at 0.99 instead, and its oracles clipped `t` likewise.
 A further weight, `panel_fit`, is each embedder's fitted reliability (`PanelVerdict.reliability`, its R^2 against the
 quality) from the rank-0 `panel_fit` of the relational scores, the same for every language (a per-language fit would
 have 40 items); an instrument the fit's `CleanSupport` finds not identified gets weight 0. It is run with the
 relational scorer only, whose scores it is fitted to.
-Every combination of the four is an arm. Scales: `raw` (each embedder's robust z) and `percentile` (each score's rank among its embedder's cells). Locations:
-`median` (the weighted lower median, today's) and `mean`.
+Every combination is an arm, read through the library's `consensus_readout` (score) or `Disagreement` (conflict). Scales: `raw` (`RawScores`)
+and `percentile` (`WithinFramePercentile`), and a prototype added at step 5, `upper90` and `upper99` (`UpperSpread`
+at quantile 0.90 and 0.99). Locations: `median` (`LowerMedian`) and `mean` (`Mean`).
 
 The model arms, `panel_fit/rank0` and `panel_fit/rank1`, fit `models.panel_fit` to the relational scorer's per-cell
 scores, an embedders x cells panel (items are the L x C cells), each scenario's panel on its own: the score is the
@@ -49,13 +54,21 @@ Metrics, each per panel:
 - `detection`: AUC of the score on `real`'s cells;
 - `artifact`, `artifact_random`: AUC of the score on that corruption's cells (0.5 is filtered);
 - `conflict`: AUC of the conflict separating `split`'s cells from `real`'s (high is disagreement, not size);
+- `conflict_clean`: AUC of the conflict separating `split`'s corrupted cells from its clean ones (high is
+  disagreement where the frames agree there is nothing). Added at step 5, when the battery showed percentiles
+  separating splits from clean cells worse than raw scores (0.79 against 0.96 on six embedders);
 - `seconds`: the arm's wall time per scenario panel, the scorer's plus, for a model arm or the `panel_fit` weight,
   the fit's (each worker runs one panel at a time; run with one BLAS thread per worker, as below, so the workers do
   not oversubscribe the cores); the reductions' cost is negligible beside it;
 - `efficiency`: Spearman correlation of the score with the true size over `graded`'s corrupted cells (detection already
   separates them from the clean ones).
 
-The arm `relational/plugin/raw/median` is checked against `consensus_anomaly` exactly on every panel. Results go to
+The conflicts: the inter-quartile width on each scale (`iqr/...`), and the vote split (`VoteSplit`) at stated shares
+(`vote/0.02` to `vote/0.3`), at `CoflaggedShare`'s estimate (`vote/coflagged`), and at the share corrupted
+(`vote/true`, `--frac`, a ceiling). The vote's best share depends on how many cells are in error, so step 5 ran at
+`--frac` 0.01, 0.03 and 0.10.
+
+Results go to
 `--out` as one JSON row per (regime, size, seed, arm). Printed: each metric's mean and 95% interval over seeds, then
 `frontier`'s report, each candidate arm's undominated cells.
 
@@ -70,21 +83,37 @@ import json
 import time
 from collections.abc import Callable, Sequence
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import Protocol
 
 import numpy as np
 from scipy.stats import rankdata, spearmanr
 
 from epistemetry.panel import (
     AUDITING,
+    LOADING,
+    PRECISION,
+    R_SQUARED,
+    UNIFORM,
     AnomalyResult,
     EmbedderScorer,
-    IndependentFrames,
+    FactorWeight,
+    FrameScale,
+    Location,
+    LowerMedian,
+    Mean,
+    Opinion,
+    RawScores,
+    Readout,
+    WithinFramePercentile,
     anomaly_from_stack,
     coembedding_em,
-    consensus_anomaly,
-    frame_reliability,
-    weighted_quantile,
+    CoflaggedShare,
+    Disagreement,
+    InterquartileWidth,
+    StatedShare,
+    VoteSplit,
+    consensus_readout,
 )
 import epistemetry.models.panel_fit as pf
 from tests.panel_sim import (
@@ -109,30 +138,184 @@ REGIMES: dict[str, Callable[[int], Regime]] = {
     "one_excellent": lambda F: OneExcellent(best=0.1, rest=1.0),
     "blind": lambda F: Blind(count=1 if F <= 3 else 2, low=0.2, high=1.0, blind=50.0),
 }
-WEIGHTS = ("uniform", "loading", "plugin", "precision", "oracle_loading", "oracle_r2", "oracle_precision")
+
+
+class Weighting(Protocol):
+    """Where an arm's (F, L) weights come from."""
+
+    @property
+    def name(self) -> str: ...
+
+    @property
+    def oracle(self) -> bool: ...
+
+    def weigh(self, results: list[AnomalyResult], panel: Panel, fitted: _Fit | None) -> np.ndarray: ...
+
+
+@dataclass(frozen=True, kw_only=True)
+class Estimated:
+    """A library weight of the scorer's own noise floors: what a caller can compute."""
+
+    name: str
+    weight: FactorWeight
+    oracle: bool = field(default=False, init=False)
+
+    def weigh(self, results: list[AnomalyResult], panel: Panel, fitted: _Fit | None) -> np.ndarray:
+        return self.weight.weights(np.stack([r.noise_floor for r in results]))
+
+
+@dataclass(frozen=True, kw_only=True)
+class Oracle:
+    """The same library weight of the simulator's true reliability, read as a noise floor `1 - t`: a ceiling."""
+
+    name: str
+    weight: FactorWeight
+    oracle: bool = field(default=True, init=False)
+
+    def weigh(self, results: list[AnomalyResult], panel: Panel, fitted: _Fit | None) -> np.ndarray:
+        return self.weight.weights(1.0 - panel.true_reliability)
+
+
+@dataclass(frozen=True, kw_only=True)
+class FittedReliability:
+    """Each embedder's reliability from the scenario's rank-0 `panel_fit`, the same for every language; 0 for an
+    instrument the fit's `CleanSupport` finds not identified."""
+
+    name: str = field(default="panel_fit", init=False)
+    oracle: bool = field(default=False, init=False)
+
+    def weigh(self, results: list[AnomalyResult], panel: Panel, fitted: _Fit | None) -> np.ndarray:
+        if fitted is None:
+            raise ValueError("the panel_fit weight needs the scenario's rank-0 fit")
+        shape = (len(results), len(results[0].noise_floor))
+        return np.broadcast_to(np.nan_to_num(fitted.reliability, nan=0.0)[:, None], shape).copy()
+
+
+#: The library's named weights, under the names the results carry (`plugin` is `R_SQUARED`, the only weight before).
+WEIGHTS: tuple[Weighting, ...] = (
+    Estimated(name="uniform", weight=UNIFORM), Estimated(name="loading", weight=LOADING),
+    Estimated(name="plugin", weight=R_SQUARED), Estimated(name="precision", weight=PRECISION),
+    Oracle(name="oracle_loading", weight=LOADING), Oracle(name="oracle_r2", weight=R_SQUARED),
+    Oracle(name="oracle_precision", weight=PRECISION),
+)
 #: The weights the relational scorer alone is run with: `panel_fit` is fitted to its scores.
-RELATIONAL_WEIGHTS = ("panel_fit",)
-SCALES = ("raw", "percentile")
-LOCATIONS = ("median", "mean")
+RELATIONAL_WEIGHTS: tuple[Weighting, ...] = (FittedReliability(),)
+@dataclass(frozen=True, kw_only=True)
+class UpperSpread:
+    """A prototype scale (step 5): each frame's scores less their median, over the spread from the median to the
+    frame's `quantile` (its typical flagged cell). Every frame's top cells land near 1 whatever its sensitivity, as on
+    percentiles, while a clean cell's small score stays small rather than being promoted to its rank among the many
+    exact zeros. A frame whose spread is 0 keeps its scores less the median."""
+
+    quantile: float
+
+    def rescale(self, values: np.ndarray) -> np.ndarray:
+        flat = np.asarray(values, dtype=float).reshape(len(values), -1)
+        med = np.nanmedian(flat, axis=1, keepdims=True)
+        spread = np.nanquantile(flat, self.quantile, axis=1, keepdims=True) - med
+        return ((flat - med) / np.where(spread > 0, spread, 1.0)).reshape(np.shape(values))
+
+
+SCALES: tuple[tuple[str, FrameScale], ...] = (
+    ("raw", RawScores()), ("percentile", WithinFramePercentile()),
+    ("upper90", UpperSpread(quantile=0.90)), ("upper99", UpperSpread(quantile=0.99)),
+)
+LOCATIONS: tuple[tuple[str, Location], ...] = (("median", LowerMedian()), ("mean", Mean()))
+
+
+class ConflictChoice(Protocol):
+    """A conflict to measure, made for the run's corruption share `frac`: only the oracle reads it."""
+
+    @property
+    def name(self) -> str: ...
+
+    @property
+    def oracle(self) -> bool: ...
+
+    def make(self, frac: float) -> Disagreement: ...
+
+
+@dataclass(frozen=True, kw_only=True)
+class Stated:
+    """A conflict as the library states it, whatever the run."""
+
+    name: str
+    conflict: Disagreement
+    oracle: bool = field(default=False, init=False)
+
+    def make(self, frac: float) -> Disagreement:
+        return self.conflict
+
+
+@dataclass(frozen=True, kw_only=True)
+class TrueShare:
+    """The vote split at the share the run corrupts, a ceiling for every estimate of it."""
+
+    name: str = field(default="vote/true", init=False)
+    oracle: bool = field(default=True, init=False)
+
+    def make(self, frac: float) -> Disagreement:
+        return VoteSplit(share=StatedShare(tau=frac))
+
+
+#: The conflicts (step 5): the inter-quartile width on each scale, the vote split at stated shares and at the share
+#: `CoflaggedShare` estimates, and, as a ceiling, at the share corrupted (`vote/true`, the run's `--frac`).
+CONFLICTS: tuple[ConflictChoice, ...] = (
+    *(Stated(name=f"iqr/{n}", conflict=InterquartileWidth(scale=sc)) for n, sc in SCALES),
+    *(Stated(name=f"vote/{t:g}", conflict=VoteSplit(share=StatedShare(tau=t))) for t in (0.02, 0.05, 0.1, 0.2, 0.3)),
+    Stated(name="vote/coflagged", conflict=VoteSplit(share=CoflaggedShare())),
+    TrueShare(),
+)
 SCENARIOS = ("real", "artifact", "split", "graded", "artifact_random")
 
 
 @dataclass(frozen=True, kw_only=True)
-class Reduction:
-    """A plug-in arm: a scorer's per-frame scores, weighted, scaled and reduced across frames."""
+class PlugIn:
+    """A plug-in arm: a scorer's per-frame scores, weighted, then read through the library's readout. It gives the
+    score only: the conflict is its own arm (`Disagreeing`), since no conflict reads the score's scale or location."""
 
     scorer: str
-    weight: str
-    scale: str
-    location: str
+    weight: Weighting
+    scale: tuple[str, FrameScale]
+    location: tuple[str, Location]
 
     @property
     def name(self) -> str:
-        return f"{self.scorer}/{self.weight}/{self.scale}/{self.location}"
+        return f"{self.scorer}/{self.weight.name}/{self.scale[0]}/{self.location[0]}"
 
     @property
     def oracle(self) -> bool:
-        return self.weight.startswith("oracle")
+        return self.weight.oracle
+
+    def read(self, results: list[AnomalyResult], W: np.ndarray, frac: float) -> dict[str, np.ndarray | None]:
+        v = consensus_readout(Opinion.from_fiber([r.score for r in results], W, multiplicity=np.ones(len(results))),
+                              readout=Readout(scale=self.scale[1], location=self.location[1],
+                                              conflict=InterquartileWidth(scale=RawScores())))
+        return {"score": v.score, "conflict": None}
+
+
+@dataclass(frozen=True, kw_only=True)
+class Disagreeing:
+    """A conflict arm: a scorer's per-frame scores, weighted, and the conflict alone, as the library's readout gives
+    it. Judged on the conflict metrics only; the score's arms are `PlugIn`'s."""
+
+    scorer: str
+    weight: Weighting
+    conflict: ConflictChoice
+
+    @property
+    def name(self) -> str:
+        return f"{self.scorer}/{self.weight.name}/{self.conflict.name}"
+
+    @property
+    def oracle(self) -> bool:
+        return self.weight.oracle or self.conflict.oracle
+
+    def read(self, results: list[AnomalyResult], W: np.ndarray, frac: float) -> dict[str, np.ndarray | None]:
+        op = Opinion.from_fiber([r.score for r in results], W, multiplicity=np.ones(len(results)))
+        keep = (op.sum_w > 1e-9)[:, None]
+        return {"score": None, "conflict": np.where(keep, self.conflict.make(frac).conflict(op.values, op.weights),
+                                                     np.nan)}
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -150,9 +333,8 @@ class Fitted:
         return False
 
 
-Arm = Reduction | Fitted
+Arm = PlugIn | Disagreeing | Fitted
 SCORERS = ("relational", "coembedding")
-TODAY = Reduction(scorer="relational", weight="plugin", scale="raw", location="median")
 
 #: The model arms' configuration, the experiment's edge: every result-changing setting of `panel_fit` stated here.
 #: Contamination and difficulty at `tests/test_panel_fit.py`'s starts; one deterministic start (the scores' lower
@@ -170,11 +352,15 @@ LEVEL = 0.9          # recorded with the verdict; the mode gives no interval, so
 
 
 def arms() -> list[Arm]:
-    plug_in: list[Arm] = [Reduction(scorer=sc, weight=w, scale=s, location=loc)
+    plug_in: list[Arm] = [PlugIn(scorer=sc, weight=w, scale=s, location=loc)
                           for sc, w, s, loc in itertools.product(SCORERS, WEIGHTS, SCALES, LOCATIONS)]
-    fitted_weight: list[Arm] = [Reduction(scorer="relational", weight=w, scale=s, location=loc)
+    fitted_weight: list[Arm] = [PlugIn(scorer="relational", weight=w, scale=s, location=loc)
                                 for w, s, loc in itertools.product(RELATIONAL_WEIGHTS, SCALES, LOCATIONS)]
-    return plug_in + fitted_weight + [Fitted(rank=0), Fitted(rank=1)]
+    disagreeing: list[Arm] = [Disagreeing(scorer=sc, weight=w, conflict=c)
+                              for sc, w, c in itertools.product(SCORERS, WEIGHTS, CONFLICTS)]
+    disagreeing += [Disagreeing(scorer="relational", weight=w, conflict=c)
+                    for w, c in itertools.product(RELATIONAL_WEIGHTS, CONFLICTS)]
+    return plug_in + fitted_weight + disagreeing + [Fitted(rank=0), Fitted(rank=1)]
 
 
 def _auc(score: np.ndarray, positive: np.ndarray, negative: np.ndarray) -> float:
@@ -191,56 +377,6 @@ def _scored(embeddings: Sequence[np.ndarray], scorer: str, em_iters: int) -> lis
         return [anomaly_from_stack(G, scope=AUDITING) for G in embeddings]
     return [coembedding_em([EmbedderScorer(frame=str(lang), emb=G[lang]) for lang in range(len(G))],
                            rank=GEOMETRY.rank, iters=em_iters, scope=AUDITING) for G in embeddings]
-
-
-def _weights(kind: str, results: list[AnomalyResult], panel: Panel, fitted: _Fit | None) -> np.ndarray:
-    """(F, L) the weight of each embedder's scores for each language."""
-    nf = np.stack([r.noise_floor for r in results])
-    if kind == "panel_fit":
-        if fitted is None:
-            raise ValueError("the panel_fit weight needs the scenario's rank-0 fit")
-        return np.broadcast_to(np.nan_to_num(fitted.reliability, nan=0.0)[:, None], nf.shape).copy()
-    if kind == "uniform":
-        return np.ones_like(nf)
-    if kind == "plugin":
-        return frame_reliability(nf)
-    r = (np.clip(panel.true_reliability, 0.0, 0.99) if kind.startswith("oracle_")
-         else np.clip(1.0 - nf, 0.0, 0.99))
-    if kind in ("precision", "oracle_precision"):
-        return r / (1.0 - r ** 2)
-    if kind in ("loading", "oracle_loading"):
-        return r
-    if kind == "oracle_r2":
-        return r ** 2
-    raise ValueError(f"no weight {kind!r}")
-
-
-def _scaled(kind: str, scores: np.ndarray) -> np.ndarray:
-    """(F, L, C) each embedder's scores, raw or as each score's rank among its embedder's own cells."""
-    if kind == "raw":
-        return scores
-    if kind == "percentile":
-        F = scores.shape[0]
-        flat = scores.reshape(F, -1)
-        return (np.stack([rankdata(row) for row in flat]) / flat.shape[1]).reshape(scores.shape)
-    raise ValueError(f"no scale {kind!r}")
-
-
-def _reduced(location: str, S: np.ndarray, W: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """(score, conflict), each (L, C), from (F, L, C) scores and (F, L) weights, frames reduced as `consensus_anomaly`
-    reduces them."""
-    Sf = np.moveaxis(S, 0, -1)                      # (L, C, F)
-    Wf = np.moveaxis(W, 0, -1)[:, None, :]          # (L, 1, F)
-    keep = (W.sum(0) > 1e-9)[:, None]
-    conflict = weighted_quantile(Sf, Wf, 0.75) - weighted_quantile(Sf, Wf, 0.25)
-    if location == "median":
-        score = weighted_quantile(Sf, Wf, 0.5)
-    elif location == "mean":
-        Wb = np.broadcast_to(Wf, Sf.shape)
-        score = (Sf * Wb).sum(-1) / np.where(keep, Wb.sum(-1), 1.0)
-    else:
-        raise ValueError(f"no location {location!r}")
-    return np.where(keep, score, np.nan), np.where(keep, conflict, np.nan)
 
 
 @dataclass(frozen=True, kw_only=True, eq=False)
@@ -298,6 +434,7 @@ def _metrics(out: dict[str, dict[str, np.ndarray | None]], bad: dict[str, Corrup
                      _auc(np.concatenate([cs[split], cr[real]]),
                           np.r_[np.ones(split.sum(), bool), np.zeros(real.sum(), bool)],
                           np.r_[np.zeros(split.sum(), bool), np.ones(real.sum(), bool)])),
+        "conflict_clean": (None if cs is None or np.isnan(cs).all() else _auc(cs, split, ~split)),
         "efficiency": (None if g is None or _constant(g) else
                        float(spearmanr(np.nan_to_num(g, nan=-np.inf)[graded], bad["graded"].size[graded]).statistic)),
     }
@@ -350,7 +487,7 @@ def _one(job: tuple[str, int, int, float, int]) -> list[dict[str, object]]:
             for s in SCENARIOS:
                 results = scored(arm.scorer)[s]
                 f0: _Fit | None = None
-                if arm.weight == "panel_fit":
+                if isinstance(arm.weight, FittedReliability):
                     got = fitted(0)[s]
                     if isinstance(got, str):
                         failures.append(f"{s}: {got}")
@@ -359,21 +496,15 @@ def _one(job: tuple[str, int, int, float, int]) -> list[dict[str, object]]:
                     f0 = got
                     fit_seconds.append(got.seconds)
                     unconverged += not got.converged
-                W = _weights(arm.weight, results, panel, f0)
-                S = _scaled(arm.scale, np.stack([r.score for r in results]))
-                score, conflict = _reduced(arm.location, S, W)
-                out[s] = {"score": score, "conflict": conflict}
-                if arm.weight != "uniform" and np.ptp(W) > 0:
+                W = arm.weight.weigh(results, panel, f0)
+                out[s] = arm.read(results, W, frac)
+                if np.ptp(W) > 0:
                     recovery.append(spearmanr(W.ravel(), panel.true_reliability.ravel()).statistic)
-                if arm == TODAY:
-                    v = consensus_anomaly([r.score for r in results], np.stack([r.noise_floor for r in results]),
-                                          counting=IndependentFrames())
-                    assert np.array_equal(v.score, score, equal_nan=True), "the plug-in arm must be consensus_anomaly"
-                    assert np.array_equal(v.conflict, conflict, equal_nan=True)
         rows.append({
             "regime": regime, "size": F, "seed": seed, "arm": arm.name, "scorer": scorer,
             "seconds": seconds[scorer] + (float(np.mean(fit_seconds)) if fit_seconds else 0.0),
             "failed": failures, "unconverged": unconverged,
+            "frac": frac,
             "degenerate": [s for s in SCENARIOS if (x := out[s]["score"]) is not None and _constant(x)],
             "recovery": float(np.mean(recovery)) if recovery else None,
             **_metrics(out, bad),
@@ -381,7 +512,7 @@ def _one(job: tuple[str, int, int, float, int]) -> list[dict[str, object]]:
     return rows
 
 
-METRICS = ("recovery", "detection", "artifact", "artifact_random", "conflict", "efficiency", "seconds")
+METRICS = ("recovery", "detection", "artifact", "artifact_random", "conflict", "conflict_clean", "efficiency", "seconds")
 #: The metrics an arm is judged on, each oriented so larger is better: an artifact's AUC by its distance from 0.5.
 #: Recovery is a property of the noise-floor estimate, shared by every weighted arm of a scorer, so it judges nothing.
 JUDGED: dict[str, Callable[[float], float]] = {
@@ -389,6 +520,7 @@ JUDGED: dict[str, Callable[[float], float]] = {
     "artifact": lambda x: -abs(x - 0.5),
     "artifact_random": lambda x: -abs(x - 0.5),
     "conflict": lambda x: x,
+    "conflict_clean": lambda x: x,
     "efficiency": lambda x: x,
     "seconds": lambda x: -x,
 }

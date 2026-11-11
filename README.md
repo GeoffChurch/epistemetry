@@ -125,10 +125,14 @@ them (0.9922, band ≥ 0.95). Those numbers need that panel. What they rest on i
 (`tests/test_panel_battery.py`): a swapped reference ranks first or second among its frame's cells,
 and on exact panels a lone frame below half the weight cannot move the score, every frame agreeing
 moves it by the full amount, and a panel split in half is conflict while the lower median abstains.
-`experiments/panel_battery.py` runs the battery on simulated panels: ARTIFACT's filtering weakens on
-smaller panels and when the corrupted embedder is the most reliable, whose weight pulls the median
-(score AUC 0.58 at 14 embedders and 0.66 at 6, with true reliabilities from 0.98 to 0.42), and
-conflict also reads REAL (0.95), since a unanimous error is not unanimous in size.
+`experiments/panel_battery.py` runs the battery on simulated panels (true reliabilities from 0.98 to
+0.42) under each preset of `epistemetry.panel.reduction`. ARTIFACT's filtering weakens on smaller
+panels and when the corrupted embedder is the most reliable, whose weight pulls the median (score
+AUC 0.60 at 6 embedders and 0.57 at 14 under `BALANCED`; 0.55 and 0.52 under `ROBUST`, which ignores
+reliability). Conflict has two jobs that no measure does best at once: `ROBUST`'s catches SPLIT
+best (0.90 and 0.93) but reads REAL as conflict too (0.93 and 0.97), since a unanimous error is not
+unanimous in size; `BALANCED`'s reads REAL as agreement (0.46 and 0.40) and catches SPLIT at 0.79
+and 0.85.
 
 **Earned, and stated by the caller: how many instruments a panel really has.** Correlated
 instruments are not independent evidence: on a 14-embedder panel the effective count is **7.35** of
@@ -199,10 +203,11 @@ t = lower_tail(z, resamples=200, seed=0, threshold=2.0, statistic=TailFraction()
 **Many panels**, reduced across instruments to the verdict triple:
 
 ```python
-from epistemetry.panel import EstimatedMultiplicity, consensus_anomaly
+from epistemetry.panel import BALANCED, EstimatedMultiplicity, consensus_anomaly
 
 # scores: F arrays of (N,C); noise_floors: (F,N); discrepancies: (F,N,C), each AnomalyResult.discrepancy
-v = consensus_anomaly(scores, noise_floors, counting=EstimatedMultiplicity(discrepancy=discrepancies))
+v = consensus_anomaly(scores, noise_floors, reduction=BALANCED,
+                      counting=EstimatedMultiplicity(discrepancy=discrepancies))
 # v.score (N,C)   v.confidence (N,)   v.conflict (N,C)   v.n_eff: the effective instrument count
 ```
 
@@ -217,11 +222,11 @@ import, so its verdict is its own type with the same field names.
 panels pooled from different sources combine lawfully instead of by re-running the reduction:
 
 ```python
-from epistemetry.panel import EstimatedMultiplicity, Opinion, consensus_readout, frame_reliability, merge
+from epistemetry.panel import BALANCED, EstimatedMultiplicity, Opinion, consensus_readout, merge
 
-w  = frame_reliability(noise_floors)
+w  = BALANCED.weight.weights(noise_floors)
 op = Opinion.from_fiber(scores, w, multiplicity=EstimatedMultiplicity(discrepancy=discrepancies).multiplicity(w))
-v  = consensus_readout(op)                    # identical to consensus_anomaly above, exactly
+v  = consensus_readout(op, readout=BALANCED.readout)   # identical to consensus_anomaly above, exactly
 both = merge(op, other)                       # two panels, counted as independent of each other
 ```
 

@@ -24,6 +24,7 @@ from epistemetry.panel.redundancy import (
     frame_multiplicity,
     n_eff_members,
 )
+from tests.panel_readouts import R2_RAW_MEDIAN, RAW_MEDIAN
 
 
 def _indep(F, N, C, seed=0):
@@ -243,14 +244,14 @@ def test_injected_multiplicity_holds_confidence_flat_under_duplication():
     scalar form was caught before it shipped."""
     F, N, C = 6, 10, 50
     vals, w = list(_indep(F, N, C)), _w(F, N)
-    first = float(np.mean(consensus_readout(Opinion.from_fiber(vals, w, multiplicity=np.ones(F))).confidence))
+    first = float(np.mean(consensus_readout(Opinion.from_fiber(vals, w, multiplicity=np.ones(F)), readout=RAW_MEDIAN).confidence))
     for k in range(1, 4):
         vals = vals + [vals[0].copy()]
         w = np.concatenate([w, w[0:1]])
         r = np.ones(F + k)                      # frame 0 and its k copies are one block
         r[[0, *range(F, F + k)]] = k + 1
         op = Opinion.from_fiber(vals, w, multiplicity=r)
-        corrected = float(np.mean(consensus_readout(op).confidence))
+        corrected = float(np.mean(consensus_readout(op, readout=RAW_MEDIAN).confidence))
         np.testing.assert_allclose(corrected, first, rtol=1e-12, atol=0)
         assert float(np.mean(op.sum_w)) > first * 1.1, "the UNcorrected Σw grows -- the defect"
 
@@ -260,7 +261,7 @@ def test_independent_frames_leave_confidence_as_sigma_w():
     F, N, C = 5, 4, 30
     w = _w(F, N)
     op = Opinion.from_fiber(list(_indep(F, N, C)), w, multiplicity=IndependentFrames().multiplicity(w))
-    got = consensus_readout(op)
+    got = consensus_readout(op, readout=RAW_MEDIAN)
     np.testing.assert_array_equal(got.confidence, op.sum_w)
     assert got.n_eff == float(op.n)
 
@@ -282,7 +283,7 @@ def test_injected_confidence_is_the_per_frame_discounted_weight():
     F, N, C = 5, 6, 60
     r = np.array([1.0, 2.0, 2.0, 1.0, 3.0])
     op = Opinion.from_fiber(list(_indep(F, N, C)), _w(F, N), multiplicity=r)
-    got = consensus_readout(op)
+    got = consensus_readout(op, readout=RAW_MEDIAN)
     np.testing.assert_allclose(got.confidence, (op.weights / r[:, None]).sum(0), rtol=0, atol=0)
     assert got.n_eff == pytest.approx(float((1.0 / r).sum()))
     assert (got.confidence <= op.sum_w).all(), "a discount never adds evidence"
@@ -304,7 +305,7 @@ def test_estimated_multiplicity_barely_discounts_independent_frames():
     vals, w = _indep(F, N, C, seed=5), _w(F, N)
     r = frame_multiplicity(frame_gram(common_factor_residual(vals, w), w))
     op = Opinion.from_fiber(list(vals), w, multiplicity=r)
-    ratio = float(np.mean(consensus_readout(op).confidence) / np.mean(op.sum_w))
+    ratio = float(np.mean(consensus_readout(op, readout=RAW_MEDIAN).confidence) / np.mean(op.sum_w))
     assert ratio > 0.9, f"independent frames discounted to {ratio:.3f} of Σw"
 
 
@@ -315,13 +316,13 @@ def test_a_stored_opinion_is_read_back_corrected():
     F, N, C = 5, 4, 40
     r = np.array([1.0, 2.0, 2.0, 1.0, 1.0])
     op = Opinion.from_fiber(list(_indep(F, N, C)), _w(F, N), multiplicity=r)
-    v = verdict(op)
+    v = verdict(op, readout=RAW_MEDIAN)
     np.testing.assert_allclose(v.confidence, (op.weights / r[:, None]).sum(0), rtol=0, atol=0)
     assert v.n_eff == pytest.approx(float((1.0 / r).sum()))
     # and it survives the wire boundary intact
     restored = Opinion.from_dict(op.to_dict())
     assert restored == op
-    np.testing.assert_array_equal(verdict(restored).confidence, v.confidence)
+    np.testing.assert_array_equal(verdict(restored, readout=RAW_MEDIAN).confidence, v.confidence)
 
 
 def test_merge_concatenates_multiplicity_and_adds_corrected_confidence():
@@ -334,10 +335,10 @@ def test_merge_concatenates_multiplicity_and_adds_corrected_confidence():
     b = Opinion.from_fiber(list(_indep(F, N, C, seed=2)), _w(F, N, seed=3), multiplicity=rb)
     m = merge(a, b)
     np.testing.assert_array_equal(m.multiplicity, np.concatenate([ra, rb]))
-    np.testing.assert_allclose(consensus_readout(m).confidence,
-                               consensus_readout(a).confidence + consensus_readout(b).confidence,
+    np.testing.assert_allclose(consensus_readout(m, readout=RAW_MEDIAN).confidence,
+                               consensus_readout(a, readout=RAW_MEDIAN).confidence + consensus_readout(b, readout=RAW_MEDIAN).confidence,
                                rtol=1e-14, atol=0)
-    assert consensus_readout(m).n_eff == pytest.approx(consensus_readout(a).n_eff + consensus_readout(b).n_eff)
+    assert consensus_readout(m, readout=RAW_MEDIAN).n_eff == pytest.approx(consensus_readout(a, readout=RAW_MEDIAN).n_eff + consensus_readout(b, readout=RAW_MEDIAN).n_eff)
 
 
 def test_merge_with_empty_preserves_the_operand_including_its_multiplicity():
@@ -365,9 +366,9 @@ def test_consensus_anomaly_counts_as_stated():
     declared = np.ones(F + 1)
     declared[[0, F]] = 2.0
 
-    plain = consensus_anomaly(scores, nf, counting=IndependentFrames())
-    estimated = consensus_anomaly(scores, nf, counting=EstimatedMultiplicity(discrepancy=disc))
-    stated = consensus_anomaly(scores, nf, counting=DeclaredMultiplicity(r=declared))
+    plain = consensus_anomaly(scores, nf, reduction=R2_RAW_MEDIAN, counting=IndependentFrames())
+    estimated = consensus_anomaly(scores, nf, reduction=R2_RAW_MEDIAN, counting=EstimatedMultiplicity(discrepancy=disc))
+    stated = consensus_anomaly(scores, nf, reduction=R2_RAW_MEDIAN, counting=DeclaredMultiplicity(r=declared))
 
     assert plain.n_eff == float(F + 1)                    # no discount claimed
     assert estimated.n_eff < F + 1                        # the duplicate is seen
@@ -394,9 +395,9 @@ def test_a_counting_rejects_a_panel_it_does_not_fit():
     scores = [rng.normal(size=(N, C)) for _ in range(F)]
     nf = np.abs(rng.normal(size=(F, N))) * 0.2
     with pytest.raises(ValueError, match="must be .F,N,C."):
-        consensus_anomaly(scores, nf, counting=EstimatedMultiplicity(discrepancy=rng.normal(size=(F - 1, N, C))))
+        consensus_anomaly(scores, nf, reduction=R2_RAW_MEDIAN, counting=EstimatedMultiplicity(discrepancy=rng.normal(size=(F - 1, N, C))))
     with pytest.raises(ValueError, match=r"must be \(F,\)"):
-        consensus_anomaly(scores, nf, counting=DeclaredMultiplicity(r=np.ones(F + 1)))
+        consensus_anomaly(scores, nf, reduction=R2_RAW_MEDIAN, counting=DeclaredMultiplicity(r=np.ones(F + 1)))
 
 
 def test_the_consensus_aggregator_records_its_counting_on_the_opinion():
@@ -405,8 +406,8 @@ def test_the_consensus_aggregator_records_its_counting_on_the_opinion():
     F, N, C = 4, 3, 10
     vals, w = _indep(F, N, C), _w(F, N)
     r = np.array([1.0, 2.0, 2.0, 1.0])
-    agg = Consensus(counting=DeclaredMultiplicity(r=r))
+    agg = Consensus(counting=DeclaredMultiplicity(r=r), readout=RAW_MEDIAN)
     acc = agg.prepare(np.moveaxis(vals, 0, 1), np.moveaxis(w, 0, 1), axis=1)
     np.testing.assert_array_equal(acc.multiplicity, r)
-    assert agg.present(acc) == verdict(acc)
+    assert agg.present(acc) == verdict(acc, readout=RAW_MEDIAN)
     np.testing.assert_allclose(agg.present(acc).confidence, (w / r[:, None]).sum(0), rtol=0, atol=0)

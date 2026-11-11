@@ -212,6 +212,47 @@ So it is the middle of the dial the step-2 table showed, and on small panels mos
   The loading `r` was added as an arm after step 3, because it keeps the best of three instruments under half the weight (44.5% at reliabilities 0.98, 0.80, 0.42, where `r²` gives 54%), so on such a panel the other two instruments, agreeing, outvote it in the weighted median.
 - **Presets, as operating points:** one that reads conflict as disagreement and uses the reliable instruments (`r²`, percentile, median); one that survives its best instrument failing (uniform, raw, median, or co-embedding on small panels); whether an efficiency-first preset earns a place once `panel_fit` is in the table.
 
+## Step 5: the score's scale and the conflict apart
+
+At step 5 the readout first put the score and the conflict on one scale, so a preset that wanted conflict to mean disagreement (percentiles) took the score onto percentiles too.
+The battery then showed the price on the other side: on percentiles, conflict separates split cells from clean ones worse than on raw scores (0.79 against 0.96 on six embedders), because about 60% of `two_way_spike`'s scores are exactly 0 and a clean cell one frame scores slightly above them jumps to a rank near 0.6.
+So the experiment gained a second conflict metric, `conflict_clean` (split cells against the split panel's clean ones), and the conflict became its own Strategy (`Disagreement`), judged by its own arms (`Disagreeing`: scorer, weight, conflict), the score's arms judged on the score's metrics.
+The two are independent (no conflict reads the score's location, and the score reads no conflict), so the frontier of their combinations is the product of the two frontiers.
+
+Candidate conflicts: the inter-quartile width on each scale (raw, percentile, and the prototype `UpperSpread` at its 0.90 and 0.99 quantiles), and a vote split: each frame votes a cell flagged when it is in its own top τ of cells, and the conflict is 4 p (1 − p), p the weighted share voting flagged.
+The vote ran at τ = 0.02, 0.05, 0.1, 0.2 and 0.3, at the τ `CoflaggedShare` estimates (where the frames' top-k lists stop overlapping beyond chance, fitted to the overlap curve's bend), and at the true error share as a ceiling.
+Since the vote's τ should track how many cells are in error, the run was repeated at 1%, 3% and 10% of cells corrupted, 100 seeds each.
+
+Relational scorer, `LOADING` weights, mean over the 12 cells (split vs unanimous / split vs clean):
+
+| conflict | 1% | 3% | 10% |
+|---|---|---|---|
+| IQR, raw | 0.610 / **0.952** | 0.615 / **0.929** | 0.619 / **0.846** |
+| IQR, upper99 | 0.711 / 0.940 | 0.717 / 0.894 | 0.666 / 0.818 |
+| vote, τ = 0.1 | 0.788 / 0.910 | 0.743 / 0.889 | 0.579 / 0.774 |
+| vote, τ = 0.2 | 0.844 / 0.825 | 0.833 / 0.824 | 0.740 / 0.784 |
+| IQR, percentile | **0.877** / 0.791 | **0.867** / 0.773 | **0.823** / 0.737 |
+| vote, τ estimated | 0.805 / 0.735 | 0.758 / 0.769 | 0.720 / 0.749 |
+| vote, τ = error share | 0.506 / 0.827 | 0.537 / 0.812 | 0.579 / 0.774 |
+
+- **No conflict does both jobs best.** The vote bends the trade outward in the middle at low error shares (at 3%, τ = 0.1 is level with upper99 on clean cells and 0.026 better on unanimous errors), but the ends belong to the two IQRs, and at 10% the vote at any τ is inside the IQRs' trade.
+- **The vote's best τ grows with the error share, less than in proportion:** 0.1 at 1%, 0.1–0.2 at 3%, 0.2–0.3 at 10%.
+  A frame does not rank every error in its own top, so τ at the error share reads unanimous errors as splits.
+- **`CoflaggedShare` finds the share it targets but the wrong one for the vote:** on planted panels it recovers the shared share exactly, and as the vote's τ it is dominated in all but one of the 36 cells.
+  A τ that tracks about the square root of the error share would fit the three runs; untested.
+- **τ = 0.02 and 0.3 are undominated in no cell at any share** (with `LOADING` weights); they are values of one parameter, not code.
+
+For the score, decoupled, the raw scale beats percentiles: detection and efficiency agree to 0.004, and raw scores filter an artifact better at every share (with `LOADING` weights, the AUC's distance from 0.5 at 3%: 0.167 against 0.189 in the best frame, 0.070 against 0.093 in a random one).
+`relational/loading/raw/median` is undominated in 6, 9 and 9 of 12 cells at the three shares, `relational/loading/percentile/median` in 2, 3 and 3.
+
+The presets (`epistemetry.panel.reduction`):
+
+- `BALANCED`: `LOADING`; raw, lower median; IQR on percentiles. Conflict as disagreement with no parameter, the best at the two jobs' mean at 10% and level with the vote at τ = 0.2 at 1% and 3%.
+- `ROBUST`: `UNIFORM`; raw, lower median; IQR on raw. The best at surviving the best instrument's artifact and at separating a split from a clean cell.
+
+The injection battery under them (`experiments/panel_battery.py`, 6 and 14 embedders, 15 seeds): `BALANCED`'s conflict reads REAL as agreement (0.46, 0.40) and catches SPLIT at 0.79 and 0.85; `ROBUST`'s catches SPLIT at 0.90 and 0.93 and reads REAL at 0.93 and 0.97.
+A consumer whose certification asks conflict to catch SPLIT against clean cells above 0.95 wants `ROBUST`'s conflict, or the pre-evaluation reduction spelled out.
+
 ## Open questions
 
 - **Real data.** A simulator's verdict holds for its own geometry.

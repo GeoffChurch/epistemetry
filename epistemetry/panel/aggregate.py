@@ -8,14 +8,13 @@ itself. Two accumulator families live in this module:
     weighted MEAN and a Σw confidence readout ARE exact functions of it, so `prepare` reduces the
     frame axis immediately, `combine` is O(1) elementwise addition, and no per-frame fiber is ever
     retained.
-  - The RETAINING (fiber) family (`WeightedMedian`, `WeightedIQR`, `Consensus`):
+  - The RETAINING (fiber) family (`WeightedMedian`, `Conflict`, `Consensus`):
     accumulator is `epistemetry.panel.opinion.Opinion` itself -- kept because the ROBUST verdict
-    functionals (weighted median/IQR) are order statistics with no finite sufficient statistic
+    functionals (weighted median, quantile widths, votes) are order statistics with no finite sufficient statistic
     (not exactly mergeable in fixed dimension), so `combine` (`opinion.merge`) concatenates the
     exact fiber along the frame axis (O(F)) instead of collapsing it. `Consensus` is the
-    `ConsensusResult` triple (score=median, confidence=Σw/r, conflict=IQR) as ONE aggregator over
-    that shared fiber accumulator; its `present` reproduces `epistemetry.panel.verdict.verdict`
-    bit-identically (atol=0) -- see `Consensus`'s own docstring.
+    `ConsensusResult` triple (score, confidence=Σw/r, conflict) as ONE aggregator over that
+    shared fiber accumulator, read through a stated `epistemetry.panel.reduction.Readout`.
 
 There is no `needs_fiber` flag anywhere in this surface: the accumulator TYPE an aggregator's
 `prepare`/`combine` return IS its retention policy, structurally.
@@ -32,24 +31,20 @@ import numpy as np
 
 from epistemetry.panel.moments import weighted_quantile
 from epistemetry.panel.opinion import MomentAcc, Opinion, merge, merge_moment
+from epistemetry.panel.reduction import Disagreement, FrameScale, Readout
 from epistemetry.panel.redundancy import FrameCounting
 
 
 @dataclass(frozen=True, eq=False, kw_only=True)     # eq=False: don't autogenerate the raising __eq__
 class ConsensusResult:
     """The cross-frame consensus verdict as a bilattice element per cell: `score` is the truth coordinate (the
-    reliability-weighted-median anomaly); `confidence` (per language) is the ⊥/coverage axis — low =
-    unobserved/ignorance; `conflict` (per cell) is the ⊤ axis, the reliability-weighted inter-quartile width of the
-    frames' scores. It is meant as disagreement among reliable frames, and two of its measured behaviors fall short:
-    it is the spread of the scores' MAGNITUDE, so frames that all flag a cell by different amounts read as conflict
-    (a unanimous error reads at AUC 0.96 on simulated embedder panels, `experiments/panel_battery.py`), and on
-    three frames or fewer a lone dissenter is inside the IQR and reads as conflict; from four frames on a lone
-    dissenter, or down-weighted dissent, reads 0 (`tests/test_panel_battery.py`). The design under evaluation is
-    `docs/specs/2026-11-10-panel-evaluation.md`.
+    readout's location of the frames' scaled scores); `confidence` (per language) is the ⊥/coverage axis — low =
+    unobserved/ignorance; `conflict` (per cell) is the ⊤ axis, how far the frames disagree under the readout's
+    `Disagreement`, on that Strategy's own scale (`epistemetry.panel.reduction`, which states what each measures).
     A struct, not a tuple, so a field can be added without shifting the others."""
-    score: np.ndarray            # (N, C) reliability-weighted-median consensus anomaly (truth)
+    score: np.ndarray            # (N, C) the readout's location across frames (truth)
     confidence: np.ndarray       # (N,)   REDUNDANCY-CORRECTED reliability per language -- see n_eff
-    conflict: np.ndarray         # (N, C) reliability-weighted inter-quartile width across frames (⊤ when high)
+    conflict: np.ndarray         # (N, C) the readout's Disagreement across frames (⊤ when high)
     n_eff: float                 # the panel's effective frame count, Σᵢ 1/rᵢ
 
     def __post_init__(self) -> None:
@@ -201,23 +196,21 @@ def _fiber_prepare(values: np.ndarray, weights: np.ndarray, axis: int,
     return Opinion.from_fiber(list(v), w, multiplicity=counting.multiplicity(w))
 
 
-def _fiber_qtiles(opinion: Opinion) -> tuple[np.ndarray, np.ndarray]:
-    """`verdict.py`'s exact `Sf`/`Wf` reshape, op-for-op: move the frame axis to LAST position (the
-    `weighted_quantile` contract) rather than first, and broadcast `Wf` over the concept axis --
-    shared by every `present` in this family so all three readouts reduce identically."""
-    Sf = np.moveaxis(opinion.values, 0, -1)  # (N,C,F)
+def _fiber_qtiles(opinion: Opinion, scale: FrameScale) -> tuple[np.ndarray, np.ndarray]:
+    """The fiber on `scale`, with the frame axis moved LAST (the `weighted_quantile` contract) and `Wf`
+    broadcast over the concept axis -- shared by every `present` in this family so all its readouts
+    reduce identically."""
+    Sf = np.moveaxis(scale.rescale(opinion.values), 0, -1)  # (N,C,F)
     Wf = np.moveaxis(opinion.weights, 0, -1)[:, None, :]  # (N,1,F) broadcasts to (N,C,F)
     return Sf, Wf
 
 
 @dataclass(frozen=True, kw_only=True)
 class WeightedMedian(Aggregator):
-    """Retaining aggregator: presents the reliability-weighted LOWER median across frames per
-    (language, concept), NaN where a language has (near-)zero total weight (`sum_w<=1e-9`) --
-    exactly `epistemetry.panel.verdict.verdict`'s `score` field, factored out as its own aggregator. The
-    lower-median is a deliberate, NOT-a-bug choice (adversarial-floor robustness against a single
-    outlier embedder) -- see `verdict.verdict`'s own docstring; this class does not re-derive that
-    choice, it reproduces it."""
+    """Retaining aggregator: presents the reliability-weighted LOWER median across frames of the
+    scores on `scale`, per (language, concept), NaN where a language has (near-)zero total weight
+    (`sum_w<=1e-9`) -- `epistemetry.panel.verdict.verdict`'s `score` under a `LowerMedian` readout on
+    the same scale, factored out as its own aggregator."""
 
     counting: FrameCounting
     """How the frames `prepare` stacks are counted, recorded on the `Opinion` it builds. It does not
@@ -229,8 +222,11 @@ class WeightedMedian(Aggregator):
     def combine(self, a: Opinion, b: Opinion) -> Opinion:
         return merge(a, b)
 
+    scale: FrameScale
+    """The scale the frames' scores are compared on (`epistemetry.panel.reduction`)."""
+
     def present(self, acc: Opinion) -> np.ndarray:
-        Sf, Wf = _fiber_qtiles(acc)
+        Sf, Wf = _fiber_qtiles(acc, self.scale)
         keep = (acc.sum_w > 1e-9)[:, None]
         return np.where(keep, weighted_quantile(Sf, Wf, 0.5), np.nan)
 
@@ -239,12 +235,10 @@ class WeightedMedian(Aggregator):
 
 
 @dataclass(frozen=True, kw_only=True)
-class WeightedIQR(Aggregator):
-    """Retaining aggregator: presents the reliability-weighted inter-quartile WIDTH (q0.75-q0.25)
-    across frames per (language, concept) -- exactly `epistemetry.panel.verdict.verdict`'s `conflict`
-    field. Wide ONLY when reliable frames genuinely disagree (see `epistemetry.panel.moments.
-    weighted_quantile`'s docstring for why IQR, not weighted MAD, isolates that from ⊥/low
-    coverage and from a lone outlier)."""
+class Conflict(Aggregator):
+    """Retaining aggregator: presents the frames' conflict per (language, concept) under `conflict`, NaN where a
+    language has (near-)zero total weight -- `epistemetry.panel.verdict.verdict`'s `conflict` under a readout with the
+    same `Disagreement`. What it measures is that Strategy's: see `epistemetry.panel.reduction`."""
 
     counting: FrameCounting
     """How the frames `prepare` stacks are counted, recorded on the `Opinion` it builds. It does not
@@ -256,12 +250,12 @@ class WeightedIQR(Aggregator):
     def combine(self, a: Opinion, b: Opinion) -> Opinion:
         return merge(a, b)
 
+    conflict: Disagreement
+    """How the frames' disagreement is measured (`epistemetry.panel.reduction`)."""
+
     def present(self, acc: Opinion) -> np.ndarray:
-        Sf, Wf = _fiber_qtiles(acc)
         keep = (acc.sum_w > 1e-9)[:, None]
-        return np.where(
-            keep, weighted_quantile(Sf, Wf, 0.75) - weighted_quantile(Sf, Wf, 0.25), np.nan
-        )
+        return np.where(keep, self.conflict.conflict(acc.values, acc.weights), np.nan)
 
     def identity(self) -> Opinion:
         return Opinion.EMPTY
@@ -269,20 +263,19 @@ class WeightedIQR(Aggregator):
 
 @dataclass(frozen=True, kw_only=True)
 class Consensus(Aggregator):
-    """The `ConsensusResult` triple (score=median, confidence, conflict=IQR) as ONE aggregator
-    over the shared fiber accumulator `Opinion` -- retains the fiber because median/IQR need it
+    """The `ConsensusResult` triple (score, confidence, conflict) as ONE aggregator over the shared
+    fiber accumulator `Opinion` -- retains the fiber because a median and an IQR need it
     (Pitman-Koopman-Darmois: order statistics have no finite sufficient statistic, unlike the
-    moment family's mean/confidence). `present` reproduces `epistemetry.panel.verdict.verdict` (hence
-    `epistemetry.panel.verdict.consensus_anomaly`) bit-identically (atol=0): same `moveaxis(·,0,-1)` +
-    last-axis `weighted_quantile` calls, same `sum_w>1e-9` degenerate-language mask, computed
-    inline in `consensus_readout` (mirroring `verdict.verdict`'s own body) rather than by composing
-    `WeightedMedian`/`WeightedIQR` -- avoids reshaping the fiber via `_fiber_qtiles` twice for one
-    `present` call, matching `verdict.verdict`'s own single-Sf/Wf structure exactly."""
+    moment family's mean/confidence). `present` is `consensus_readout` under its `readout`, the
+    function `epistemetry.panel.verdict.verdict` and `consensus_anomaly` also read through."""
 
     counting: FrameCounting
     """How the frames `prepare` stacks are counted, recorded on the Opinion as the multiplicity
     `present` divides each frame's weight by. Required, because the uncorrected count overstates a
     correlated panel's evidence."""
+
+    readout: Readout
+    """The score's scale and location and the conflict's measure (`epistemetry.panel.reduction`)."""
 
     def prepare(self, values: np.ndarray, weights: np.ndarray, *, axis: int = 0) -> Opinion:
         return _fiber_prepare(values, weights, axis, self.counting)
@@ -291,20 +284,21 @@ class Consensus(Aggregator):
         return merge(a, b)
 
     def present(self, acc: Opinion) -> ConsensusResult:
-        return consensus_readout(acc)
+        return consensus_readout(acc, readout=self.readout)
 
     def identity(self) -> Opinion:
         return Opinion.EMPTY
 
 
-def consensus_readout(acc: Opinion) -> ConsensusResult:
-    """`Consensus.present`, as a function of the Opinion alone: the readout needs nothing but what
-    the Opinion holds, its multiplicity included, so a stored Opinion reads back without an
-    aggregator (`epistemetry.panel.verdict.verdict`)."""
-    Sf, Wf = _fiber_qtiles(acc)
+def consensus_readout(acc: Opinion, *, readout: Readout) -> ConsensusResult:
+    """`Consensus.present`, as a function of the Opinion and the readout: the readout needs nothing
+    else the Opinion does not hold, its multiplicity included, so a stored Opinion reads back without
+    an aggregator (`epistemetry.panel.verdict.verdict`). The score is `readout.location` of the
+    fiber on `readout.scale`, the conflict `readout.conflict`'s, on its own scale."""
+    Sf, Wf = _fiber_qtiles(acc, readout.scale)
     keep = (acc.sum_w > 1e-9)[:, None]  # (N,1) degenerate-language mask
-    score = weighted_quantile(Sf, Wf, 0.5)
-    conflict = weighted_quantile(Sf, Wf, 0.75) - weighted_quantile(Sf, Wf, 0.25)
+    score = readout.location.locate(Sf, Wf)
+    conflict = readout.conflict.conflict(acc.values, acc.weights)
     # The redundancy correction. `multiplicity` rides on the Opinion rather than on an aggregator
     # because it is a property of the evidence's panel, not of the reduction -- which is also what
     # lets a STORED Opinion be read back corrected.

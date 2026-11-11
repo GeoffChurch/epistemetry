@@ -11,8 +11,9 @@ of another concept:
 - `split`: in every other embedder, so the two sides span the same range of noise.
 
 Each embedder is scored by `anomaly_from_stack` and the panel reduced by `consensus_anomaly` under
-`IndependentFrames`. Reported per panel size: the AUC of the consensus score and of the conflict at the corrupted
-cells, as median, minimum and maximum over seeds.
+`IndependentFrames`, once under each of `REDUCTIONS`: the presets `BALANCED` and `ROBUST`, and the combination that
+was the only reduction before the panel evaluation. Reported per panel size and reduction: the AUC of the consensus
+score and of the conflict at the corrupted cells, as median, minimum and maximum over seeds.
 
     PYTHONPATH=. .venv/bin/python experiments/panel_battery.py --embedders 6 14 --seeds 15 --noise 0.2 1.5
 """
@@ -23,8 +24,30 @@ import argparse
 import numpy as np
 from scipy.stats import rankdata
 
-from epistemetry.panel import AUDITING, IndependentFrames, anomaly_from_stack, consensus_anomaly
+from epistemetry.panel import (
+    AUDITING,
+    BALANCED,
+    R_SQUARED,
+    ROBUST,
+    IndependentFrames,
+    LowerMedian,
+    RawScores,
+    InterquartileWidth,
+    Readout,
+    Reduction,
+    anomaly_from_stack,
+    consensus_anomaly,
+)
 from tests.panel_sim import Geometry, Spread, corrupt, draw
+
+
+#: The reductions the battery is run under, by the name each is reported with.
+REDUCTIONS: tuple[tuple[str, Reduction], ...] = (
+    ("BALANCED", BALANCED),
+    ("ROBUST", ROBUST),
+    ("R_SQUARED/raw/median", Reduction(weight=R_SQUARED, readout=Readout(
+        scale=RawScores(), location=LowerMedian(), conflict=InterquartileWidth(scale=RawScores())))),
+)
 
 
 def _auc(score: np.ndarray, mask: np.ndarray) -> float:
@@ -35,7 +58,7 @@ def _auc(score: np.ndarray, mask: np.ndarray) -> float:
 
 
 def _one_seed(seed: int, *, embedders: int, geometry: Geometry, noise: tuple[float, float],
-              frac: float) -> dict[str, tuple[float, float]]:
+              frac: float) -> dict[tuple[str, str], tuple[float, float]]:
     rng = np.random.default_rng(seed)
     panel = draw(rng, geometry=geometry, noise=Spread(low=noise[0], high=noise[1]).noise(embedders))
     cells = int(frac * geometry.languages * geometry.concepts)
@@ -43,9 +66,10 @@ def _one_seed(seed: int, *, embedders: int, geometry: Geometry, noise: tuple[flo
     for name, frames in (("real", range(embedders)), ("artifact", [0]), ("split", range(0, embedders, 2))):
         bad = corrupt(rng, panel, frames=list(frames), cells=cells, sizes=(1.0, 1.0))
         scored = [anomaly_from_stack(g, scope=AUDITING) for g in bad.embeddings]
-        v = consensus_anomaly([r.score for r in scored], np.stack([r.noise_floor for r in scored]),
-                              counting=IndependentFrames())
-        out[name] = (_auc(v.score, bad.mask), _auc(v.conflict, bad.mask))
+        for label, reduction in REDUCTIONS:
+            v = consensus_anomaly([r.score for r in scored], np.stack([r.noise_floor for r in scored]),
+                                  reduction=reduction, counting=IndependentFrames())
+            out[(label, name)] = (_auc(v.score, bad.mask), _auc(v.conflict, bad.mask))
     return out
 
 
@@ -66,11 +90,12 @@ def main() -> int:
     for F in args.embedders:
         runs = [_one_seed(s, embedders=F, geometry=geometry, noise=(args.noise[0], args.noise[1]), frac=args.frac)
                 for s in range(args.seeds)]
-        for name in ("real", "artifact", "split"):
-            a = np.array([r[name] for r in runs])
-            print(f"{F:3d} embedders  {name:8s}  score AUC {np.median(a[:, 0]):.3f} [{a[:, 0].min():.3f}, "
-                  f"{a[:, 0].max():.3f}]   conflict AUC {np.median(a[:, 1]):.3f} [{a[:, 1].min():.3f}, "
-                  f"{a[:, 1].max():.3f}]")
+        for label, _ in REDUCTIONS:
+            for name in ("real", "artifact", "split"):
+                a = np.array([r[(label, name)] for r in runs])
+                print(f"{F:3d} embedders  {label:20s}  {name:8s}  score AUC {np.median(a[:, 0]):.3f} "
+                      f"[{a[:, 0].min():.3f}, {a[:, 0].max():.3f}]   conflict AUC {np.median(a[:, 1]):.3f} "
+                      f"[{a[:, 1].min():.3f}, {a[:, 1].max():.3f}]")
     return 0
 
 

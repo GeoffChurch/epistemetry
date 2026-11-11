@@ -37,6 +37,7 @@ from epistemetry.panel import (
     consensus_anomaly,
     frame_reliability,
 )
+from tests.panel_readouts import R2_RAW_MEDIAN, RAW_MEDIAN
 
 _N, _C = 3, 8
 _SPIKE = 100.0
@@ -49,7 +50,7 @@ def _flat(F: int) -> list[np.ndarray]:
 
 
 def _readout(scores: list[np.ndarray], noise_floors: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    v = consensus_anomaly(scores, noise_floors, counting=IndependentFrames())
+    v = consensus_anomaly(scores, noise_floors, reduction=R2_RAW_MEDIAN, counting=IndependentFrames())
     return v.score, v.conflict
 
 

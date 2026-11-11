@@ -16,7 +16,7 @@ output on the exact fixture used below:
         np.array([[9.0, 90.0], [5.0, 50.0], [100.0, 200.0]]),
     ]
     noise_floors = np.array([[0., 0., 1.], [0., 0., 1.], [0., 0., 1.], [0., 0., 1.]])
-    result = consensus_anomaly(scores, noise_floors, counting=IndependentFrames())
+    result = consensus_anomaly(scores, noise_floors, reduction=R2_RAW_MEDIAN, counting=IndependentFrames())
     print(result.score.tolist(), result.confidence.tolist(), result.conflict.tolist())
     print(frame_reliability(noise_floors).tolist())    # == the `weights` from_fiber is fed
 
@@ -45,6 +45,7 @@ import pytest
 from epistemetry.panel.moments import frame_reliability, weighted_quantile
 from epistemetry.panel.opinion import EMPTY, Opinion, merge
 from epistemetry.panel.redundancy import IndependentFrames
+from tests.panel_readouts import R2_RAW_MEDIAN, RAW_MEDIAN
 
 # -------------------------------------------------------------------------------------------
 # 1. Reproduction -- the hard gate: Opinion's stored fiber must reproduce consensus_anomaly's
