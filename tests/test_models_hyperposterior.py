@@ -225,3 +225,33 @@ def test_a_point_where_the_carried_covariance_is_indefinite_is_outside_the_regio
                if np.linalg.eigvalsh(e.targets(e.x + k * step)[1])[0] < -1e-6)
     with pytest.raises(np.linalg.LinAlgError, match="indefinite"):
         post.log_results(e.x + far * step, projected)
+
+
+def test_a_mode_held_at_a_bound_is_found_where_the_metric_couples_it() -> None:
+    """With a coordinate's lower bound above where the results pull it, the mode sits on that bound, and Newton must
+    find it over the other coordinates: a step solved over all of them with the outward part zeroed need not descend
+    when the precision couples the held coordinate to the rest, and Newton then stalls unconverged and untrusted."""
+    wide = TrustRegion(drift_sd=50.0, max_refits=0, tolerance=1e-8, max_steps=100, max_step=1.0)
+    free = _posterior(wide)
+    results = dict(zip(("rows", "noise", "values"), _results(free, shift=1.0), strict=True))
+    mode = free.update(**results)
+    c = free.coordinates
+    sd = np.sqrt(np.diag(mode.covariance))
+    correlation = mode.covariance / np.outer(sd, sd)
+    np.fill_diagonal(correlation, 0.0)
+    i = int(np.argmax(np.abs(correlation[:c.linearized, :c.linearized]).max(axis=1)))
+    name = c.names[i]
+    raised = math.exp(mode.x[i] + 0.5 * sd[i]) if name in c.log_scale else mode.x[i] + 0.5 * sd[i]
+    model, targets = _model()
+    held = Coordinates.of(model, lower={**LOWER, name: raised}, upper=UPPER, log_scale=LOG)
+    start = {**TRUTH, name: max(TRUTH[name], raised)}
+    post = LaplaceHyperposterior(model, coordinates=held, targets=targets, point=start,
+                                 trust=TrustRegion(drift_sd=2.0, max_refits=30, tolerance=1e-8, max_steps=100,
+                                                   max_step=1.0), precision_floor=FLOOR)
+    got = post.update(**results)
+    assert got.trusted and got.converged
+    assert held.at_bound(got.x)[i]
+    projected = post._projected(post.expansion, *results.values())
+    _, gradient, _ = post._objective(got.x, projected)
+    others = np.arange(len(got.x)) != i
+    assert np.abs(gradient[others]).max() < 1e-4 and gradient[i] > 0       # stationary off the bound, pushed into it

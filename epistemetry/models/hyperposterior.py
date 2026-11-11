@@ -435,7 +435,8 @@ class LaplaceHyperposterior:
     def _newton(self, x0: np.ndarray, projected: _Projected) -> _Step:
         """Newton from `x0` on the expansion's model, within the box and the trust region: each step in the
         precision's metric with every eigenvalue taken by its size and at least the floor (a direction the model curves
-        up in is descended), no coordinate pushed past a bound it sits at nor moved more than `max_step`, halved until
+        up in is descended), solved over the coordinates not held at a bound (`_bounded_step`), none moved more than
+        `max_step`, halved until
         the objective falls; stopped once a step is below `tolerance` posterior sds. A step that would leave the region
         is cut to its edge, and Newton stops there; a point where the results' linearized covariance is indefinite is
         outside the region too, so a step halved away from one also stops Newton, at the edge."""
@@ -444,11 +445,8 @@ class LaplaceHyperposterior:
         x = np.clip(x0, c.lower, c.upper)
         f, g, h = self._objective(x, projected)
         for it in range(trust.max_steps):
-            lam, v = np.linalg.eigh(h)
-            lam = np.clip(np.abs(lam), self.precision_floor, None)
-            step = -(v / lam) @ (v.T @ g)
-            step[((x <= c.lower + AT_BOUND) & (step < 0)) | ((x >= c.upper - AT_BOUND) & (step > 0))] = 0.0
-            if math.sqrt(float(((v.T @ step) ** 2 * lam).sum())) < trust.tolerance:
+            step, length = _bounded_step(h, g, x, c, floor=self.precision_floor)
+            if length < trust.tolerance:
                 return _Step(x=x, precision=h, iterations=it, converged=True, at_edge=False)
             size = min(1.0, trust.max_step / float(np.abs(step).max()))
             edge = _to_edge(x - self.expansion.x, step, metric=metric, radius=trust.drift_sd,
@@ -474,6 +472,30 @@ class LaplaceHyperposterior:
             if cut or blocked:
                 return _Step(x=x, precision=h, iterations=it + 1, converged=False, at_edge=True)
         return _Step(x=x, precision=h, iterations=trust.max_steps, converged=False, at_edge=False)
+
+
+def _bounded_step(h: np.ndarray, g: np.ndarray, x: np.ndarray, c: Coordinates, *,
+                  floor: float) -> tuple[np.ndarray, float]:
+    """A Newton step for the objective with gradient `g` and Hessian `h` at `x` in the box, and its length in its
+    metric: the coordinates at a bound that the step would push out of the box held (an active set, grown until no
+    free coordinate at a bound is pushed out), the step solved over the rest in the Hessian's metric with every
+    eigenvalue taken by its size and at least `floor`. Solved over the free coordinates, not zeroed after a solve over
+    all of them: a full step with its outward components zeroed need not descend when the metric couples them."""
+    lower, upper = x <= c.lower + AT_BOUND, x >= c.upper - AT_BOUND
+    held = (lower & (g > 0)) | (upper & (g < 0))
+    while True:
+        free = np.flatnonzero(~held)
+        step = np.zeros(len(x))
+        if not len(free):
+            return step, 0.0
+        lam, v = np.linalg.eigh(h[np.ix_(free, free)])
+        lam = np.clip(np.abs(lam), floor, None)
+        part = -(v / lam) @ (v.T @ g[free])
+        step[free] = part
+        out = (lower & (step < 0)) | (upper & (step > 0))
+        if not out.any():
+            return step, math.sqrt(float(((v.T @ part) ** 2 * lam).sum()))
+        held |= out
 
 
 def _to_edge(a: np.ndarray, step: np.ndarray, *, metric: np.ndarray, radius: float, linearized: int) -> float:
