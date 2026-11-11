@@ -16,7 +16,7 @@ refactor.
 | part | the question | modules | needs |
 |---|---|---|---|
 | [`panel`](#panel-many-instruments-one-verdict) | which items are anomalous, how much competent attention was on each, and did the competent instruments disagree? | `residual`, `first_order`, `scope`, `spectral`, `coherence`, `anchor`, `opinion`, `aggregate`, `verdict`, `redundancy`, `moments` | numpy |
-| [`models`](#models-latent-gaussian-models-over-declared-factors) | what is a result made of, which of its causes can the data separate, and how do its parts covary? | `declarations`, `kernels`, `lgm`, `hyperpriors`, `likelihoods`, `panel_fit` | numpy (scipy from its inference Strategies on; jax, the `jax` extra, to sample `panel_fit`'s posterior) |
+| [`models`](#models-latent-gaussian-models-over-declared-factors) | what is a result made of, which of its causes can the data separate, and how do its parts covary? | `declarations`, `kernels`, `lgm`, `hyperpriors`, `hyperposterior`, `likelihoods`, `panel_fit` | numpy (scipy from its inference Strategies on; jax, the `jax` extra, to sample `panel_fit`'s posterior) |
 | [`ratings`](#ratings-items-judged-in-pairs) | which item wins, net of each judge's biases, how sure is that, and which comparison should be made next? | `pairwise`, `posterior`, `selection`, `candidate` | scipy |
 | [`design`](#design-what-to-measure-next-and-when-to-stop) | which action is worth its cost, how to fill parallel capacity, which way to run it against which resources, when to stop, and what can be claimed afterwards? | `decide`, `calibrate`, `adaptive`, `screen`, `replay`, `schedule` | numpy |
 | [`viz`](#viz-a-beliefs-slice-drawn) | what does the model believe at each cell of a figure, how sure is it, and where does it lean on borrowing rather than measurement? were its forecasts right? | `slice`, `forecast`, `grid`, `readings`, `marks`, `compose`, `tabular`, `style`, `html`, `mpl`, `spec`, `cli` | numpy (matplotlib and pyyaml under the `viz` extra) |
@@ -296,6 +296,17 @@ instance with inference of its own, the fitted panel model (`panel_fit`).
   share of their spread that is the axis's uniform and integrated by Gauss-Legendre points; each member is still
   N(mu, tau^2) marginally. Every `HyperPrior` states its Hessian (`log_prior_hessian`).
 
+- `hyperposterior`: `LaplaceHyperposterior(model, coordinates=, targets=, point=, trust=, precision_floor=)`, a
+  Laplace posterior over every hyperparameter of an exact model given its history, kept online. Its expansion at a
+  point holds log p(theta | H)'s value, exact gradient and Hessian (the model's log prior, each offset no observation
+  reads at its own normal prior, the box as support) and the targets' posterior given H to first order
+  (`posterior_tangents`), a spread no observation reads held apart exactly as s^2 K (`Coordinates.of(model, lower=,
+  upper=, log_scale=)`: linearized coordinates, then additive). `update(rows=, noise=, values=)` takes any linear
+  measurements of the targets and returns the `Mode` of log p(theta | H, T) on the expansion's model by trust-region
+  Newton from the last one (`TrustRegion(drift_sd=, max_refits=, tolerance=, max_steps=, max_step=)`: steps within
+  `drift_sd` history sds of the expansion, a point whose linearized covariance is indefinite outside); a step that
+  reaches the edge expands again there, the only refit. The results' density's gradient and Hessian are analytic.
+  `digest` is the model's, to ask whether this is the history expanded.
 - `spread_priors`: the spreads' priors as Strategies over named hyperparameters (`Treatments` of `JointDivision`,
   `PenalizedComplexity`, `Pooled`), each owning the coordinates its spreads are carried in, with its log density, every
   Jacobian and constant included, and its gradient.

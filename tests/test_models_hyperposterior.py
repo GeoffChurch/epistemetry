@@ -1,0 +1,227 @@
+"""The Laplace posterior over an exact model's hyperparameters, kept online (`hyperposterior.LaplaceHyperposterior`).
+
+A small history with a factor only the targets read (`fresh`: its spread additive, its part of the targets' covariance
+s^2 K exactly) and venues whose sizes are shifted by an offset, one venue only the targets hold (its offset unread, at
+its own normal prior). Checked: the coordinates' split; log p(x | H)'s and the results' gradient and Hessian against
+their values' differences; the expansion's targets' posterior exact in the additive spread and first order in the
+rest; and the update: with no results it is the history's mode, with results it moves and is trusted inside the
+region, and results that pull past the region refit at its edge, or stop there untrusted with no refit left."""
+from __future__ import annotations
+
+import math
+from collections.abc import Mapping
+
+import numpy as np
+import pytest
+
+from epistemetry.models.declarations import (
+    Categorical, Declarations, Factor, FixedEffect, Flat, Intercept, NotApplicable, Observation, Part, Raw,
+    ShiftedPart, Spread,
+)
+from epistemetry.models.hyperposterior import Coordinates, LaplaceHyperposterior, Mode, TrustRegion
+from epistemetry.models.hyperpriors import ExchangeableLogNormal
+from epistemetry.models.kernels import Identity, SquaredExponential
+from epistemetry.models.lgm import Design, ExactGaussian, FoldCheapest, fit_reml
+from epistemetry.models.likelihoods import KnownVariance
+from tests import test_models_exact as exact
+
+TRUTH = {"arm_sd": 0.3, "venue_sd": 0.2, "interaction_sd": 0.08, "size_length": 1.6, "fresh_sd": 0.25,
+         "shift_sd": 0.5, "shift[venue=v1]": 0.2, "shift[venue=v2]": -0.3, "shift[venue=v3]": 0.1}
+LOWER = {"arm_sd": 0.02, "venue_sd": 0.02, "interaction_sd": 0.005, "size_length": 0.3, "fresh_sd": 0.01,
+         "shift_sd": 0.5, "shift[venue=v1]": -2.0, "shift[venue=v2]": -2.0, "shift[venue=v3]": -2.0}
+UPPER = {**{h: 3.0 for h in LOWER}, "shift_sd": 0.5, "size_length": 8.0}
+LOG = frozenset({"arm_sd", "venue_sd", "interaction_sd", "size_length", "fresh_sd"})
+TRUST = TrustRegion(drift_sd=2.0, max_refits=3, tolerance=1e-6, max_steps=50, max_step=1.0)
+FLOOR = 1e-6
+
+
+def _model() -> tuple[ExactGaussian, np.ndarray]:
+    """The history and its targets: arms a-e at venues v1, v2 over three sizes observed; the targets new sizes and
+    venue v3, each at a level of `fresh`, which no observation records."""
+    shifted = ShiftedPart(attribute="size", kernel=SquaredExponential(length="size_length"), by="venue",
+                          offsets="shift", prior="shift_sd")
+    d = Declarations(
+        attributes=(exact.cat("arm"), exact.cat("venue"), Categorical(name="fresh", absent=NotApplicable()), exact.SIZE), implications=(),
+        nestings=(),
+        factors=(Factor(name="arm", parts=(Part(attribute="arm", kernel=Identity()), shifted),
+                        spread=Spread(name="arm_sd"), centering=Raw()),
+                 Factor(name="venue", parts=(Part(attribute="venue", kernel=Identity()),),
+                        spread=Spread(name="venue_sd"), centering=Raw()),
+                 Factor(name="interaction", parts=(Part(attribute="arm", kernel=Identity()),
+                                                   Part(attribute="venue", kernel=Identity()), shifted),
+                        spread=Spread(name="interaction_sd"), centering=Raw()),
+                 Factor(name="fresh", parts=(Part(attribute="fresh", kernel=Identity()),),
+                        spread=Spread(name="fresh_sd"), centering=Raw())),
+        fixed=(FixedEffect(name="mean", columns=Intercept(), prior=Flat()),), covariates=())
+    history = [{"arm": a, "venue": v, "size": z} for a in "abcde" for v in ("v1", "v2") for z in ("2", "8", "32")]
+    targets = ([{"arm": a, "venue": "v1", "size": "16", "fresh": f} for a, f in zip("abc", "xyx", strict=True)]
+               + [{"arm": a, "venue": "v3", "size": "8", "fresh": "y"} for a in "ad"])
+    design = Design.of(d, [Observation(levels=r, covariates={}) for r in history + targets])
+    rng = np.random.default_rng(11)
+    n = len(history)
+    noise = np.full(n, 0.03 ** 2)
+    y = 0.4 + rng.multivariate_normal(np.zeros(n), design.covariance(TRUTH)[:n, :n] + np.diag(noise))
+    model = ExactGaussian.of(design=design, observed=np.arange(n), y=y, noise=KnownVariance(values=noise),
+                             folding=FoldCheapest(),
+                             hyperpriors=(ExchangeableLogNormal(name="g", spreads=("venue_sd", "fresh_sd"), tau=1.0),))
+    return model, np.arange(n, n + len(targets))
+
+
+def _posterior(trust: TrustRegion = TRUST) -> LaplaceHyperposterior:
+    model, targets = _model()
+    c = Coordinates.of(model, lower=LOWER, upper=UPPER, log_scale=LOG)
+    return LaplaceHyperposterior(model, coordinates=c, targets=targets, point=TRUTH, trust=trust,
+                                 precision_floor=FLOOR)
+
+
+def test_the_coordinates_split_the_additive_spread_and_hold_the_pinned() -> None:
+    model, _ = _model()
+    c = Coordinates.of(model, lower=LOWER, upper=UPPER, log_scale=LOG)
+    assert c.additive == ("fresh_sd",) and c.names[-1] == "fresh_sd"
+    assert c.held == {"shift_sd": 0.5} and "shift_sd" not in c.names
+    assert set(c.names) == set(model.hyperparameters) - {"shift_sd"}
+    x = c.x_of(TRUTH)
+    assert c.theta(x, additive_zero=False) == pytest.approx({**TRUTH, "shift_sd": 0.5})
+    assert c.theta(x, additive_zero=True)["fresh_sd"] == 0.0
+    assert c.inside(x) and not c.inside(c.upper + 1.0)
+    with pytest.raises(ValueError, match="bound every"):
+        Coordinates.of(model, lower={}, upper=UPPER, log_scale=LOG)
+    with pytest.raises(ValueError, match="positive lower"):
+        Coordinates.of(model, lower={**LOWER, "shift[venue=v1]": -1.0}, upper=UPPER, log_scale=LOG | {"shift[venue=v1]"})
+
+
+def _differences(f, x: np.ndarray, step: float) -> np.ndarray:
+    """Central differences, Richardson-extrapolated, of `f` (an array) in each coordinate of `x`."""
+    out = []
+    for i in range(len(x)):
+        e = np.zeros(len(x))
+        e[i] = step
+        d = [(f(x + s * e) - f(x - s * e)) / (2 * s * step) for s in (1.0, 2.0)]
+        out.append((4 * d[0] - d[1]) / 3)
+    return np.stack(out, axis=-1)
+
+
+def test_the_history_s_gradient_and_hessian_are_its_value_s_differences() -> None:
+    """log p(x | H) with the unread offset's prior (v3's: only the targets hold it) and the hyperprior's."""
+    post = _posterior()
+    x = post.coordinates.x_of(TRUTH)
+    value, gradient, hessian = post.log_history(x)
+    assert np.allclose(gradient, _differences(lambda z: np.array(post.log_history(z)[0]), x, 1e-3), rtol=1e-6,
+                       atol=1e-6)
+    want = _differences(lambda z: post.log_history(z)[1], x, 1e-3)
+    assert np.abs(hessian - (want + want.T) / 2).max() < 1e-6 * np.abs(want).max()
+    unread = post.coordinates.names.index("shift[venue=v3]")
+    assert gradient[unread] == pytest.approx(-TRUTH["shift[venue=v3]"] / 0.5 ** 2)
+
+
+def _results(post: LaplaceHyperposterior, *, shift: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Every target measured once at noise 0.02, at the history's posterior mean moved by `shift` sds of the target."""
+    e = post.expansion
+    mean, cov = e.targets(e.x)
+    rows = np.eye(len(mean))
+    values = mean + shift * np.sqrt(np.diag(cov) + 0.02 ** 2)
+    return rows, np.eye(len(mean)) * 0.02 ** 2, values
+
+
+def test_the_results_gradient_and_hessian_are_their_value_s_differences() -> None:
+    post = _posterior()
+    rows, noise, values = _results(post, shift=1.5)
+    projected = post._projected(post.expansion, rows, noise, values)
+    x = post.expansion.x + 0.05 * np.linspace(-1.0, 1.0, len(post.expansion.x))
+    value, gradient, hessian = post.log_results(x, projected)
+    assert np.allclose(gradient, _differences(lambda z: np.array(post.log_results(z, projected)[0]), x, 1e-4),
+                       rtol=1e-6, atol=1e-7)
+    want = _differences(lambda z: post.log_results(z, projected)[1], x, 1e-4)
+    assert np.abs(hessian - (want + want.T) / 2).max() < 1e-6 * np.abs(want).max()
+
+
+def test_the_expansion_s_targets_are_exact_in_the_additive_spread_and_first_order_in_the_rest() -> None:
+    post = _posterior()
+    c, e = post.coordinates, post.expansion
+    fresh = c.names.index("fresh_sd")
+    moved = e.x.copy()
+    moved[fresh] += 0.7
+    mean, cov = e.targets(moved)
+    want_mean, want_cov = post.model.posterior(c.theta(moved, additive_zero=False), beta=e.beta, targets=post.targets)
+    assert np.allclose(mean, want_mean, atol=1e-12) and np.allclose(cov, want_cov, atol=1e-12)
+    errors = []
+    for h in (1e-2, 2e-2):
+        step = e.x + h * np.where(np.arange(len(e.x)) < c.linearized, 1.0, 0.0)
+        m, k = e.targets(step)
+        wm, wk = post.model.posterior(c.theta(step, additive_zero=False), beta=e.beta, targets=post.targets)
+        errors.append(max(np.abs(m - wm).max(), np.abs(k - wk).max()))
+    assert errors[1] / errors[0] == pytest.approx(4.0, rel=0.25)          # second order: the first is exact
+
+
+def test_with_no_results_the_mode_is_the_history_s() -> None:
+    """From the history's own mode (the fit's, with the hyperprior), no results leave it there, trusted."""
+    model, targets = _model()
+    c = Coordinates.of(model, lower=LOWER, upper=UPPER, log_scale=LOG)
+    linear = [h for h in c.names[:c.linearized]]
+    fit = fit_reml(model, start=TRUTH, lower=LOWER, upper=UPPER, log_scale=LOG, max_iterations=500)
+    post = LaplaceHyperposterior(model, coordinates=c, targets=targets, point=fit.theta, trust=TRUST,
+                                 precision_floor=FLOOR)
+    mode = post.update(rows=np.zeros((0, len(targets))), noise=np.zeros((0, 0)), values=np.zeros(0))
+    assert isinstance(mode, Mode) and mode.trusted and mode.refits == 0
+    unread = c.names.index("shift[venue=v3]")       # the fit leaves it where it starts; its own prior centers it
+    read = [i for i in range(len(linear)) if i != unread]
+    assert np.abs(mode.x[read] - c.x_of(fit.theta)[read]).max() < 1e-3 and abs(mode.x[unread]) < 1e-6
+
+
+def test_results_move_the_mode_within_the_region_and_it_is_trusted() -> None:
+    post = _posterior(TrustRegion(drift_sd=50.0, max_refits=0, tolerance=1e-6, max_steps=50, max_step=1.0))
+    start = post.x.copy()
+    mode = post.update(**dict(zip(("rows", "noise", "values"), _results(post, shift=1.0), strict=True)))
+    assert mode.trusted and mode.converged and mode.positive_definite and mode.refits == 0
+    assert not np.allclose(mode.x, start)
+    assert np.all(np.linalg.eigvalsh(mode.covariance) > 0)
+    assert mode.theta == pytest.approx(post.coordinates.theta(mode.x, additive_zero=False))
+    again = post.update(**dict(zip(("rows", "noise", "values"), _results(post, shift=1.0), strict=True)))
+    assert again.iterations <= 1 and np.allclose(again.x, mode.x, atol=1e-6)     # from the last mode
+
+
+def test_results_that_pull_past_the_region_refit_at_its_edge() -> None:
+    """A tight region: the mode reaches its edge and expands again there; with no refit left it stops at the edge,
+    untrusted."""
+    tight = TrustRegion(drift_sd=0.5, max_refits=30, tolerance=1e-6, max_steps=50, max_step=1.0)
+    post = _posterior(tight)
+    first = post.expansion
+    results = dict(zip(("rows", "noise", "values"), _results(post, shift=4.0), strict=True))
+    mode = post.update(**results)
+    assert mode.refits >= 1 and post.expansion is not first and mode.trusted
+    assert post.expanded(first.x) is first                                  # kept by point
+    stuck = _posterior(TrustRegion(drift_sd=0.5, max_refits=0, tolerance=1e-6, max_steps=50, max_step=1.0))
+    edge = stuck.update(**results)
+    assert edge.at_edge and not edge.trusted and edge.refits == 0
+
+
+def test_the_digest_is_the_model_s_and_the_settings_are_checked() -> None:
+    post = _posterior()
+    assert post.digest == post.model.digest()
+    for bad in (dict(drift_sd=0.0), dict(max_refits=-1), dict(tolerance=0.0), dict(max_steps=0), dict(max_step=0.0)):
+        with pytest.raises(ValueError):
+            TrustRegion(**({"drift_sd": 1.0, "max_refits": 1, "tolerance": 1e-6, "max_steps": 5, "max_step": 1.0}
+                           | bad))
+    model, targets = _model()
+    c = Coordinates.of(model, lower=LOWER, upper=UPPER, log_scale=LOG)
+    with pytest.raises(ValueError, match="floor"):
+        LaplaceHyperposterior(model, coordinates=c, targets=targets, point=TRUTH, trust=TRUST, precision_floor=0.0)
+    with pytest.raises(ValueError, match="inside the box"):
+        LaplaceHyperposterior(model, coordinates=c, targets=targets, point={**TRUTH, "arm_sd": 10.0}, trust=TRUST,
+                              precision_floor=FLOOR)
+
+
+def test_a_point_where_the_carried_covariance_is_indefinite_is_outside_the_region() -> None:
+    """Far enough along the coordinate that moves the targets' covariance most, the first-order carry turns
+    indefinite: the results' density refuses the point, which the update treats as past the region's edge."""
+    post = _posterior()
+    e = post.expansion
+    rows, noise, values = _results(post, shift=0.0)
+    projected = post._projected(e, rows, noise, values)
+    i = int(np.argmax([np.abs(np.linalg.eigvalsh(j)).max() for j in e.cov_jacobian]))
+    step = np.zeros(len(e.x))
+    step[i] = -float(np.sign(np.trace(e.cov_jacobian[i])))
+    far = next(k for k in np.arange(0.5, 50.0, 0.5)
+               if np.linalg.eigvalsh(e.targets(e.x + k * step)[1])[0] < -1e-6)
+    with pytest.raises(np.linalg.LinAlgError, match="indefinite"):
+        post.log_results(e.x + far * step, projected)
