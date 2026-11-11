@@ -108,3 +108,20 @@ def test_only_the_panel_sampler_needs_jax() -> None:
                           "print(' '.join(m for m in sys.modules if m.split('.')[0] in ('jax', 'jaxlib')))"],
                          capture_output=True, text=True, check=True)
     assert out.stdout.split() == []
+
+
+def test_every_module_imports_without_the_shapecheck_extra() -> None:
+    """jaxtyping and beartype are the `shapecheck` extra's: a module takes its shape annotations from `epistemetry._shape`,
+    which stubs them without the extra, never from jaxtyping directly. Each module is imported with both blocked, as a
+    consumer that installed only the package would."""
+    sampler = {"jax_nuts", "panel_density"}
+    modules = [f"epistemetry.{part}.{p.stem}" for part in PARTS for p in sorted((ROOT / part).glob("*.py"))
+               if p.stem not in ("__init__", "mpl", *sampler)]
+    block = ("import sys\n"
+             "class Block:\n"
+             "    def find_spec(self, name, path=None, target=None):\n"
+             "        if name.split('.')[0] in ('jaxtyping', 'beartype'):\n"
+             "            raise ImportError(name)\n"
+             "sys.meta_path.insert(0, Block())\n")
+    out = subprocess.run([sys.executable, "-c", block + "import " + ", ".join(modules)], capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr

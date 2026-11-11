@@ -79,8 +79,8 @@ from dataclasses import dataclass
 from typing import Protocol
 
 import numpy as np
-from jaxtyping import Bool, Float
 
+from epistemetry._shape import Bool, Float
 from epistemetry.panel.moments import weighted_quantile
 
 

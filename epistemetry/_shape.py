@@ -18,7 +18,7 @@ from __future__ import annotations
 import numpy as np
 
 try:
-    from jaxtyping import AbstractArray, Float, Int, Real
+    from jaxtyping import AbstractArray, Bool, Float, Int, Real
 
     def is_array(hint: object) -> bool:
         """Whether an annotation declares a numpy array: `np.ndarray`, or a shape annotation over it."""
@@ -31,6 +31,7 @@ except ImportError:                      # pragma: no cover - the path without t
         def __class_getitem__(cls, _item: object) -> type:
             return np.ndarray
 
+    Bool = _UncheckedShape              # type: ignore[assignment]
     Float = _UncheckedShape             # type: ignore[assignment]
     Int = _UncheckedShape               # type: ignore[assignment]
     Real = _UncheckedShape              # type: ignore[assignment]
@@ -39,4 +40,4 @@ except ImportError:                      # pragma: no cover - the path without t
         """Whether an annotation declares a numpy array: without the extra, every shape annotation is `np.ndarray`."""
         return hint is np.ndarray
 
-__all__ = ["Float", "Int", "Real", "is_array"]
+__all__ = ["Bool", "Float", "Int", "Real", "is_array"]
