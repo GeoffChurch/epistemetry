@@ -17,10 +17,15 @@ import pytest
 
 from epistemetry.models.hyperposterior import LaplaceHyperposterior, Mode, TrustRegion
 from epistemetry.models.subspace import (
-    DecisionSubspace, Integrated, Results, Split, SubspaceIntegral, conditioned, conditioned_tangents, hermite,
+    DecisionSubspace, ExpansionTangents, Integrated, NodeCarry, OwnTangents, Results, Split, SubspaceIntegral,
+    conditioned, conditioned_tangents, hermite,
 )
 from epistemetry.stats.belief import LinearGaussian
 from tests.test_models_hyperposterior import TRUST, _posterior, _results
+
+
+OWN = OwnTangents()
+CARRIES = [OwnTangents(), ExpansionTangents()]
 
 
 def _setup(shift: float = 1.0) -> tuple[LaplaceHyperposterior, Mode, Results, np.ndarray]:
@@ -129,10 +134,12 @@ def _brute(post: LaplaceHyperposterior, mode: Mode, results: Results, direction:
     return m, second - np.outer(m, m)
 
 
-def test_with_no_direction_the_integral_is_the_exact_posterior_at_the_mode() -> None:
+@pytest.mark.parametrize("carry", CARRIES, ids=lambda c: type(c).__name__)
+def test_with_no_direction_the_integral_is_the_exact_posterior_at_the_mode(carry: NodeCarry) -> None:
     post, mode, results, _ = _setup()
     none = np.zeros((len(mode.x), 0))
-    integral = SubspaceIntegral.made(post, mode, split=Split(outer=none, inner=none), outer_points=5, inner_points=5)
+    integral = SubspaceIntegral.made(post, mode, split=Split(outer=none, inner=none), outer_points=5, inner_points=5,
+                                     carry=carry)
     got = integral.integrate(post, mode, results=results)
     assert isinstance(got, Integrated) and got.nodes == 1 and got.node_ess == pytest.approx(1.0)
     c, e = post.coordinates, post.expansion
@@ -144,12 +151,14 @@ def test_with_no_direction_the_integral_is_the_exact_posterior_at_the_mode() -> 
     assert np.allclose(got.hyperparameter_mean, mode.x) and np.allclose(got.hyperparameter_sd, 0.0, atol=1e-6)
 
 
-def test_along_an_outer_direction_the_integral_is_the_exact_line_integral() -> None:
+@pytest.mark.parametrize("carry", CARRIES, ids=lambda c: type(c).__name__)
+def test_along_an_outer_direction_the_integral_is_the_exact_line_integral(carry: NodeCarry) -> None:
+    """With no drift a node's carry is not read: either carry gives the line integral."""
     post, mode, results, w = _setup()
     sub = DecisionSubspace.of(post, mode, results=results, functionals=w)
     split = sub.split(sub.directions[:, :1], outer_share=0.0)
     assert split.outer.shape[1] == 1
-    got = SubspaceIntegral.made(post, mode, split=split, outer_points=12, inner_points=1).integrate(
+    got = SubspaceIntegral.made(post, mode, split=split, outer_points=12, inner_points=1, carry=carry).integrate(
         post, mode, results=results)
     mean, cov = _brute(post, mode, results, split.outer[:, 0])
     assert np.abs(got.mean - mean).max() < 1e-3 * np.abs(mean).max()
@@ -166,20 +175,21 @@ def test_along_an_inner_direction_the_integral_is_the_exact_line_integral() -> N
     direction[a] = math.sqrt(mode.covariance[a, a])
     none = np.zeros((len(mode.x), 0))
     got = SubspaceIntegral.made(post, mode, split=Split(outer=none, inner=direction[:, None]), outer_points=1,
-                                inner_points=16).integrate(post, mode, results=results)
+                                inner_points=16, carry=OWN).integrate(post, mode, results=results)
     mean, cov = _brute(post, mode, results, direction)
     assert np.abs(got.mean - mean).max() < 1e-4 * np.abs(mean).max()
     assert np.abs(got.cov - cov).max() < 1e-4 * np.abs(cov).max()
 
 
 def test_a_kept_node_s_posterior_is_the_exact_one_there_to_first_order() -> None:
-    """A node moved by h carries the targets' posterior by its own Jacobians: off the exact posterior at the moved
-    point by O(h^2), so halving h quarters the gap."""
+    """Under `OwnTangents` a node moved by h carries the targets' posterior by its own Jacobians: off the exact
+    posterior at the moved point by O(h^2), so halving h quarters the gap. Under `ExpansionTangents` the node holds
+    the expansion's Jacobians themselves, none of its own computed."""
     post, mode, results, w = _setup()
     c = post.coordinates
     sub = DecisionSubspace.of(post, mode, results=results, functionals=w)
     integral = SubspaceIntegral.made(post, mode, split=sub.split(sub.directions[:, :1], outer_share=0.0),
-                                     outer_points=4, inner_points=1)
+                                     outer_points=4, inner_points=1, carry=OWN)
     node = integral.outer[-1]
     off = sub.directions[:, 2]
     gaps = []
@@ -190,25 +200,35 @@ def test_a_kept_node_s_posterior_is_the_exact_one_there_to_first_order() -> None
         gaps.append(max(np.abs(mean - want_mean).max(), np.abs(cov - want_cov).max()))
     assert gaps[1] / gaps[0] == pytest.approx(4.0, rel=0.15)
     assert node.carried(np.zeros(c.linearized))[0] is node.mean
+    cheap = SubspaceIntegral.made(post, mode, split=integral.split, outer_points=4, inner_points=1,
+                                  carry=ExpansionTangents())
+    assert all(o.mean_jacobian is post.expansion.mean_jacobian and o.cov_jacobian is post.expansion.cov_jacobian
+               for o in cheap.outer)
+    assert all(np.array_equal(a.mean, b.mean) and a.log_history == b.log_history
+               for a, b in zip(cheap.outer, integral.outer, strict=True))
 
 
-def test_kept_nodes_carry_most_of_the_mode_s_drift() -> None:
+@pytest.mark.parametrize("carry, mean_share, cov_share", [(OwnTangents(), 0.05, 0.1),
+                                                             (ExpansionTangents(), 0.15, 0.1)],
+                         ids=["own", "expansion"])
+def test_kept_nodes_carry_most_of_the_mode_s_drift(carry: NodeCarry, mean_share: float, cov_share: float) -> None:
     """Nodes made at one mode and read at a mode moved off their subspace give most of the move that nodes made there
-    give: each node's posterior carried by its own Jacobians, log p(x | H) by the expansion's quadratic. Measured at the
-    build (2026-11-11) along the leading direction off the subspace, a move of 0.1 sd: 0.98 of the mean's move and
-    0.96 of the covariance's (the expansion's Jacobians carried 0.91 and 0.97)."""
+    give: each node's posterior carried by its `NodeCarry`'s Jacobians, log p(x | H) by the expansion's quadratic.
+    Measured at the build (2026-11-11) along the leading direction off the subspace, a move of 0.1 sd: 0.98 of the
+    mean's move and 0.96 of the covariance's by the nodes' own Jacobians, 0.91 and 0.97 by the expansion's; what is
+    left is held under `mean_share` and `cov_share` of the move."""
     post, mode, results, w = _setup()
     post.expansion = post.expanded(mode.x)
     sub = DecisionSubspace.of(post, mode, results=results, functionals=w)
     split = sub.split(sub.directions[:, :1], outer_share=0.0)
-    kept = SubspaceIntegral.made(post, mode, split=split, outer_points=6, inner_points=1)
+    kept = SubspaceIntegral.made(post, mode, split=split, outer_points=6, inner_points=1, carry=carry)
     before = kept.integrate(post, mode, results=results)
     moved = mode._replace(x=mode.x + 0.1 * sub.directions[:, 1])
-    fresh = SubspaceIntegral.made(post, moved, split=split, outer_points=6, inner_points=1).integrate(
+    fresh = SubspaceIntegral.made(post, moved, split=split, outer_points=6, inner_points=1, carry=OWN).integrate(
         post, moved, results=results)
     carried = kept.integrate(post, moved, results=results)
-    assert np.abs(carried.mean - fresh.mean).max() < 0.05 * np.abs(fresh.mean - before.mean).max()
-    assert np.abs(carried.cov - fresh.cov).max() < 0.1 * np.abs(fresh.cov - before.cov).max()
+    assert np.abs(carried.mean - fresh.mean).max() < mean_share * np.abs(fresh.mean - before.mean).max()
+    assert np.abs(carried.cov - fresh.cov).max() < cov_share * np.abs(fresh.cov - before.cov).max()
 
 
 def test_a_node_outside_the_box_is_not_computed_and_serves_says_when_to_remake() -> None:
@@ -216,15 +236,15 @@ def test_a_node_outside_the_box_is_not_computed_and_serves_says_when_to_remake()
     sub = DecisionSubspace.of(post, mode, results=results, functionals=w)
     split = sub.split(sub.directions[:, :1], outer_share=0.0)
     wide = SubspaceIntegral.made(post, mode, split=Split(outer=split.outer * 40.0, inner=split.inner), outer_points=9,
-                                 inner_points=1)
+                                 inner_points=1, carry=OWN)
     assert 0 < len(wide.outer) < 9 and all(post.coordinates.inside(o.x) for o in wide.outer)
-    integral = SubspaceIntegral.made(post, mode, split=split, outer_points=6, inner_points=1)
+    integral = SubspaceIntegral.made(post, mode, split=split, outer_points=6, inner_points=1, carry=OWN)
     got = integral.integrate(post, mode, results=results)
     common = dict(integrated=got, dims=1, efficiency_floor=0.0)
     assert integral.serves(sub, expansion=post.expansion, containment=0.99, **common)
     assert not integral.serves(sub, expansion=post.expanded(mode.x + 0.01), containment=0.99, **common)
     lower = SubspaceIntegral.made(post, mode, split=sub.split(sub.directions[:, 3:4], outer_share=0.0),
-                                  outer_points=3, inner_points=1)
+                                  outer_points=3, inner_points=1, carry=OWN)
     assert not lower.serves(sub, expansion=post.expansion, containment=0.5, **common)
     assert not integral.serves(sub, expansion=post.expansion, containment=0.0, integrated=got, dims=1,
                                efficiency_floor=1.01 * got.node_ess / got.rule_ess)

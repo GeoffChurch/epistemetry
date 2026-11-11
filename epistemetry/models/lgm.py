@@ -1910,7 +1910,8 @@ class ExactGaussian:
         each factor's dC (`CompiledFactor.cross_tangents`) and Sigma_i (`_sigma_tangents`) the design's own
         derivatives, where central differences of `posterior` cost two factorizations per name. `restricted(theta)`
         comes with them (`PosteriorTangents.value`): what a quadrature node over the hyperparameters reads, with the
-        tangents that carry it (`subspace.SubspaceIntegral`)."""
+        tangents that carry it (`subspace.OwnTangents`). With no names it is the value and the posterior alone, at the
+        cost of the factorization and its solves (`subspace.ExpansionTangents`)."""
         names = tuple(names)
         if len(set(names)) != len(names):
             raise ValueError(f"the tangents' names must be distinct, got {names}")
@@ -1932,9 +1933,12 @@ class ExactGaussian:
         b = self._solve(fz, c_yt)
         mean = xf[targets] @ beta + c_yt.T @ a
         cov = self._cross(dt, targets, targets) - c_yt.T @ b
+        n = len(targets)
+        if not names:                       # the value and the posterior alone: no tangent is formed
+            return PosteriorTangents(names=names, value=r.value, mean=mean, cov=(cov + cov.T) / 2,
+                                     mean_jacobian=np.zeros((n, 0)), cov_jacobian=np.zeros((0, n, n)))
         chain = np.array([theta[h] if h in log_scale else 1.0 for h in names])
         index = {h: i for i, h in enumerate(names)}
-        n = len(targets)
         x = np.hstack([a[:, None], b])
         applied = np.zeros((len(names), n, n + 1))
         within = np.zeros((len(names), n, n))

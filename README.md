@@ -314,13 +314,16 @@ instance with inference of its own, the fitted panel model (`panel_fit`).
   sd), `select(threshold=, max_dims=)`, `captured(directions, dims=)` (the share of the decision's KL against the best
   subspace of that dimension) and `split(directions, outer_share=)` (a rotation keeping the rule's standard normal into
   directions that move a coordinate the observations read and those that move only additive spreads).
-  `SubspaceIntegral.made(posterior, mode, split=, outer_points=, inner_points=)` is a product Gauss-Hermite rule there,
-  each outer node one factorization (`posterior_tangents`: its value, posterior and that posterior's Jacobians),
-  inner nodes conditionings batched as matrix products, every node weighted by its exact log p(theta | H) and the
-  results' density over the rule (a node outside the box weighs nothing and is not computed);
-  `integrate(posterior, mode, results=)` reweights the kept nodes for new results, the mode's drift off the subspace
-  carried by each node's own Jacobians, and returns the moment-matched `Integrated` posterior with node and rule ESS
-  and the hyperparameters' means and sds; `serves(...)` says when to make the nodes again.
+  `SubspaceIntegral.made(posterior, mode, split=, outer_points=, inner_points=, carry=)` is a product Gauss-Hermite
+  rule there, each outer node one factorization (`posterior_tangents`), inner nodes conditionings batched as matrix
+  products, every node weighted by its exact log p(theta | H) and the results' density over the rule (a node outside
+  the box weighs nothing and is not computed); `integrate(posterior, mode, results=)` reweights the kept nodes for new
+  results, the mode's drift off the subspace carried to first order, and returns the moment-matched `Integrated`
+  posterior with node and rule ESS and the hyperparameters' means and sds; `serves(...)` says when to make the nodes
+  again. How a node carries the drift is a `NodeCarry` Strategy: `OwnTangents()`, the node's own posterior's
+  Jacobians, or `ExpansionTangents()`, the expansion's, a node then computing its value and posterior alone. On 3029
+  observations and 43 hyperparameters a node took 1.43 s against 0.48 s; along the leading direction off a subspace,
+  kept nodes gave 0.98 against 0.91 of the mean's move that fresh nodes give, and along the 5th 0.95 against 0.40.
 - `spread_priors`: the spreads' priors as Strategies over named hyperparameters (`Treatments` of `JointDivision`,
   `PenalizedComplexity`, `Pooled`), each owning the coordinates its spreads are carried in, with its log density, every
   Jacobian and constant included, and its gradient.
