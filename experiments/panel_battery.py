@@ -11,8 +11,9 @@ of another concept:
 - `split`: in every other embedder, so the two sides span the same range of noise.
 
 Each embedder is scored by `anomaly_from_stack` and the panel reduced by `consensus_anomaly` under
-`IndependentFrames`, once under each of `REDUCTIONS`: the presets `BALANCED` and `ROBUST`, and the combination that
-was the only reduction before the panel evaluation. Reported per panel size and reduction: the AUC of the consensus
+`IndependentFrames`, once under each of `REDUCTIONS`: the presets `BALANCED` and `ROBUST`, the combination that was
+the only reduction before the panel evaluation, and `BALANCED`'s score with the vote split at a score cut of 0.75 and
+1 as its conflict. Reported per panel size and reduction: the AUC of the consensus
 score and of the conflict at the corrupted cells, as median, minimum and maximum over seeds.
 
     PYTHONPATH=. .venv/bin/python experiments/panel_battery.py --embedders 6 14 --seeds 15 --noise 0.2 1.5
@@ -26,7 +27,9 @@ from scipy.stats import rankdata
 
 from epistemetry.panel import (
     AUDITING,
+    AboveScore,
     BALANCED,
+    LOADING,
     R_SQUARED,
     ROBUST,
     IndependentFrames,
@@ -35,6 +38,7 @@ from epistemetry.panel import (
     InterquartileWidth,
     Readout,
     Reduction,
+    VoteSplit,
     anomaly_from_stack,
     consensus_anomaly,
 )
@@ -47,6 +51,8 @@ REDUCTIONS: tuple[tuple[str, Reduction], ...] = (
     ("ROBUST", ROBUST),
     ("R_SQUARED/raw/median", Reduction(weight=R_SQUARED, readout=Readout(
         scale=RawScores(), location=LowerMedian(), conflict=InterquartileWidth(scale=RawScores())))),
+    *((f"LOADING/raw/median/cut{c:g}", Reduction(weight=LOADING, readout=Readout(
+        scale=RawScores(), location=LowerMedian(), conflict=VoteSplit(flag=AboveScore(cut=c))))) for c in (0.75, 1.0)),
 )
 
 

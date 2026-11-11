@@ -267,10 +267,51 @@ Relational scorer, `LOADING` weights, mean over the 12 cells (split vs unanimous
   So the split panel votes with a wider τ than the unanimous one: the parameter moves with the very thing the conflict reads, and at either power the estimate is undominated in no cell at 1% to 5%.
 - **Every other conclusion stands.** Both IQRs are undominated in 11 or 12 of 12 cells at every held-out share; the vote at τ = 0.2 in 11 to 12; at τ = 0.1 only up to 5%.
   `BALANCED` keeps the IQR on percentiles.
-- **On the tracked list:** an estimator of the vote's best τ from the panel, rather than of the error share; it would have to read the same τ off a split panel and a unanimous one with the same errors.
-  None is proposed.
+- **Left open:** an estimator of the vote's best τ from the panel, rather than of the error share; it would have to read the same τ off a split panel and a unanimous one with the same errors.
+  Closed in the next section: there is little to estimate, and a cut on the score does the job without estimating.
 
 Full outputs: the runs' JSON and tables are not committed (150 MB each); `experiments/panel_evaluation.py --sizes 3 6 14 --seeds 100 --frac 0.02` (and 0.05, 0.15) reproduces them.
+
+### Closing the open item: a cut on the score, not an estimated share
+
+**How much an estimator could gain.**
+τ swept from 0.05 to 0.4 in steps of 0.025 to 0.1, at 1%, 2%, 3%, 5%, 10% and 15% of cells in error (40 seeds, relational scorer, `LOADING` weights), scored by the mean of the two jobs' AUCs.
+Through 5%, a stated τ of 0.175 is within 0.008 of the best τ at each share, the best chosen in hindsight; only at 10% and 15% does the best move away (to 0.25), worth 0.018 and 0.035, and there the inter-quartile width on percentiles has the better mean than the vote at any τ.
+A perfect estimator of the best τ would gain little.
+
+**What an estimator was for, without one.**
+The requirement the open item set (the same flags on a split panel as on a unanimous one with the same errors) is met by any flag a frame decides from its own scores alone.
+The library's scorers emit `two_way_spike`, a geometric mean of positive robust z-scores, so a cut on the score is a cut in noise units: a frame flags what it scores above one noise unit, and with more cells in error more of them clear it, so the share flagged follows the errors with nothing estimated.
+The vote's flags became a Strategy (`Flag`): `TopShare(share=...)`, the frame's top share as before (with `StatedShare` or `CoflaggedShare`), or `AboveScore(cut=...)`, the cells it scores above the cut.
+The cut means something only where scores are in noise units, which a caller's own scores need not be; the docstring says so.
+
+**The run.**
+The harness gained `vote/cut0.75`, `vote/cut1`, `vote/cut1.25` and `vote/0.15`, run at all six shares, 100 seeds each.
+Relational scorer, `LOADING` weights, mean over the 12 cells (split vs unanimous / split vs clean) and undominated cells of 12 among the arms a caller can run:
+
+| conflict | 1% | 3% | 5% | 10% | 15% |
+|---|---|---|---|---|---|
+| IQR, raw | 0.610 / **0.952** (10) | 0.615 / **0.929** (11) | 0.619 / **0.906** (12) | 0.619 / **0.846** (12) | 0.596 / **0.782** (12) |
+| vote, τ = 0.1 | 0.788 / 0.910 (12) | 0.743 / 0.889 (11) | 0.692 / 0.856 (1) | 0.579 / 0.774 (0) | 0.524 / 0.711 (0) |
+| vote, τ = 0.2 | 0.844 / 0.825 (8) | 0.833 / 0.824 (9) | 0.812 / 0.817 (9) | 0.740 / 0.784 (7) | 0.665 / 0.738 (0) |
+| vote, cut 1.25 | 0.810 / 0.892 (11) | 0.786 / 0.878 (12) | 0.757 / 0.863 (12) | 0.663 / 0.814 (7) | 0.579 / 0.753 (0) |
+| vote, cut 1 | 0.836 / 0.863 (10) | 0.820 / 0.852 (12) | 0.797 / 0.841 (12) | 0.721 / 0.805 (12) | 0.638 / 0.756 (8) |
+| vote, cut 0.75 | 0.846 / 0.812 (4) | 0.840 / 0.807 (10) | 0.823 / 0.802 (9) | 0.771 / 0.780 (12) | 0.700 / 0.742 (12) |
+| IQR, percentile | **0.877** / 0.791 (11) | **0.867** / 0.773 (12) | **0.857** / 0.764 (12) | **0.823** / 0.737 (12) | **0.773** / 0.698 (11) |
+| vote, τ estimated | 0.805 / 0.735 (0) | 0.758 / 0.769 (0) | 0.750 / 0.775 (0) | 0.720 / 0.749 (0) | 0.678 / 0.703 (4) |
+
+Over all 72 cells (six shares), undominated: cut 1 in 65 (69 under `coembedding_em`), cut 1.25 in 54, cut 0.75 in 56; the IQR on percentiles in 70 and on raw in 68; the stated τ of 0.1, 0.15 and 0.2 in 35, 41 and 43; `CoflaggedShare` in 4 at power 1 and 14 at power 0.5, all at 10% and 15%.
+
+- **The cut is the vote's frontier across shares.**
+  At 1% to 5% the cut at 1 is level with τ = 0.175 (paired differences within 0.01, 40 seeds); at 10% and 15% it beats it on both jobs by 0.008 to 0.016, significant but small.
+  What it buys is that one value is near the best at every share, where the best τ moves from 0.125 to 0.25.
+- **The best cut moves little:** 1 (or 1.25) up to 5%, 0.75 from 10%; the same under `coembedding_em`.
+- **The injection battery** (`experiments/panel_battery.py`, 6 and 14 embedders, 15 seeds, 3%), conflict AUC of the corrupted cells against the panel's clean ones: the cut at 1 catches SPLIT at 0.88 and 0.92 (`BALANCED`'s IQR on percentiles: 0.79 and 0.85) and reads REAL at 0.60 and 0.66 (0.46 and 0.40); the cut at 0.75, 0.81 and 0.89, and 0.49 and 0.49.
+- **`BALANCED` keeps the IQR on percentiles.**
+  The cut at 1 has the better two-job mean from 1% to 5% (0.850 against 0.834 at 1%, 0.819 against 0.811 at 5%), the IQR at 10% and 15% (0.780 and 0.736 against 0.763 and 0.697), and on the battery the cut's loss on REAL outweighs its gain on SPLIT.
+  The cut stays selectable, with no preset: no caller is known whose operating point it is.
+- **`CoflaggedShare` stays**, undominated in 18 of the 144 cells across its two powers; deleting it is the owner's call.
+- **Dead end, with its numbers:** estimating the vote's share from co-flagging (above); a better estimator has at most 0.008 to gain through 5% of cells in error.
 
 For the score, decoupled, the raw scale beats percentiles: detection and efficiency agree to 0.004, and raw scores filter an artifact better at every share (with `LOADING` weights, the AUC's distance from 0.5 at 3%: 0.167 against 0.189 in the best frame, 0.070 against 0.093 in a random one).
 `relational/loading/raw/median` is undominated in 6, 9 and 9 of 12 cells at the three shares, `relational/loading/percentile/median` in 2, 3 and 3.

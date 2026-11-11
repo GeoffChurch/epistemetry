@@ -63,12 +63,12 @@ Metrics, each per panel:
 - `efficiency`: Spearman correlation of the score with the true size over `graded`'s corrupted cells (detection already
   separates them from the clean ones).
 
-The conflicts: the inter-quartile width on each scale (`iqr/...`), and the vote split (`VoteSplit`) at stated shares
-(`vote/0.02` to `vote/0.3`), at `CoflaggedShare`'s estimate and its square root (`vote/coflagged`,
-`vote/coflagged_root`), and at the share corrupted and its square root (`vote/true`, `vote/true_root`, from `--frac`,
-ceilings). The vote's best share depends on how many cells are in error, so step 5 ran at `--frac` 0.01, 0.03 and
-0.10; those runs suggested the square root, which was then tested at 0.02, 0.05 and 0.15, shares it was not fitted
-to.
+The conflicts: the inter-quartile width on each scale (`iqr/...`), and the vote split (`VoteSplit`). Its frames flag
+their own top share of cells (`TopShare`) at stated shares (`vote/0.02` to `vote/0.3`), at `CoflaggedShare`'s
+estimate and its square root (`vote/coflagged`, `vote/coflagged_root`), and at the share corrupted and its square
+root (`vote/true`, `vote/true_root`, from `--frac`, ceilings); or the cells they score above a cut (`AboveScore`,
+`vote/cut0.75` to `vote/cut1.25`). The vote's best share depends on how many cells are in error, so the conflicts are
+run at `--frac` 0.01, 0.02, 0.03, 0.05, 0.10 and 0.15.
 
 Results go to
 `--out` as one JSON row per (regime, size, seed, arm). Printed: each metric's mean and 95% interval over seeds, then
@@ -110,10 +110,12 @@ from epistemetry.panel import (
     WithinFramePercentile,
     anomaly_from_stack,
     coembedding_em,
+    AboveScore,
     CoflaggedShare,
     Disagreement,
     InterquartileWidth,
     StatedShare,
+    TopShare,
     VoteSplit,
     consensus_readout,
 )
@@ -258,17 +260,19 @@ class TrueShare:
     oracle: bool = field(default=True, init=False)
 
     def make(self, frac: float) -> Disagreement:
-        return VoteSplit(share=StatedShare(tau=frac ** self.power))
+        return VoteSplit(flag=TopShare(share=StatedShare(tau=frac ** self.power)))
 
 
-#: The conflicts (step 5): the inter-quartile width on each scale, the vote split at stated shares and at the share
-#: `CoflaggedShare` estimates and its square root, and, as ceilings, at the share corrupted and its square root
-#: (`vote/true`, `vote/true_root`, from the run's `--frac`).
+#: The conflicts (step 5): the inter-quartile width on each scale; the vote split on each frame's top share, at stated
+#: shares and at the share `CoflaggedShare` estimates and its square root, and, as ceilings, at the share corrupted
+#: and its square root (`vote/true`, `vote/true_root`, from the run's `--frac`); and on each frame's score cut.
 CONFLICTS: tuple[ConflictChoice, ...] = (
     *(Stated(name=f"iqr/{n}", conflict=InterquartileWidth(scale=sc)) for n, sc in SCALES),
-    *(Stated(name=f"vote/{t:g}", conflict=VoteSplit(share=StatedShare(tau=t))) for t in (0.02, 0.05, 0.1, 0.2, 0.3)),
-    Stated(name="vote/coflagged", conflict=VoteSplit(share=CoflaggedShare(power=1.0))),
-    Stated(name="vote/coflagged_root", conflict=VoteSplit(share=CoflaggedShare(power=0.5))),
+    *(Stated(name=f"vote/{t:g}", conflict=VoteSplit(flag=TopShare(share=StatedShare(tau=t))))
+      for t in (0.02, 0.05, 0.1, 0.15, 0.2, 0.3)),
+    Stated(name="vote/coflagged", conflict=VoteSplit(flag=TopShare(share=CoflaggedShare(power=1.0)))),
+    Stated(name="vote/coflagged_root", conflict=VoteSplit(flag=TopShare(share=CoflaggedShare(power=0.5)))),
+    *(Stated(name=f"vote/cut{c:g}", conflict=VoteSplit(flag=AboveScore(cut=c))) for c in (0.75, 1.0, 1.25)),
     TrueShare(name="vote/true", power=1.0),
     TrueShare(name="vote/true_root", power=0.5),
 )

@@ -13,6 +13,8 @@ from epistemetry.panel import (
     ROBUST,
     UNIFORM,
     FactorWeight,
+    Flag,
+    AboveScore,
     CoflaggedShare,
     IndependentFrames,
     InterquartileWidth,
@@ -23,6 +25,7 @@ from epistemetry.panel import (
     Readout,
     Reduction,
     StatedShare,
+    TopShare,
     VoteSplit,
     WithinFramePercentile,
     consensus_anomaly,
@@ -145,9 +148,11 @@ def test_an_artifact_in_the_best_of_three_moves_the_median_only_past_half_the_we
 @pytest.mark.parametrize("reduction", [
     BALANCED, ROBUST,
     Reduction(weight=R_SQUARED, readout=Readout(scale=WithinFramePercentile(), location=Mean(),
-                                                conflict=VoteSplit(share=StatedShare(tau=0.1)))),
+                                                conflict=VoteSplit(flag=TopShare(share=StatedShare(tau=0.1))))),
     Reduction(weight=LOADING, readout=Readout(scale=RawScores(), location=LowerMedian(),
-                                              conflict=VoteSplit(share=CoflaggedShare(power=1.0)))),
+                                              conflict=VoteSplit(flag=TopShare(share=CoflaggedShare(power=1.0))))),
+    Reduction(weight=LOADING, readout=Readout(scale=RawScores(), location=LowerMedian(),
+                                              conflict=VoteSplit(flag=AboveScore(cut=1.0)))),
 ])
 def test_a_stored_and_merged_opinion_reads_back_as_the_panel_would(reduction: Reduction) -> None:
     """`verdict` on two Opinions merged equals `consensus_anomaly` on all their frames at once, exactly, on every scale
@@ -163,13 +168,15 @@ def test_a_stored_and_merged_opinion_reads_back_as_the_panel_would(reduction: Re
 
 
 def _vote(tau: float) -> VoteSplit:
-    return VoteSplit(share=StatedShare(tau=tau))
+    return VoteSplit(flag=TopShare(share=StatedShare(tau=tau)))
 
 
-def test_a_vote_split_reads_a_unanimous_error_and_a_clean_blip_as_agreement_and_a_split_as_conflict() -> None:
+@pytest.mark.parametrize("flag", [TopShare(share=StatedShare(tau=0.1)), AboveScore(cut=1.0)])
+def test_a_vote_split_reads_a_unanimous_error_and_a_clean_blip_as_agreement_and_a_split_as_conflict(flag: Flag) -> None:
     """The three cells conflict must tell apart, on six frames whose clean scores are mostly exact zeros, as
     `two_way_spike`'s are: a unanimous error of unequal sizes, a clean cell one frame scores slightly above 0, and an
-    even split. The vote reads 0, 0 and 1; the percentiles' inter-quartile width reads the clean blip as conflict."""
+    even split. The vote reads 0, 0 and 1 under either flag; the percentiles' inter-quartile width reads the clean
+    blip as conflict."""
     F = 6
     scores = [np.zeros((_N, _C)) for _ in range(F)]
     for f in range(F):
@@ -179,7 +186,7 @@ def test_a_vote_split_reads_a_unanimous_error_and_a_clean_blip_as_agreement_and_
             scores[f][0, 2] = 50.0                    # split
     scores[0][2, 1] = 0.01                            # the clean blip, frame 0 only
     vote = consensus_anomaly(scores, np.zeros((F, _N)), reduction=Reduction(weight=UNIFORM, readout=Readout(
-        scale=RawScores(), location=LowerMedian(), conflict=_vote(0.1))), counting=IndependentFrames())
+        scale=RawScores(), location=LowerMedian(), conflict=VoteSplit(flag=flag))), counting=IndependentFrames())
     pct = consensus_anomaly(scores, np.zeros((F, _N)), reduction=Reduction(weight=UNIFORM, readout=Readout(
         scale=RawScores(), location=LowerMedian(), conflict=InterquartileWidth(scale=WithinFramePercentile()))),
         counting=IndependentFrames())
@@ -196,6 +203,29 @@ def test_a_vote_split_weighs_each_vote_and_is_missing_where_nothing_weighs() -> 
     p = 3.0 / 8.0
     assert got[0, 0] == pytest.approx(4 * p * (1 - p), rel=1e-15)
     assert np.isnan(got[1]).all()
+
+
+def test_a_frame_s_flags_above_a_score_are_its_own_whatever_the_other_frames_score() -> None:
+    """`AboveScore` flags a frame's cells from its own scores alone: the frames that carry an error flag it the same
+    whether the rest carry it too (a unanimous panel) or not (a split one). Missing cells are never flagged."""
+    rng = np.random.default_rng(13)
+    F = 4
+    clean = np.abs(rng.normal(size=(F, _N, _C))) * (rng.uniform(size=(F, _N, _C)) > 0.6)
+    unanimous, split = clean.copy(), clean.copy()
+    unanimous[:, 0, :3] += 5.0
+    split[:2, 0, :3] += 5.0
+    split[0, 2, 5] = np.nan
+    w = rng.uniform(0.5, 1.0, size=(F, _N))
+    flag = AboveScore(cut=1.0)
+    np.testing.assert_array_equal(flag.flags(unanimous, w)[:2, :2], flag.flags(split, w)[:2, :2])
+    np.testing.assert_array_equal(flag.flags(split, w), np.nan_to_num(split, nan=-np.inf) > 1.0)
+    assert not flag.flags(split, w)[0, 2, 5]
+
+
+def test_a_score_cut_refuses_what_is_not_a_score() -> None:
+    for cut in (float("nan"), float("inf"), -float("inf")):
+        with pytest.raises(ValueError, match="cut"):
+            AboveScore(cut=cut)
 
 
 def test_a_stated_share_refuses_what_is_not_a_share() -> None:
@@ -231,7 +261,7 @@ def test_a_vote_split_with_one_weighing_frame_per_cell_is_unanimous_without_aski
     w = np.zeros((3, _N))
     w[0] = 1.0
     w[1, 0] = 0.0
-    got = VoteSplit(share=CoflaggedShare(power=1.0)).conflict(values, w)
+    got = VoteSplit(flag=TopShare(share=CoflaggedShare(power=1.0))).conflict(values, w)
     np.testing.assert_array_equal(got, np.zeros((_N, _C)))
 
 

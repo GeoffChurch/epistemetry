@@ -26,18 +26,24 @@ that combine them (docs/specs/2026-11-10-panel-evaluation.md, where every number
   | conflict | split vs unanimous | split vs clean |
   |---|---|---|
   | `InterquartileWidth(scale=RawScores())` | 0.615 | **0.929** |
-  | `VoteSplit(share=StatedShare(tau=0.1))` | 0.743 | 0.889 |
-  | `VoteSplit(share=StatedShare(tau=0.2))` | 0.833 | 0.824 |
+  | `VoteSplit(flag=TopShare(share=StatedShare(tau=0.1)))` | 0.743 | 0.889 |
+  | `VoteSplit(flag=AboveScore(cut=1.0))` | 0.820 | 0.852 |
+  | `VoteSplit(flag=TopShare(share=StatedShare(tau=0.2)))` | 0.833 | 0.824 |
   | `InterquartileWidth(scale=WithinFramePercentile())` | **0.867** | 0.773 |
 
-  The vote's best τ grows with the share of cells in error, less than in proportion: 0.1 at 1%, 0.1 to 0.2 at 3%,
-  0.2 to 0.3 at 10%, several times the error share because a frame does not rank every error in its own top. So τ set
-  to the error share does badly (0.537 and 0.812 at 3%). τ at the square root of the true share, tested at the
-  held-out shares 2%, 5% and 15%, is level with the best stated τ at 2% and 5% (0.819 and 0.879 at 2%) and overshoots
-  at 15% (0.782 and 0.612): the best τ levels off near 0.2 to 0.3. `CoflaggedShare`, which estimates the share from
-  the panel, reads it several times too high, and higher on a split panel than a unanimous one, so its τ moves with
-  the very thing the conflict reads; at either power it is undominated in no cell at 1% to 5% and in 8 or 9 of 12 at
-  15% (at power 0.5, 0.817 and 0.606 at 5%).
+  The vote's flags are their own Strategy (`Flag`). On each frame's top share (`TopShare`), the best τ (by the two
+  jobs' mean) grows with the share of cells in error, less than in proportion: 0.125 at 1%, 0.15 at 2% to 3%, 0.175
+  at 5%, 0.25 at 10% and 15%, several times the error share because a frame does not rank every error in its own top. So τ set to
+  the error share does badly (0.537 and 0.812 at 3%), and its square root overshoots past 10% (0.782 and 0.612 at
+  15%). `CoflaggedShare`, which estimates the share from the panel, reads it several times too high, and higher on a
+  split panel than a unanimous one, so its τ moves with the very thing the conflict reads: of the 72 cells at the six
+  shares measured (1% to 15%), it is undominated in 4 at power 1 and 14 at power 0.5, all at 10% and 15%.
+
+  A cut on the score (`AboveScore`) needs no share: each frame flags what it scores above one noise unit, so the share
+  flagged follows the errors and a split panel flags as a unanimous one does. At a cut of 1 it is undominated in 65
+  of the 72 cells (69 under `coembedding_em`), level with the inter-quartile widths (70 on percentiles, 68 on raw) and
+  ahead of every stated τ (35 to 43 at 0.1 to 0.2); a stated τ can tie it at one share, but no single τ does so at
+  every share. A cut of 1.25 leans to the clean cell and 0.75 to the unanimous error, the better from 10% up.
 
 Confidence is `Σ w/r` over the weights.
 
@@ -47,9 +53,12 @@ selectable; these are the combinations a caller is known to want):
 - `BALANCED` (`LOADING`; `RawScores`, `LowerMedian`; `InterquartileWidth` on `WithinFramePercentile`): reliable
   frames count for more, and the best of three decides alone only when its loading exceeds the other two's together;
   against `R_SQUARED` it gives back at most 0.024 of detection and 0.067 of efficiency in any cell, and gains up to
-  0.16 in filtering an artifact in the best frame (its AUC's distance from 0.5). Conflict is disagreement about which cells are anomalous, with no parameter, and the best of any measure
-  at the two jobs' mean at 10% (0.780), level with the vote at 0.2 at 1% and 3% (0.834 and 0.820 against 0.834 and
-  0.828). Its score is undominated in 6, 9 and 9 of the 12 cells at 1%, 3% and 10%.
+  0.16 in filtering an artifact in the best frame (its AUC's distance from 0.5). Conflict is disagreement about which
+  cells are anomalous, with no parameter, and the best of any measure at the two jobs' mean at 10% and 15% (0.780 and
+  0.736). The vote at a cut of 1 has the better mean from 1% to 5% (0.850 against 0.834 at 1%) and catches a split
+  better in the injection battery (0.88 and 0.92 against 0.79 and 0.85 on 6 and 14 embedders), but reads a unanimous
+  error as conflict more (0.60 and 0.66 against 0.46 and 0.40), the larger loss on that battery; it stays selectable.
+  Its score is undominated in 6, 9 and 9 of the 12 cells at 1%, 3% and 10%.
 - `ROBUST` (`UNIFORM`; `RawScores`, `LowerMedian`; `InterquartileWidth` on `RawScores`): the best at filtering an
   artifact in the most reliable frame (undominated in 9 to 10 of 12 cells). Reliability is ignored, so a blind frame
   counts as much as the best: on three frames of unequal quality detection falls by 0.06 to 0.09 against `R_SQUARED`.
@@ -70,7 +79,7 @@ from dataclasses import dataclass
 from typing import Protocol
 
 import numpy as np
-from jaxtyping import Float
+from jaxtyping import Bool, Float
 
 from epistemetry.panel.moments import weighted_quantile
 
@@ -250,7 +259,8 @@ class CoflaggedShare:
     0.2 to 0.3 on a split one, and at 15% about 0.2 and 0.25. Cells every frame finds unusual co-flag whether or not
     they are errors (the simulator's references are shared by every embedder), and where half the frames carry the
     errors the overlap curve blends pairs that share them with pairs that do not, which the one-bend model does not
-    describe. As the vote's τ it is undominated only at 15% (this module's docstring)."""
+    describe. As the vote's τ it is undominated only at 10% and 15%, in 4 of the 72 cells measured at power 1 and 14
+    at power 0.5 (this module's docstring)."""
 
     power: float
 
@@ -305,31 +315,71 @@ def _bend(excess: Float[np.ndarray, "K"], k: Float[np.ndarray, "K"], M: int) -> 
     return int(K[int(np.argmax(explained))])                                # least residual = most explained
 
 
+class Flag(Protocol):
+    """Which cells each frame flags, for `VoteSplit`: from the (F, N, C) fiber, NaN where missing, and its (F, N)
+    weights, a boolean (F, N, C), False where missing. Each frame's flags may be decided from its own scores alone or
+    from the panel's."""
+
+    def flags(self, values: Float[np.ndarray, "F N C"], weights: Float[np.ndarray, "F N"]
+              ) -> Bool[np.ndarray, "F N C"]: ...
+
+
 @dataclass(frozen=True, kw_only=True)
-class VoteSplit:
-    """Each frame votes a cell flagged when it is in the frame's own top `share` of cells (its within-frame percentile
-    above 1 - τ); the conflict is how evenly the weight divides, 4 p (1 - p) with p the weighted share voting flagged:
-    0 when the frames agree either way, 1 at an even split. A unanimous error of unequal sizes is in every frame's top
-    and reads 0, as on percentiles; a clean cell one frame scores slightly above its exact zeros is in no frame's top
-    and reads 0, as on raw scores. Integrated over a uniform τ it would be the percentiles' weighted mean difference,
-    which reads that clean cell as conflict: the cut at the top is what does the work, so τ is not a nuisance."""
+class TopShare:
+    """A frame flags its own top `share` of cells: its within-frame percentile above 1 - τ. Scale-free, so it asks
+    nothing of the scorer's units, but the best τ grows with the share of cells in error (this module's docstring)."""
 
     share: FlagShare
 
+    def flags(self, values: Float[np.ndarray, "F N C"], weights: Float[np.ndarray, "F N"]
+              ) -> Bool[np.ndarray, "F N C"]:
+        U = WithinFramePercentile().rescale(values)                 # (F, N, C)
+        tau = self.share.share(U.reshape(len(U), -1), np.asarray(weights, dtype=float))
+        return np.nan_to_num(U, nan=-np.inf) > 1.0 - tau
+
+
+@dataclass(frozen=True, kw_only=True)
+class AboveScore:
+    """A frame flags the cells it scores above `cut`, on its scorer's own scale. Each frame decides from its own scores,
+    so a panel where half the frames carry the errors flags them as one where all do, and with more cells in error
+    more clear the cut: the share flagged follows the errors with nothing estimated. The cut means something only
+    where the scores are in noise units: the library's scorers' (`two_way_spike`, a robust z) are, and on them a cut
+    of 1 is one noise unit, the best or level with it from 1% to 5% of cells in error and 0.75 at 10% to 15% (this
+    module's docstring). Scores in other units need a cut of their own."""
+
+    cut: float
+
+    def __post_init__(self) -> None:
+        if not math.isfinite(self.cut):
+            raise ValueError(f"cut is a finite score, got {self.cut}")
+
+    def flags(self, values: Float[np.ndarray, "F N C"], weights: Float[np.ndarray, "F N"]
+              ) -> Bool[np.ndarray, "F N C"]:
+        return np.nan_to_num(np.asarray(values, dtype=float), nan=-np.inf) > self.cut
+
+
+@dataclass(frozen=True, kw_only=True)
+class VoteSplit:
+    """Each frame votes a cell flagged or not (`flag`); the conflict is how evenly the weight divides, 4 p (1 - p) with
+    p the weighted share voting flagged: 0 when the frames agree either way, 1 at an even split. A unanimous error of
+    unequal sizes clears every frame's flag and reads 0, as on percentiles; a clean cell one frame scores slightly
+    above its exact zeros clears none and reads 0, as on raw scores. Integrated over a uniform τ, `TopShare`'s vote
+    would be the percentiles' weighted mean difference, which reads that clean cell as conflict: the cut at the top is
+    what does the work, so where it sits is not a nuisance."""
+
+    flag: Flag
+
     def conflict(self, values: Float[np.ndarray, "F N C"], weights: Float[np.ndarray, "F N"]
                  ) -> Float[np.ndarray, "N C"]:
-        U = WithinFramePercentile().rescale(values)                 # (F, N, C)
+        V = np.asarray(values, dtype=float)
         W = np.asarray(weights, dtype=float)
-        present = ~np.isnan(U)
-        Wc = np.where(present, W[:, :, None], 0.0)
+        Wc = np.where(~np.isnan(V), W[:, :, None], 0.0)
         total = Wc.sum(0)
         if not ((Wc > 0).sum(0) >= 2).any():
-            # No cell has two frames that weigh: every vote is unanimous whatever τ, so there is no share to ask for.
+            # No cell has two frames that weigh: every vote is unanimous whatever the flags, so none are asked for.
             return np.where(total > 0, 0.0, np.nan)
-        tau = self.share.share(U.reshape(len(U), -1), W)
         with np.errstate(invalid="ignore", divide="ignore"):
-            p = np.where(total > 0, (Wc * (np.nan_to_num(U, nan=-np.inf) > 1.0 - tau)).sum(0)
-                         / np.where(total > 0, total, 1.0), np.nan)
+            p = np.where(total > 0, (Wc * self.flag.flags(V, W)).sum(0) / np.where(total > 0, total, 1.0), np.nan)
         return 4.0 * p * (1.0 - p)
 
 
