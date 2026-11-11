@@ -286,6 +286,40 @@ class LinearGaussian(ByValue, Recordable, namespace="epistemetry"):
         return LinearGaussian(prior_mean=self.prior_mean, prior_cov=self.prior_cov, rows=self.rows, values=values,
                               noise_cov=self.noise_cov, present=after, predecessor=self.predecessor)
 
+    def absorbed(self, *, mean: Float[np.ndarray, "n"], cov: Float[np.ndarray, "n n"]) -> LinearGaussian:
+        """This belief's measurements read against a posterior N(`mean`, `cov`) of its units that has already
+        absorbed the present ones (a mixture over hyperparameters, moment-matched: `models.subspace.Integrated`).
+
+        Given the present results e_0 = y_0 - R_0 x, every other measurement is y = R x + e with e | e_0 ~ N(G e_0,
+        N_|0), G = N_.0 N_00^-1 and N_|0 = N_.. - G N_0.: y = (R - G R_0) x + G y_0 + eta, an affine map of the units,
+        the same whatever the hyperparameters. So the belief's units are this one's and one constant (mean 1,
+        variance 0) carrying G y_0, each other measurement's row R - G R_0 beside G y_0 and its noise N_|0; a present
+        one reads nothing (a zero row, its noise apart from the rest), so it moves nothing, and stays present. A
+        Gaussian prior conditioned on the results could not hold the mixture's posterior: where the results surprise
+        the history, the mixture is wider in the measured directions than conditioning on them leaves any Gaussian."""
+        mean, cov = np.asarray(mean, dtype=np.float64), np.asarray(cov, dtype=np.float64)
+        n, m = len(self.prior_mean), len(self.values)
+        if mean.shape != (n,) or cov.shape != (n, n):
+            raise ValueError(f"the posterior must be over this belief's {n} units, got {mean.shape} and {cov.shape}")
+        p0, other = np.flatnonzero(self.present), np.flatnonzero(~self.present)
+        rows = np.zeros((m, n + 1))
+        noise = np.zeros((m, m))
+        if len(p0):
+            n00 = self.noise_cov[np.ix_(p0, p0)]
+            gain = np.linalg.solve(n00, self.noise_cov[np.ix_(p0, other)]).T
+            rows[other, :n] = self.rows[other] - gain @ self.rows[p0]
+            rows[other, n] = gain @ self.values[p0]
+            given = self.noise_cov[np.ix_(other, other)] - gain @ self.noise_cov[np.ix_(p0, other)]
+            noise[np.ix_(other, other)] = (given + given.T) / 2
+            noise[np.ix_(p0, p0)] = n00
+        else:
+            rows[:, :n] = self.rows
+            noise = self.noise_cov.copy()
+        prior_cov = np.zeros((n + 1, n + 1))
+        prior_cov[:n, :n] = (cov + cov.T) / 2
+        return LinearGaussian(prior_mean=np.append(mean, 1.0), prior_cov=prior_cov, rows=rows, values=self.values,
+                              noise_cov=noise, present=self.present, predecessor=self.predecessor)
+
     def with_measurement_var(self, action: np.ndarray, var: Float[np.ndarray, "k"]) -> LinearGaussian:
         """The belief with `var` added to the noise variance of each measurement `action` adds, in order: a reading
         whose own error is known only once it arrives (a value forecast from a partial learning curve, its realized

@@ -16,7 +16,7 @@ refactor.
 | part | the question | modules | needs |
 |---|---|---|---|
 | [`panel`](#panel-many-instruments-one-verdict) | which items are anomalous, how much competent attention was on each, and did the competent instruments disagree? | `residual`, `first_order`, `scope`, `spectral`, `coherence`, `anchor`, `opinion`, `aggregate`, `verdict`, `redundancy`, `moments` | numpy |
-| [`models`](#models-latent-gaussian-models-over-declared-factors) | what is a result made of, which of its causes can the data separate, and how do its parts covary? | `declarations`, `kernels`, `lgm`, `hyperpriors`, `hyperposterior`, `likelihoods`, `panel_fit` | numpy (scipy from its inference Strategies on; jax, the `jax` extra, to sample `panel_fit`'s posterior) |
+| [`models`](#models-latent-gaussian-models-over-declared-factors) | what is a result made of, which of its causes can the data separate, and how do its parts covary? | `declarations`, `kernels`, `lgm`, `hyperpriors`, `hyperposterior`, `subspace`, `likelihoods`, `panel_fit` | numpy (scipy from its inference Strategies on; jax, the `jax` extra, to sample `panel_fit`'s posterior) |
 | [`ratings`](#ratings-items-judged-in-pairs) | which item wins, net of each judge's biases, how sure is that, and which comparison should be made next? | `pairwise`, `posterior`, `selection`, `candidate` | scipy |
 | [`design`](#design-what-to-measure-next-and-when-to-stop) | which action is worth its cost, how to fill parallel capacity, which way to run it against which resources, when to stop, and what can be claimed afterwards? | `decide`, `calibrate`, `adaptive`, `screen`, `replay`, `schedule` | numpy |
 | [`viz`](#viz-a-beliefs-slice-drawn) | what does the model believe at each cell of a figure, how sure is it, and where does it lean on borrowing rather than measurement? were its forecasts right? | `slice`, `forecast`, `grid`, `readings`, `marks`, `compose`, `tabular`, `style`, `html`, `mpl`, `spec`, `cli` | numpy (matplotlib and pyyaml under the `viz` extra) |
@@ -307,6 +307,19 @@ instance with inference of its own, the fitted panel model (`panel_fit`).
   `drift_sd` history sds of the expansion, a point whose linearized covariance is indefinite outside); a step that
   reaches the edge expands again there, the only refit. The results' density's gradient and Hessian are analytic.
   `digest` is the model's, to ask whether this is the history expanded.
+- `subspace`: which directions of the hyperparameters a decision reads, and the targets' posterior with them
+  integrated. `DecisionSubspace.of(posterior, mode, results=, functionals=)` is the exact Fisher information of the
+  decision's functionals in the hyperparameters, given the results on the expansion's model, whitened by the live
+  posterior: directions one sd long scored sqrt(lambda) / 2 (Pinsker's bound on any event's probability moving per
+  sd), `select(threshold=, max_dims=)`, `captured(directions, dims=)` (the share of the decision's KL against the best
+  subspace of that dimension) and `split(directions, outer_share=)` (a rotation keeping the rule's standard normal into
+  directions that move a coordinate the observations read and those that move only additive spreads).
+  `SubspaceIntegral.made(posterior, mode, split=, outer_points=, inner_points=)` is a product Gauss-Hermite rule there,
+  each outer node one `restricted_posterior`, inner nodes conditionings batched as matrix products, every node
+  weighted by its exact log p(theta | H) and the results' density over the rule (a node outside the box weighs
+  nothing and is not computed); `integrate(posterior, mode, results=)` reweights the kept nodes for new results, the
+  mode's drift off the subspace carried by the expansion, and returns the moment-matched `Integrated` posterior with
+  node and rule ESS and the hyperparameters' means and sds; `serves(...)` says when to make the nodes again.
 - `spread_priors`: the spreads' priors as Strategies over named hyperparameters (`Treatments` of `JointDivision`,
   `PenalizedComplexity`, `Pooled`), each owning the coordinates its spreads are carried in, with its log density, every
   Jacobian and constant included, and its gradient.
@@ -866,7 +879,9 @@ shared), and believes an action taken at its predictive mean (`believe`, the kri
 `greedy_batch`). Nothing in the protocol is Gaussian. `LinearGaussian` is the reference implementation: a belief over
 $n$ latent units read through $m$ *potential* measurements, all declared up front with each one's row, its value once
 taken, the measurement that must precede it, and one joint noise covariance. Its action is the measurements to take,
-so information only accumulates, and its revision is a `GaussianRevision`.
+so information only accumulates, and its revision is a `GaussianRevision`. `absorbed(mean=, cov=)` reads its
+measurements against a posterior of its units that has already absorbed the present ones (a mixture over
+hyperparameters, moment-matched), the rest conditioned on them through the noise and one constant unit.
 
 `urn`'s `FinitePopulation` is the protocol's non-Gaussian belief, written for `GeoffChurch/REU_Slum_Optimization`'s
 screens of optimizer variants over its 302 city blocks, whose gains are heavy-tailed with rare collapses: every unseen

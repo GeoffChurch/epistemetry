@@ -285,6 +285,13 @@ class LaplaceHyperposterior:
                     hessian[index[a], index[b]] += v * chain[a] * chain[b]
         return value, gradient, (hessian + hessian.T) / 2
 
+    def log_prior(self, x: Float[np.ndarray, "p"]) -> float:
+        """log p(x | H)'s prior part alone: the model's log prior and each unread offset's. Everything a move in the
+        additive spreads changes, since no observation reads them."""
+        theta = self.coordinates.theta(x, additive_zero=False)
+        return self.model.log_prior(theta).value + math.fsum(
+            -0.5 * (theta[o] / theta[sd]) ** 2 - math.log(theta[sd]) - 0.5 * _LOG_2PI for o, sd in self._unread.items())
+
     def expanded(self, x: Float[np.ndarray, "p"]) -> Expansion:
         """The expansion at `x` (the module docstring), made once per point."""
         key = np.asarray(x, dtype=np.float64).tobytes()
