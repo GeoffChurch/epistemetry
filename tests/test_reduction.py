@@ -147,7 +147,7 @@ def test_an_artifact_in_the_best_of_three_moves_the_median_only_past_half_the_we
     Reduction(weight=R_SQUARED, readout=Readout(scale=WithinFramePercentile(), location=Mean(),
                                                 conflict=VoteSplit(share=StatedShare(tau=0.1)))),
     Reduction(weight=LOADING, readout=Readout(scale=RawScores(), location=LowerMedian(),
-                                              conflict=VoteSplit(share=CoflaggedShare()))),
+                                              conflict=VoteSplit(share=CoflaggedShare(power=1.0)))),
 ])
 def test_a_stored_and_merged_opinion_reads_back_as_the_panel_would(reduction: Reduction) -> None:
     """`verdict` on two Opinions merged equals `consensus_anomaly` on all their frames at once, exactly, on every scale
@@ -214,14 +214,14 @@ def test_the_coflagged_share_finds_the_share_the_frames_flag_together(shared: in
     for f in range(F):
         U[f, :shared] = (M - shared + 1 + rng.permutation(shared)) / M
         U[f, shared:] = (1 + rng.permutation(M - shared)) / M
-    assert CoflaggedShare().share(U, np.ones((F, 3))) == pytest.approx(shared / M, abs=2 / M)
+    assert CoflaggedShare(power=1.0).share(U, np.ones((F, 3))) == pytest.approx(shared / M, abs=2 / M)
 
 
 def test_the_coflagged_share_needs_two_frames_that_weigh_together() -> None:
     with pytest.raises(ValueError, match="two frames"):
-        CoflaggedShare().share(np.full((1, 10), 0.5), np.ones((1, 2)))
+        CoflaggedShare(power=1.0).share(np.full((1, 10), 0.5), np.ones((1, 2)))
     with pytest.raises(ValueError, match="weigh together"):
-        CoflaggedShare().share(np.full((2, 10), 0.5), np.array([[1.0, 0.0], [0.0, 1.0]]))
+        CoflaggedShare(power=1.0).share(np.full((2, 10), 0.5), np.array([[1.0, 0.0], [0.0, 1.0]]))
 
 
 def test_a_vote_split_with_one_weighing_frame_per_cell_is_unanimous_without_asking_its_share() -> None:
@@ -231,7 +231,7 @@ def test_a_vote_split_with_one_weighing_frame_per_cell_is_unanimous_without_aski
     w = np.zeros((3, _N))
     w[0] = 1.0
     w[1, 0] = 0.0
-    got = VoteSplit(share=CoflaggedShare()).conflict(values, w)
+    got = VoteSplit(share=CoflaggedShare(power=1.0)).conflict(values, w)
     np.testing.assert_array_equal(got, np.zeros((_N, _C)))
 
 
@@ -243,4 +243,18 @@ def test_the_coflagged_share_is_free_of_the_weights_scale_however_small() -> Non
     U[:, :10] += 1.0
     U /= U.max(1, keepdims=True)
     w = rng.uniform(0.5, 1.0, size=(4, 5))
-    assert CoflaggedShare().share(U, w * 1e-186) == CoflaggedShare().share(U, w)
+    assert CoflaggedShare(power=1.0).share(U, w * 1e-186) == CoflaggedShare(power=1.0).share(U, w)
+
+
+def test_the_coflagged_share_s_power_raises_the_share_it_finds() -> None:
+    rng = np.random.default_rng(12)
+    M, F, shared = 400, 4, 16
+    U = np.empty((F, M))
+    for f in range(F):
+        U[f, :shared] = (M - shared + 1 + rng.permutation(shared)) / M
+        U[f, shared:] = (1 + rng.permutation(M - shared)) / M
+    share = CoflaggedShare(power=1.0).share(U, np.ones((F, 2)))
+    assert CoflaggedShare(power=0.5).share(U, np.ones((F, 2))) == pytest.approx(share ** 0.5, rel=1e-15)
+    for power in (0.0, -1.0, float("inf")):
+        with pytest.raises(ValueError, match="power"):
+            CoflaggedShare(power=power)

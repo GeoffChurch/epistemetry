@@ -64,9 +64,11 @@ Metrics, each per panel:
   separates them from the clean ones).
 
 The conflicts: the inter-quartile width on each scale (`iqr/...`), and the vote split (`VoteSplit`) at stated shares
-(`vote/0.02` to `vote/0.3`), at `CoflaggedShare`'s estimate (`vote/coflagged`), and at the share corrupted
-(`vote/true`, `--frac`, a ceiling). The vote's best share depends on how many cells are in error, so step 5 ran at
-`--frac` 0.01, 0.03 and 0.10.
+(`vote/0.02` to `vote/0.3`), at `CoflaggedShare`'s estimate and its square root (`vote/coflagged`,
+`vote/coflagged_root`), and at the share corrupted and its square root (`vote/true`, `vote/true_root`, from `--frac`,
+ceilings). The vote's best share depends on how many cells are in error, so step 5 ran at `--frac` 0.01, 0.03 and
+0.10; those runs suggested the square root, which was then tested at 0.02, 0.05 and 0.15, shares it was not fitted
+to.
 
 Results go to
 `--out` as one JSON row per (regime, size, seed, arm). Printed: each metric's mean and 95% interval over seeds, then
@@ -249,22 +251,26 @@ class Stated:
 
 @dataclass(frozen=True, kw_only=True)
 class TrueShare:
-    """The vote split at the share the run corrupts, a ceiling for every estimate of it."""
+    """The vote split at the share the run corrupts raised to `power`, a ceiling for `CoflaggedShare` at that power."""
 
-    name: str = field(default="vote/true", init=False)
+    name: str
+    power: float
     oracle: bool = field(default=True, init=False)
 
     def make(self, frac: float) -> Disagreement:
-        return VoteSplit(share=StatedShare(tau=frac))
+        return VoteSplit(share=StatedShare(tau=frac ** self.power))
 
 
 #: The conflicts (step 5): the inter-quartile width on each scale, the vote split at stated shares and at the share
-#: `CoflaggedShare` estimates, and, as a ceiling, at the share corrupted (`vote/true`, the run's `--frac`).
+#: `CoflaggedShare` estimates and its square root, and, as ceilings, at the share corrupted and its square root
+#: (`vote/true`, `vote/true_root`, from the run's `--frac`).
 CONFLICTS: tuple[ConflictChoice, ...] = (
     *(Stated(name=f"iqr/{n}", conflict=InterquartileWidth(scale=sc)) for n, sc in SCALES),
     *(Stated(name=f"vote/{t:g}", conflict=VoteSplit(share=StatedShare(tau=t))) for t in (0.02, 0.05, 0.1, 0.2, 0.3)),
-    Stated(name="vote/coflagged", conflict=VoteSplit(share=CoflaggedShare())),
-    TrueShare(),
+    Stated(name="vote/coflagged", conflict=VoteSplit(share=CoflaggedShare(power=1.0))),
+    Stated(name="vote/coflagged_root", conflict=VoteSplit(share=CoflaggedShare(power=0.5))),
+    TrueShare(name="vote/true", power=1.0),
+    TrueShare(name="vote/true_root", power=0.5),
 )
 SCENARIOS = ("real", "artifact", "split", "graded", "artifact_random")
 

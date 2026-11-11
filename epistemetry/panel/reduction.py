@@ -32,8 +32,12 @@ that combine them (docs/specs/2026-11-10-panel-evaluation.md, where every number
 
   The vote's best τ grows with the share of cells in error, less than in proportion: 0.1 at 1%, 0.1 to 0.2 at 3%,
   0.2 to 0.3 at 10%, several times the error share because a frame does not rank every error in its own top. So τ set
-  to the error share does badly (0.537 and 0.812 at 3%), and `CoflaggedShare`, which estimates that share from the
-  panel, is dominated in all but one of the 36 cells measured at the three shares (0.758 and 0.769 at 3%).
+  to the error share does badly (0.537 and 0.812 at 3%). τ at the square root of the true share, tested at the
+  held-out shares 2%, 5% and 15%, is level with the best stated τ at 2% and 5% (0.819 and 0.879 at 2%) and overshoots
+  at 15% (0.782 and 0.612): the best τ levels off near 0.2 to 0.3. `CoflaggedShare`, which estimates the share from
+  the panel, reads it several times too high, and higher on a split panel than a unanimous one, so its τ moves with
+  the very thing the conflict reads; at either power it is undominated in no cell at 1% to 5% and in 8 or 9 of 12 at
+  15% (at power 0.5, 0.817 and 0.606 at 5%).
 
 Confidence is `Σ w/r` over the weights.
 
@@ -222,8 +226,11 @@ class StatedShare:
 
 @dataclass(frozen=True, kw_only=True)
 class CoflaggedShare:
-    """τ estimated from the panel: the share K / M of cells the frames flag together, fitted to how their top-k lists
-    overlap beyond chance as k grows.
+    """τ from the panel: `(K / M) ** power`, K / M the share of cells the frames flag together, fitted to how their
+    top-k lists overlap beyond chance as k grows. `power` is required: at 1 τ is that share itself; the vote wants a
+    larger τ than the share in error (a frame does not rank every error in its own top), and at 1%, 3% and 10% of cells
+    in error the best stated τ was about the square root of the share, so 0.5 is the rule those runs suggested. Held
+    out at 2% and 5% the rule holds when the true share is used, and at 15% it overshoots (this module's docstring).
 
     The model: K cells every frame ranks above the rest, each frame in its own order, and the rest ranked
     independently. Two frames' top k then share about k^2 / K cells while k <= K (two random k-subsets of the K) and
@@ -239,9 +246,17 @@ class CoflaggedShare:
     within noise of flat, so its argmax wanders right; the fit reads the bend from the whole curve. A pair weighs the
     product of the two frames' weights, summed over languages, so a blind frame's ranks count for little.
 
-    It finds the share it targets, but the vote wants a larger one: a frame does not rank every error in its own top,
-    so the best τ is several times the error share, and as the vote's share this is dominated where measured (this
-    module's docstring)."""
+    On the simulated panels it does not find the share in error: at 2% it reads about 0.1 on a unanimous panel and
+    0.2 to 0.3 on a split one, and at 15% about 0.2 and 0.25. Cells every frame finds unusual co-flag whether or not
+    they are errors (the simulator's references are shared by every embedder), and where half the frames carry the
+    errors the overlap curve blends pairs that share them with pairs that do not, which the one-bend model does not
+    describe. As the vote's τ it is undominated only at 15% (this module's docstring)."""
+
+    power: float
+
+    def __post_init__(self) -> None:
+        if not (math.isfinite(self.power) and self.power > 0.0):
+            raise ValueError(f"power is finite and positive, got {self.power}")
 
     def share(self, percentiles: Float[np.ndarray, "F M"], weights: Float[np.ndarray, "F N"]) -> float:
         U = np.where(np.isnan(percentiles), -np.inf, np.asarray(percentiles, dtype=float))
@@ -268,7 +283,7 @@ class CoflaggedShare:
         if total <= 0.0:
             raise ValueError("no two frames weigh together, so no share co-occurs")
         excess /= total
-        return _bend(excess, k, M) / M
+        return float((_bend(excess, k, M) / M) ** self.power)
 
 
 def _bend(excess: Float[np.ndarray, "K"], k: Float[np.ndarray, "K"], M: int) -> int:

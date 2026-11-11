@@ -239,8 +239,38 @@ Relational scorer, `LOADING` weights, mean over the 12 cells (split vs unanimous
 - **The vote's best τ grows with the error share, less than in proportion:** 0.1 at 1%, 0.1–0.2 at 3%, 0.2–0.3 at 10%.
   A frame does not rank every error in its own top, so τ at the error share reads unanimous errors as splits.
 - **`CoflaggedShare` finds the share it targets but the wrong one for the vote:** on planted panels it recovers the shared share exactly, and as the vote's τ it is dominated in all but one of the 36 cells.
-  A τ that tracks about the square root of the error share would fit the three runs; untested.
+  A τ that tracks about the square root of the error share would fit the three runs, so `CoflaggedShare` gained a required `power` (τ = (K / M) ** power) and the rule was tested at shares the runs did not see (below).
 - **τ = 0.02 and 0.3 are undominated in no cell at any share** (with `LOADING` weights); they are values of one parameter, not code.
+
+### Held out: the square-root rule at 2%, 5% and 15%
+
+The same run at 2%, 5% and 15% of cells corrupted, 100 seeds each, with two more arms: `CoflaggedShare(power=0.5)`, and as its ceiling the vote at the square root of the true share.
+Relational scorer, `LOADING` weights, mean over the 12 cells (split vs unanimous / split vs clean), and in how many of the 12 each is undominated among the arms a caller can run (the ceilings excluded):
+
+| conflict | 2% | 5% | 15% |
+|---|---|---|---|
+| IQR, raw | 0.617 / **0.942** (11) | 0.619 / **0.906** (12) | 0.596 / **0.782** (12) |
+| vote, τ = 0.1 | 0.771 / 0.902 (12) | 0.692 / 0.856 (5) | 0.524 / 0.711 (0) |
+| vote, τ = 0.2 | 0.846 / 0.827 (11) | 0.812 / 0.817 (12) | 0.665 / 0.738 (11) |
+| IQR, percentile | **0.880** / 0.784 (12) | **0.857** / 0.764 (12) | 0.773 / 0.698 (12) |
+| vote, τ estimated | 0.774 / 0.763 (0) | 0.750 / 0.775 (0) | 0.678 / 0.703 (8) |
+| vote, τ = √ estimated | 0.822 / 0.599 (0) | 0.817 / 0.606 (0) | **0.783** / 0.611 (9) |
+| vote, τ = √ error share | 0.819 / 0.879 | 0.823 / 0.794 | 0.782 / 0.612 |
+| vote, τ = error share | 0.531 / 0.817 | 0.551 / 0.801 | 0.596 / 0.736 |
+
+- **The rule holds with the true share at 2% and 5%, and overshoots at 15%.**
+  At √0.02 ≈ 0.14 and √0.05 ≈ 0.22 the ceiling is level with the best stated τ (undominated in 12 and 10 of 12 against the field); at √0.15 ≈ 0.39 it gives up clean cells (0.612) for 0.009 on unanimous errors over the IQR on percentiles.
+  With 10%'s best τ of 0.2–0.3, the best τ levels off near 0.2–0.3 rather than growing as the square root.
+- **The estimate is the failure, not the rule.**
+  On 8 seeds per cell (relational scorer, uniform weights), `CoflaggedShare(power=1)` reads 0.05–0.12 on unanimous panels at 2% and 0.18–0.33 on split ones; at 15%, 0.18–0.22 and 0.20–0.32.
+  Cells every frame finds unusual co-flag whether or not they are errors (every embedder sees the same references), and where half the frames carry the errors the overlap curve blends pairs that share them with pairs that do not.
+  So the split panel votes with a wider τ than the unanimous one: the parameter moves with the very thing the conflict reads, and at either power the estimate is undominated in no cell at 1% to 5%.
+- **Every other conclusion stands.** Both IQRs are undominated in 11 or 12 of 12 cells at every held-out share; the vote at τ = 0.2 in 11 to 12; at τ = 0.1 only up to 5%.
+  `BALANCED` keeps the IQR on percentiles.
+- **On the tracked list:** an estimator of the vote's best τ from the panel, rather than of the error share; it would have to read the same τ off a split panel and a unanimous one with the same errors.
+  None is proposed.
+
+Full outputs: the runs' JSON and tables are not committed (150 MB each); `experiments/panel_evaluation.py --sizes 3 6 14 --seeds 100 --frac 0.02` (and 0.05, 0.15) reproduces them.
 
 For the score, decoupled, the raw scale beats percentiles: detection and efficiency agree to 0.004, and raw scores filter an artifact better at every share (with `LOADING` weights, the AUC's distance from 0.5 at 3%: 0.167 against 0.189 in the best frame, 0.070 against 0.093 in a random one).
 `relational/loading/raw/median` is undominated in 6, 9 and 9 of 12 cells at the three shares, `relational/loading/percentile/median` in 2, 3 and 3.
