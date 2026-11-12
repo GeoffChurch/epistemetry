@@ -146,8 +146,8 @@ caller knows it ($k$ runs of one instrument under different seeds count once); o
 which an `Opinion` does not carry, so it is built where they are in scope; a version computed from
 the scores fails the gate at 1.5072. The multiplicity is stored on the `Opinion`, so a stored
 Opinion reads back corrected.
-`EstimatedMultiplicity` takes the composition as a `Redundancy` (a reading of a correlation as similarity, and a count
-over it), and `MEMBER_SUM` is the validated one. Its count can fall when a correlated instrument joins (two independent
+`EstimatedMultiplicity` takes the composition as a `Redundancy` (what each frame's common component is regressed on,
+a reading of the residual correlation as similarity, and a count over it), and `MEMBER_SUM` is the validated one. Its count can fall when a correlated instrument joins (two independent
 instruments read 2, a third correlated 0.5 with both 1.83); `MaxDiversityShare` counts by Leinster–Meckes maximum
 diversity (`epistemetry.stats.diversity`), which cannot, and is level with it on the synthetic battery but not yet
 measured on a real panel (`docs/specs/2026-11-12-redundancy-counts.md`).

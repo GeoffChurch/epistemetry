@@ -1,13 +1,16 @@
-"""Four compositions of `epistemetry.panel.redundancy`'s Strategies on the synthetic battery: how a correlation reads
-as similarity (`PositivePart`, `SharedVariance`) by how frames are counted over it (`RowSum`, `MaxDiversityShare`).
+"""Eight compositions of `epistemetry.panel.redundancy`'s Strategies on the synthetic battery: what each frame is
+regressed on (`LeaveOneOutMean`, `MultiplicityWeightedMean`), how a correlation reads as similarity (`PositivePart`,
+`SharedVariance`), and how frames are counted over it (`RowSum`, `MaxDiversityShare`).
 
 Three measurements, each on synthetic panels whose truth is known:
 
 - null: independent frames, n_eff / F after the null correction (1 is right), at F in {5, 14} and 150 / 1000 cells;
-- duplication ladder: 6 independent frames plus k exact copies of frame 0 (k = 0..3), the corrected confidence
-  sum_i w_i / r_i relative to k = 0 (flat is right: a copy carries no information);
+- duplication ladder: 6 independent frames plus k exact copies of frame 0 (k = 0..3), and plus one sign-flipped copy
+  ("flip"), the corrected confidence sum_i w_i / r_i relative to k = 0 (flat is right: a copy carries no information,
+  and neither does a negated one);
 - monotonicity: a panel of correlated frames (two latent factors, loadings drawn per frame) grown one frame at a time;
-  how often, and by how much, the effective count FALLS when a frame joins (never is right).
+  how often, and by how much, the effective count FALLS when a frame joins (never is right). It reads a correlation
+  matrix directly, so the common component does not enter it.
 
     PYTHONPATH=. .venv/bin/python experiments/redundancy_counts.py --seeds 40 --workers 24
 """
@@ -18,16 +21,20 @@ from concurrent.futures import ProcessPoolExecutor
 
 import numpy as np
 
-from epistemetry.panel.redundancy import (MaxDiversityShare, PositivePart, Redundancy, RowSum, SharedVariance,
-                                          estimate_multiplicity)
+from epistemetry.panel.redundancy import (LeaveOneOutMean, MaxDiversityShare, MultiplicityWeightedMean, PositivePart,
+                                          Redundancy, RowSum, SharedVariance, estimate_multiplicity)
 from epistemetry.stats.diversity import ConvexProgram, SubsetSearch
 
-ARMS = {
-    "positive/sum (MEMBER_SUM)": Redundancy(reading=PositivePart(), count=RowSum()),
-    "positive/maxdiv": Redundancy(reading=PositivePart(), count=MaxDiversityShare(program=SubsetSearch())),
-    "shared/sum": Redundancy(reading=SharedVariance(), count=RowSum()),
-    "shared/maxdiv": Redundancy(reading=SharedVariance(), count=MaxDiversityShare(program=ConvexProgram())),
+COMMONS = {"loo": LeaveOneOutMean(), "weighted": MultiplicityWeightedMean(rounds=3)}
+COUNTS = {
+    "positive/sum": (PositivePart(), RowSum()),
+    "positive/maxdiv": (PositivePart(), MaxDiversityShare(program=SubsetSearch())),
+    "shared/sum": (SharedVariance(), RowSum()),
+    "shared/maxdiv": (SharedVariance(), MaxDiversityShare(program=ConvexProgram())),
 }
+ARMS = {f"{c}/{k}": Redundancy(common=common, reading=reading, count=count)
+        for c, common in COMMONS.items() for k, (reading, count) in COUNTS.items()}
+"""`loo/positive/sum` is `MEMBER_SUM`."""
 
 
 def _weights(rng: np.random.Generator, F: int, N: int) -> np.ndarray:
@@ -54,14 +61,13 @@ def ladder(seed: int) -> dict[str, dict[str, float]]:
     disc = rng.normal(size=(F, N, C))
     w = _weights(rng, F, N)
     out: dict[str, dict[str, float]] = {}
+    rungs = {f"k{k}": (np.concatenate([disc, np.repeat(disc[:1], k, axis=0)]),
+                       np.concatenate([w, np.repeat(w[:1], k, axis=0)])) for k in range(4)}
+    rungs["flip"] = (np.concatenate([disc, -disc[:1]]), np.concatenate([w, w[:1]]))
     for name, arm in ARMS.items():
-        base = None
-        for k in range(4):
-            d = np.concatenate([disc, np.repeat(disc[:1], k, axis=0)])
-            wk = np.concatenate([w, np.repeat(w[:1], k, axis=0)])
-            conf = float((wk / estimate_multiplicity(d, wk, redundancy=arm)[:, None]).sum(0).mean())
-            base = conf if base is None else base
-            out.setdefault(name, {})[f"k{k}"] = conf / base
+        conf = {rung: float((wk / estimate_multiplicity(d, wk, redundancy=arm)[:, None]).sum(0).mean())
+                for rung, (d, wk) in rungs.items()}
+        out[name] = {rung: c / conf["k0"] for rung, c in conf.items() if rung != "k0"}
     return out
 
 
@@ -74,7 +80,8 @@ def monotone(seed: int) -> dict[str, dict[str, float]]:
     x = load @ factors + rng.normal(size=(F, cells))
     K = np.corrcoef(x)
     out: dict[str, dict[str, float]] = {}
-    for name, arm in ARMS.items():
+    for name, (reading, count) in COUNTS.items():
+        arm = Redundancy(common=LeaveOneOutMean(), reading=reading, count=count)
         counts = [float((1.0 / arm.multiplicity_of(K[:m, :m])).sum()) for m in range(1, F + 1)]
         falls = [max(a - b, 0.0) for a, b in zip(counts, counts[1:])]
         out[name] = {"falls": float(sum(f > 1e-9 for f in falls)), "worst_fall": max(falls), "final": counts[-1]}

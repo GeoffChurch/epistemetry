@@ -12,6 +12,8 @@ import pytest
 from epistemetry.panel import Consensus, Opinion, consensus_anomaly, consensus_readout, merge, verdict
 from epistemetry.panel.redundancy import (
     MEMBER_SUM,
+    LeaveOneOutMean,
+    MultiplicityWeightedMean,
     MaxDiversityShare,
     PositivePart,
     Redundancy,
@@ -31,8 +33,16 @@ from epistemetry.panel.redundancy import (
 from epistemetry.stats.diversity import ConvexProgram, SubsetSearch
 from tests.panel_readouts import R2_RAW_MEDIAN, RAW_MEDIAN
 
-CLIPPED_DIVERSITY = Redundancy(reading=PositivePart(), count=MaxDiversityShare(program=SubsetSearch()))
-SHARED_DIVERSITY = Redundancy(reading=SharedVariance(), count=MaxDiversityShare(program=ConvexProgram()))
+
+def _loo(values: np.ndarray, weights: np.ndarray) -> np.ndarray:
+    """The plain leave-one-out residual, `LeaveOneOutMean`'s."""
+    return common_factor_residual(values, weights, shares=np.ones(len(values)))
+
+
+CLIPPED_DIVERSITY = Redundancy(common=LeaveOneOutMean(), reading=PositivePart(),
+                               count=MaxDiversityShare(program=SubsetSearch()))
+SHARED_DIVERSITY = Redundancy(common=LeaveOneOutMean(), reading=SharedVariance(),
+                              count=MaxDiversityShare(program=ConvexProgram()))
 
 
 def _indep(F, N, C, seed=0):
@@ -105,7 +115,7 @@ def test_residual_correlation_of_independent_frames_reads_near_zero():
     independent -- and specifically must NOT pick up the -1/(F-1) = -0.077 artifact that centering
     frames against each other would induce. This is what the leave-one-out regressor buys."""
     F, N, C = 14, 20, 60
-    K = frame_gram(common_factor_residual(_indep(F, N, C), _w(F, N)), _w(F, N))
+    K = frame_gram(_loo(_indep(F, N, C), _w(F, N)), _w(F, N))
     off = (K.sum() - np.trace(K)) / (F * (F - 1))
     assert abs(off) < 0.02, f"residual off-diagonal {off:+.4f} should sit near 0, not -1/(F-1)"
 
@@ -151,12 +161,12 @@ def test_inserting_a_duplicate_does_not_move_n_eff_on_average():
     deltas = []
     for seed in range(6):
         vals = _indep(F, N, C, seed=seed)
-        base = n_eff_members(frame_gram(common_factor_residual(vals, _w(F, N)), _w(F, N)), redundancy=MEMBER_SUM)
+        base = n_eff_members(frame_gram(_loo(vals, _w(F, N)), _w(F, N)), redundancy=MEMBER_SUM)
         for f in range(F):
             grown = np.concatenate([vals, vals[f : f + 1]], axis=0)
             wg = _w(F + 1, N)
             deltas.append(
-                n_eff_members(frame_gram(common_factor_residual(grown, wg), wg), redundancy=MEMBER_SUM) - base
+                n_eff_members(frame_gram(_loo(grown, wg), wg), redundancy=MEMBER_SUM) - base
             )
     mean = float(np.mean(deltas))
     assert abs(mean) < 0.15, f"mean delta {mean:+.3f} -- duplication-insertion has become biased"
@@ -175,7 +185,7 @@ def test_the_positive_parts_null_excess_matches_its_closed_form_on_independent_f
         for seed in range(8):
             vals = _indep(F, 1, cells, seed=seed)
             w = np.ones((F, 1))
-            got.append(n_eff_members(frame_gram(common_factor_residual(vals, w), w), redundancy=MEMBER_SUM))
+            got.append(n_eff_members(frame_gram(_loo(vals, w), w), redundancy=MEMBER_SUM))
         predicted = F / (1.0 + (F - 1) * PositivePart().null_excess(cells))
         rel = abs(predicted - float(np.mean(got))) / float(np.mean(got))
         assert rel < 0.05, f"F={F} cells={cells}: predicted {predicted:.3f} vs {np.mean(got):.3f}"
@@ -205,7 +215,7 @@ def test_estimate_multiplicity_is_the_composed_production_path():
     F, N, C = 6, 3, 40
     vals, w = _indep(F, N, C), _w(F, N)
     expected = debias_multiplicity(
-        MEMBER_SUM.multiplicity_of(frame_gram(common_factor_residual(vals, w), w)), N * C, reading=PositivePart())
+        MEMBER_SUM.multiplicity_of(frame_gram(_loo(vals, w), w)), N * C, reading=PositivePart())
     np.testing.assert_allclose(estimate_multiplicity(vals, w, redundancy=MEMBER_SUM), expected, rtol=0, atol=0)
 
 
@@ -215,7 +225,7 @@ def test_residual_keeps_a_duplicate_pair_visible():
     F, N, C = 8, 5, 40
     vals = _indep(F, N, C)
     vals[-1] = vals[0]                              # an exact duplicate of frame 0
-    K = frame_gram(common_factor_residual(vals, _w(F, N)), _w(F, N))
+    K = frame_gram(_loo(vals, _w(F, N)), _w(F, N))
     assert K[0, -1] > 0.95
 
 
@@ -232,7 +242,7 @@ def test_common_factor_residual_is_a_no_op_below_three_frames(F):
     shared component; with one there is nothing to correlate. Documented as a pass-through, and
     pinned so it cannot become a silent reshape."""
     vals = _indep(F, 3, 10)
-    np.testing.assert_array_equal(common_factor_residual(vals, _w(F, 3)), vals)
+    np.testing.assert_array_equal(_loo(vals, _w(F, 3)), vals)
 
 
 # =================================================================================================
@@ -311,7 +321,7 @@ def test_estimated_multiplicity_barely_discounts_independent_frames():
     finite-sample bias, not a structural discount."""
     F, N, C = 12, 10, 1000
     vals, w = _indep(F, N, C, seed=5), _w(F, N)
-    r = MEMBER_SUM.multiplicity_of(frame_gram(common_factor_residual(vals, w), w))
+    r = MEMBER_SUM.multiplicity_of(frame_gram(_loo(vals, w), w))
     op = Opinion.from_fiber(list(vals), w, multiplicity=r)
     ratio = float(np.mean(consensus_readout(op, readout=RAW_MEDIAN).confidence) / np.mean(op.sum_w))
     assert ratio > 0.9, f"independent frames discounted to {ratio:.3f} of Σw"
@@ -452,7 +462,8 @@ def test_maximum_diversity_counts_identity_duplicates_and_equicorrelation_as_the
     assert n_eff_members(dup, redundancy=redundancy) == pytest.approx(3.0, rel=1e-6)
     equi = np.full((5, 5), 0.3) + 0.7 * np.eye(5)
     np.testing.assert_allclose(redundancy.multiplicity_of(equi),
-                               Redundancy(reading=redundancy.reading, count=RowSum()).multiplicity_of(equi), rtol=1e-6)
+                               Redundancy(common=LeaveOneOutMean(), reading=redundancy.reading,
+                                          count=RowSum()).multiplicity_of(equi), rtol=1e-6)
     np.testing.assert_allclose(redundancy.multiplicity_of(np.eye(4)), np.ones(4), rtol=1e-9)
 
 
@@ -478,8 +489,9 @@ def test_the_shared_variance_null_excess_matches_independent_frames():
     for seed in range(30):
         vals = _indep(F, N, C, seed=seed)
         w = _w(F, N, seed=seed + 100)
-        got.append(n_eff_members(frame_gram(common_factor_residual(vals, w), w),
-                                 redundancy=Redundancy(reading=SharedVariance(), count=RowSum())))
+        got.append(n_eff_members(frame_gram(_loo(vals, w), w),
+                                 redundancy=Redundancy(common=LeaveOneOutMean(), reading=SharedVariance(),
+                                                       count=RowSum())))
     predicted = F / (1.0 + (F - 1) * SharedVariance().null_excess(N * C))
     assert np.mean(got) == pytest.approx(predicted, rel=0.01)
 
@@ -487,4 +499,70 @@ def test_the_shared_variance_null_excess_matches_independent_frames():
 def test_the_convex_program_refuses_the_positive_part_where_it_is_not_psd():
     K = np.array([[1.0, 0.9, -0.2], [0.9, 1.0, 0.9], [-0.2, 0.9, 1.0]])
     with pytest.raises(ValueError, match="positive semidefinite"):
-        Redundancy(reading=PositivePart(), count=MaxDiversityShare(program=ConvexProgram())).multiplicity_of(K)
+        Redundancy(common=LeaveOneOutMean(), reading=PositivePart(),
+                   count=MaxDiversityShare(program=ConvexProgram())).multiplicity_of(K)
+
+
+# ---- the common component: what each frame is regressed on ---------------------------------------------------------
+
+WEIGHTED_SHARED = Redundancy(common=MultiplicityWeightedMean(rounds=3), reading=SharedVariance(), count=RowSum())
+LOO_SHARED = Redundancy(common=LeaveOneOutMean(), reading=SharedVariance(), count=RowSum())
+
+
+def test_unit_shares_are_the_plain_leave_one_out_mean() -> None:
+    """Shares scale together without changing any regressor."""
+    rng = np.random.default_rng(30)
+    vals, w = rng.normal(size=(5, 4, 6)), np.abs(rng.normal(size=(5, 4))) + 0.5
+    np.testing.assert_allclose(common_factor_residual(vals, w, shares=np.full(5, 0.3)), _loo(vals, w), atol=1e-12)
+
+
+def test_a_frame_with_share_zero_leaves_every_other_regressor() -> None:
+    """Frame 4 at share 0 is in nobody's regressor: the others' residuals are those of the panel without it."""
+    rng = np.random.default_rng(31)
+    vals, w = rng.normal(size=(5, 4, 6)), np.abs(rng.normal(size=(5, 4))) + 0.5
+    got = common_factor_residual(vals, w, shares=np.array([1.0, 1.0, 1.0, 1.0, 0.0]))
+    np.testing.assert_allclose(got[:4], _loo(vals[:4], w), atol=1e-12)
+
+
+def test_a_frame_whose_others_all_have_share_zero_keeps_its_centered_values() -> None:
+    rng = np.random.default_rng(32)
+    vals, w = rng.normal(size=(3, 4, 6)), np.abs(rng.normal(size=(3, 4))) + 0.5
+    got = common_factor_residual(vals, w, shares=np.array([1.0, 0.0, 0.0]))
+    cw = np.repeat(w.sum(0), 6)
+    x = vals[0].reshape(-1)
+    np.testing.assert_allclose(got[0].reshape(-1), x - (x * cw).sum() / (cw.sum() + 1e-12), atol=1e-12)
+
+
+@pytest.mark.parametrize("bad", [np.ones(4), np.array([1.0, -1.0, 1.0, 1.0, 1.0]), np.array([1.0, np.inf, 1, 1, 1])])
+def test_shares_are_one_finite_nonnegative_number_per_frame(bad: np.ndarray) -> None:
+    rng = np.random.default_rng(33)
+    with pytest.raises(ValueError, match="shares"):
+        common_factor_residual(rng.normal(size=(5, 4, 6)), np.ones((5, 4)), shares=bad)
+
+
+def test_weighting_the_regressor_by_multiplicity_keeps_copies_from_reading_as_redundancy() -> None:
+    """Three copies of one of six independent frames: in the plain mean they dominate every other frame's regressor,
+    the others' residuals anti-correlate with them, and the squared reading counts that as redundancy."""
+    rng = np.random.default_rng(34)
+    F, N, C = 6, 10, 10
+    loo, weighted = [], []
+    for _ in range(10):
+        d, w = rng.normal(size=(F, N, C)), np.abs(rng.normal(size=(F, N))) + 0.5
+        dk, wk = np.concatenate([d, np.repeat(d[:1], 3, 0)]), np.concatenate([w, np.repeat(w[:1], 3, 0)])
+        for out, arm in ((loo, LOO_SHARED), (weighted, WEIGHTED_SHARED)):
+            base = (w / estimate_multiplicity(d, w, redundancy=arm)[:, None]).sum(0).mean()
+            out.append((wk / estimate_multiplicity(dk, wk, redundancy=arm)[:, None]).sum(0).mean() / base)
+    assert np.mean(loo) < 0.8 and np.mean(weighted) > 0.9
+
+
+def test_the_weighted_regressor_leaves_independent_frames_independent() -> None:
+    rng = np.random.default_rng(35)
+    F, N, C = 8, 10, 30
+    d, w = rng.normal(size=(F, N, C)), np.abs(rng.normal(size=(F, N))) + 0.5
+    r = estimate_multiplicity(d, w, redundancy=WEIGHTED_SHARED)
+    assert (1.0 / r).sum() > 0.97 * F
+
+
+def test_the_weighted_regressor_needs_a_round() -> None:
+    with pytest.raises(ValueError, match="rounds"):
+        MultiplicityWeightedMean(rounds=0)

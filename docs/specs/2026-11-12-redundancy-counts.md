@@ -67,3 +67,57 @@ Its null is lower at F = 14 and 150 cells (0.961 against 0.971, about two standa
 **Not yet measured, and needed before any default moves:** the validity gate and the calibration slope, which need a real panel (the pinned 14-embedder grid the member sum was validated on), and the composition precision (±0.5 members for the member sum).
 The gate is a property of $K$ before any reading, so it cannot change; the calibration slope can.
 `MEMBER_SUM` stays the only preset until then.
+
+## The common component, and what a negative correlation means (2026-11-12, second pass)
+
+A proposal from a consuming project held that the residual step induces about $-1/(F-1)$ between independent frames and that the clip's job was to discard it.
+It does not: the leave-one-out regressor exists to avoid that artefact (`common_factor_residual`'s docstring measured $-0.0003$), and the null above reads independent frames as independent.
+The anti-correlation the ladder exposed is specific to duplication: copies of one frame dominate every other frame's leave-one-out mean.
+
+Three questions followed, each answered by measurement or by derivation.
+
+**Orientation is a dead end.**
+A sign-flipped copy of a frame residualizes to a correlation of $-1$ with it, because the regression fits each frame's slope, so flipping each residual by the sign of its slope looked like the fix.
+On the battery it made things worse: three copies' confidence fell from 1.03 to 0.78 under the positive part and the null fell from 0.974 to 0.961 at F = 14, 150 cells.
+An independent frame's slope is near zero, its sign is noise, and that noise is correlated with the very residual correlations being read.
+
+**|ρ| is dominated by ρ².**
+Both read a negative correlation as redundancy, but on every cell of the battery, under either common component, |ρ| is worse: a null of 0.964 against 0.993 at F = 14, 150 cells, three copies at 0.545 against 0.713 (plain mean) and 0.835 against 0.936 (weighted), a flipped twin at 0.922 against 1.012.
+It was never added.
+
+**Whether anti-correlated frames are worth more than two depends on the location, so it is not a free reading.**
+With error correlation $\rho$ between one pair and the rest independent, a weighted mean's effective number is exactly $F^2 / \mathbf 1^\top R \mathbf 1$ (simulated to two decimals), which exceeds F when $\rho < 0$.
+The panel's default location is `LowerMedian`, and a median gains much less from cancelling errors: at F = 5 and $\rho = -0.9$ the mean's effective number is 1.57 times that of independent frames and the median's 1.17 times; on the positive side the two shrink in the same proportion (0.73 at $\rho = 0.9$).
+Counting cancelling errors needs a multiplicity below 1, which `Opinion` refuses (a frame duplicates itself), and under the mean the exact count is per cell, $(\sum w)^2 / \sqrt w^\top R \sqrt w$, not per frame.
+Not built: whether it would matter depends on how much genuine anti-correlation a real panel's residuals hold beyond noise, which is the first thing to measure on one.
+
+**The multiplicity-weighted regressor.**
+`MultiplicityWeightedMean(rounds)` weights each other frame by $1/r$ in a frame's regressor, iterated from the plain mean, so k copies weigh as one frame.
+It is a third Strategy of `Redundancy`, `common`, beside the reading and the count; `MEMBER_SUM` keeps `LeaveOneOutMean`.
+
+`experiments/redundancy_counts.py --seeds 40 --workers 24`, the ladder with a sign-flipped copy added ("flip"; 1 is right):
+
+| arm | null F14/150 | k1 | k2 | k3 | flip |
+|---|---|---|---|---|---|
+| loo/positive/sum (`MEMBER_SUM`) | 0.971 ± 0.004 | 1.012 ± 0.001 | 1.011 ± 0.001 | 1.011 ± 0.001 | 0.814 ± 0.003 |
+| loo/positive/maxdiv | 0.961 ± 0.004 | 1.005 ± 0.001 | 1.006 ± 0.001 | 1.013 ± 0.002 | 0.862 ± 0.003 |
+| loo/shared/sum | 0.992 ± 0.001 | 0.938 ± 0.001 | 0.808 ± 0.001 | 0.701 ± 0.002 | 0.992 ± 0.001 |
+| loo/shared/maxdiv | 0.992 ± 0.001 | 0.951 ± 0.001 | 0.888 ± 0.002 | 0.857 ± 0.002 | 0.998 ± 0.001 |
+| weighted/positive/sum | 0.969 ± 0.004 | 1.013 ± 0.001 | 1.012 ± 0.001 | 1.012 ± 0.002 | 0.875 ± 0.003 |
+| weighted/positive/maxdiv | 0.960 ± 0.004 | 1.010 ± 0.001 | 1.017 ± 0.001 | 1.019 ± 0.001 | 1.063 ± 0.004 |
+| weighted/shared/sum | 0.992 ± 0.001 | 0.983 ± 0.000 | 0.958 ± 0.001 | 0.931 ± 0.001 | 0.998 ± 0.001 |
+| weighted/shared/maxdiv | 0.992 ± 0.001 | 0.988 ± 0.000 | 0.980 ± 0.000 | 0.976 ± 0.000 | 1.002 ± 0.000 |
+
+The other null cells change by at most 0.002 between common components.
+
+**`MEMBER_SUM` fails a flipped twin.**
+A negated copy of one of six frames cuts its confidence to 0.81 of the panel without it, where a copy should change nothing.
+The twin dominates the original's regressor, the original's residual takes on the other frames, and the positive part reads that as redundancy among everyone; the clip then counts the twin itself as independent.
+Weighting the regressor moves it to 0.875; reading the square instead fixes it under either common component.
+
+**The weighted regressor with the squared reading and maximum diversity is the candidate.**
+Best null in every cell, never falls as a panel grows, a flipped twin at 1.002, and copies within 2.4% of flat (0.976 at three).
+`MEMBER_SUM` keeps the flatter copies ladder (1.1% over); they are on the frontier together.
+On the battery, `loo/shared/*` is beaten by `weighted/shared/*` in every cell but costs four residual passes to its one, so both stay.
+
+**Before any of it becomes a preset or default,** on the pinned 14-embedder grid: the validity gate (a property of K, which the common component changes, so it must be rerun for `MultiplicityWeightedMean`), the calibration slope of each candidate, and the mass of negative residual correlation beyond the null, which decides whether a location-derived count for cancelling errors is worth building.

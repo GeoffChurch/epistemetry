@@ -109,6 +109,7 @@ which is the accumulator-type-is-the-retention-policy rule doing its job rather 
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -146,14 +147,16 @@ def frame_gram(values: Float[np.ndarray, "F N C"],
     return cov / np.sqrt(np.outer(var, var) + 1e-12)
 
 
-def common_factor_residual(values: Float[np.ndarray, "F N C"],
-                            weights: Float[np.ndarray, "F N"]) -> Float[np.ndarray, "F N C"]:
+def common_factor_residual(values: Float[np.ndarray, "F N C"], weights: Float[np.ndarray, "F N"], *,
+                           shares: Float[np.ndarray, "F"]) -> Float[np.ndarray, "F N C"]:
     """Remove from each frame the part explained by the OTHER frames' common component.
 
-    `values` (F,N,C) -> residual (F,N,C). For frame f the regressor is `mean_{g != f} values[g]`,
-    fitted as a weighted least-squares line (intercept and slope) over cells with the same per-cell
-    weight `frame_gram` uses -- so a residual correlation is comparable to a raw one entry for
-    entry, differing only in what was projected out.
+    `values` (F,N,C) -> residual (F,N,C). For frame f the regressor is the `shares`-weighted mean of the other frames,
+    `sum_{g != f} shares[g] values[g] / sum_{g != f} shares[g]` (all ones: their plain mean), fitted as a weighted
+    least-squares line (intercept and slope) over cells with the same per-cell weight `frame_gram` uses -- so a
+    residual correlation is comparable to a raw one entry for entry, differing only in what was projected out. A frame
+    whose others all have share 0 (every one of them accounted for by it, `MaxDiversityShare`) has no regressor, and
+    its residual is its centered values. `CommonComponent` chooses the shares.
 
     LEAVE-ONE-OUT matters twice. A frame included in its own regressor partly predicts itself,
     inflating its loading and over-removing the idiosyncratic structure this is trying to KEEP.
@@ -169,18 +172,24 @@ def common_factor_residual(values: Float[np.ndarray, "F N C"],
         # to correlate. Return the values unchanged and let n_eff_members read the raw correlation
         # -- at F<3 there is no block structure for the residual to isolate anyway.
         return values.astype(float)
+    a = np.asarray(shares, dtype=float)
+    if a.shape != (F,) or not np.all(np.isfinite(a)) or (a < 0).any():
+        raise ValueError(f"shares must be (F,)=({F},) finite and nonnegative, got {a}")
     X = values.reshape(F, N * C).astype(float)
     w = np.repeat(np.clip(weights.sum(0), 0.0, None), C)
     ws = w.sum() + 1e-12
-    total = X.sum(0)
+    total = (a[:, None] * X).sum(0)
     out = np.empty_like(X)
     for f in range(F):
-        common = (total - X[f]) / (F - 1)
+        others = a.sum() - a[f]
+        xc = X[f] - (X[f] * w).sum() / ws
+        if others <= 0:
+            out[f] = xc
+            continue
+        common = (total - a[f] * X[f]) / others
         cm = (common * w).sum() / ws
         cc = common - cm
         vcc = (w * cc * cc).sum() / ws + 1e-12
-        xm = (X[f] * w).sum() / ws
-        xc = X[f] - xm
         b = (w * xc * cc).sum() / ws / vcc
         out[f] = xc - b * cc
     return out.reshape(F, N, C)
@@ -303,13 +312,61 @@ def debias_multiplicity(r: Float[np.ndarray, "F"], cells: int, *,
     return 1.0 + np.maximum(r - 1.0 - (r.shape[0] - 1) * reading.null_excess(cells), 0.0)
 
 
+class CommonComponent(Protocol):
+    """What each frame's common component is regressed on (`common_factor_residual`'s shares), given `counted`: the
+    composition's debiased multiplicity of a residual correlation K."""
+
+    def residual(self, values: Float[np.ndarray, "F N C"], weights: Float[np.ndarray, "F N"], *,
+                 counted: Callable[[Float[np.ndarray, "F F"]], Float[np.ndarray, "F"]]
+                 ) -> Float[np.ndarray, "F N C"]:
+        ...
+
+
+@dataclass(frozen=True, kw_only=True)
+class LeaveOneOutMean:
+    """The plain mean of the other frames, every share 1: the validated regressor (this module's docstring, fix 1).
+    Copies of one frame dominate every other frame's regressor, so the others' residuals anti-correlate with the
+    copies (-0.36 at three copies of one of six independent frames), which `PositivePart` discards and
+    `SharedVariance` reads as redundancy."""
+
+    def residual(self, values: Float[np.ndarray, "F N C"], weights: Float[np.ndarray, "F N"], *,
+                 counted: Callable[[Float[np.ndarray, "F F"]], Float[np.ndarray, "F"]]
+                 ) -> Float[np.ndarray, "F N C"]:
+        return common_factor_residual(values, weights, shares=np.ones(np.shape(values)[0]))
+
+
+@dataclass(frozen=True, kw_only=True)
+class MultiplicityWeightedMean:
+    """The other frames weighted by 1 / their multiplicity, so k copies of a frame weigh as much in a regressor as one
+    frame does: from the plain mean, `rounds` times, the shares become 1 / `counted` of the residuals' correlation.
+    On the synthetic battery it converged in three rounds (eight read the same to three decimals), and with
+    `SharedVariance` it lifted three copies' confidence from 0.71 to 0.94 of a panel without them
+    (docs/specs/2026-11-12-redundancy-counts.md); the validity gate, a property of K, has not been rerun on it."""
+
+    rounds: int
+
+    def __post_init__(self) -> None:
+        if self.rounds < 1:
+            raise ValueError(f"rounds must be at least 1 (0 is LeaveOneOutMean), got {self.rounds}")
+
+    def residual(self, values: Float[np.ndarray, "F N C"], weights: Float[np.ndarray, "F N"], *,
+                 counted: Callable[[Float[np.ndarray, "F F"]], Float[np.ndarray, "F"]]
+                 ) -> Float[np.ndarray, "F N C"]:
+        shares = np.ones(np.shape(values)[0])
+        for _ in range(self.rounds):
+            shares = 1.0 / counted(frame_gram(common_factor_residual(values, weights, shares=shares), weights))
+        return common_factor_residual(values, weights, shares=shares)
+
+
 @dataclass(frozen=True, kw_only=True)
 class Redundancy:
-    """How a panel's residual frame-frame correlation becomes each frame's multiplicity: a `CorrelationReading` and a
-    `MemberCount` over it, debiased for the reading's null excess. The composition is the validated object (the
-    validity gate is a property of K, before either; the duplication ladder and the calibration are properties of the
-    whole), so it is stated whole: `MEMBER_SUM` is the validated one."""
+    """How a panel's frames become each frame's multiplicity: a `CommonComponent` removed from each frame, a
+    `CorrelationReading` of the residuals' correlation and a `MemberCount` over it, debiased for the reading's null
+    excess. The composition is the validated object (the validity gate is a property of K, so of the common
+    component; the duplication ladder and the calibration are properties of the whole), so it is stated whole:
+    `MEMBER_SUM` is the validated one."""
 
+    common: CommonComponent
     reading: CorrelationReading
     count: MemberCount
 
@@ -318,7 +375,7 @@ class Redundancy:
         return self.count.multiplicity(self.reading.similarity(K))
 
 
-MEMBER_SUM = Redundancy(reading=PositivePart(), count=RowSum())
+MEMBER_SUM = Redundancy(common=LeaveOneOutMean(), reading=PositivePart(), count=RowSum())
 """The validated composition (this module's docstring): positive-part correlations, summed per frame. Its effective
 count can fall when a frame is added (`RowSum`)."""
 
@@ -333,8 +390,11 @@ def estimate_multiplicity(discrepancy: Float[np.ndarray, "F N C"],
     residual K, the duplication ladder on `sum_i 1/r_i` of it, and the debias on top of both. A
     caller assembling its own chain can silently get a combination nothing validated."""
     F, N, C = np.asarray(discrepancy).shape
-    K = frame_gram(common_factor_residual(discrepancy, weights), weights)
-    return debias_multiplicity(redundancy.multiplicity_of(K), N * C, reading=redundancy.reading)
+
+    def counted(K: Float[np.ndarray, "F F"]) -> Float[np.ndarray, "F"]:
+        return debias_multiplicity(redundancy.multiplicity_of(K), N * C, reading=redundancy.reading)
+
+    return counted(frame_gram(redundancy.common.residual(discrepancy, weights, counted=counted), weights))
 
 
 class FrameCounting(Protocol):
