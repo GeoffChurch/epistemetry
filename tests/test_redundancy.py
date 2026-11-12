@@ -11,20 +11,28 @@ import pytest
 
 from epistemetry.panel import Consensus, Opinion, consensus_anomaly, consensus_readout, merge, verdict
 from epistemetry.panel.redundancy import (
+    MEMBER_SUM,
+    MaxDiversityShare,
+    PositivePart,
+    Redundancy,
+    RowSum,
+    SharedVariance,
     DeclaredMultiplicity,
     EstimatedMultiplicity,
     IndependentFrames,
-    clip_bias,
     debias_multiplicity,
     estimate_multiplicity,
     common_factor_residual,
     effective_frames,
     effective_weight,
     frame_gram,
-    frame_multiplicity,
     n_eff_members,
 )
+from epistemetry.stats.diversity import ConvexProgram, SubsetSearch
 from tests.panel_readouts import R2_RAW_MEDIAN, RAW_MEDIAN
+
+CLIPPED_DIVERSITY = Redundancy(reading=PositivePart(), count=MaxDiversityShare(program=SubsetSearch()))
+SHARED_DIVERSITY = Redundancy(reading=SharedVariance(), count=MaxDiversityShare(program=ConvexProgram()))
 
 
 def _indep(F, N, C, seed=0):
@@ -43,13 +51,13 @@ def _w(F, N, seed=1):
 @pytest.mark.parametrize("F", [1, 2, 3, 7, 14])
 def test_n_eff_of_identity_is_the_full_count(F):
     """Mutually uncorrelated frames: every r_i is its own self-similarity, so n_eff == F exactly."""
-    assert n_eff_members(np.eye(F)) == pytest.approx(F)
+    assert n_eff_members(np.eye(F), redundancy=MEMBER_SUM) == pytest.approx(F)
 
 
 @pytest.mark.parametrize("F", [2, 3, 7, 14])
 def test_n_eff_of_all_ones_is_one(F):
     """F copies of one frame are one frame: each r_i is F, so n_eff == F * (1/F) == 1."""
-    assert n_eff_members(np.ones((F, F))) == pytest.approx(1.0)
+    assert n_eff_members(np.ones((F, F)), redundancy=MEMBER_SUM) == pytest.approx(1.0)
 
 
 @pytest.mark.parametrize("k", [0, 1, 2, 3, 5, 9])
@@ -64,14 +72,14 @@ def test_n_eff_counts_a_duplicated_block_once(k):
     for a in blk:
         for b in blk:
             K[a, b] = 1.0
-    assert n_eff_members(K) == pytest.approx(14.0)
+    assert n_eff_members(K, redundancy=MEMBER_SUM) == pytest.approx(14.0)
 
 
 def test_n_eff_ignores_anticorrelation_rather_than_crediting_it():
     """Only the POSITIVE part of K counts as duplication -- an anti-correlated pair is diversity,
     and must not cut anyone's multiplicity below their own self-similarity."""
     K = np.array([[1.0, -0.9], [-0.9, 1.0]])
-    assert n_eff_members(K) == pytest.approx(2.0)
+    assert n_eff_members(K, redundancy=MEMBER_SUM) == pytest.approx(2.0)
 
 
 def test_n_eff_stays_within_one_and_F_on_a_degenerate_frame():
@@ -83,7 +91,7 @@ def test_n_eff_stays_within_one_and_F_on_a_degenerate_frame():
     vals[2] = 7.0                                   # a constant frame: zero weighted variance
     K = frame_gram(vals, _w(F, N))
     assert K[2, 2] < 0.5                            # the degenerate diagonal this guards
-    n_eff = n_eff_members(K)
+    n_eff = n_eff_members(K, redundancy=MEMBER_SUM)
     assert 1.0 <= n_eff <= F
 
 
@@ -117,7 +125,7 @@ def test_n_eff_of_independent_frames_approaches_F_as_cells_grow(cells, floor):
     it did not, and leaving them loose would have let the correction silently regress: the
     uncorrected estimator clears 0.85 at 1000 cells comfortably."""
     F, N = 14, 10
-    frac = effective_frames(_indep(F, N, cells // N), _w(F, N)) / F
+    frac = effective_frames(_indep(F, N, cells // N), _w(F, N), redundancy=MEMBER_SUM) / F
     assert floor < frac <= 1.0, f"{cells} cells: n_eff/F = {frac:.3f}"
 
 
@@ -143,32 +151,32 @@ def test_inserting_a_duplicate_does_not_move_n_eff_on_average():
     deltas = []
     for seed in range(6):
         vals = _indep(F, N, C, seed=seed)
-        base = n_eff_members(frame_gram(common_factor_residual(vals, _w(F, N)), _w(F, N)))
+        base = n_eff_members(frame_gram(common_factor_residual(vals, _w(F, N)), _w(F, N)), redundancy=MEMBER_SUM)
         for f in range(F):
             grown = np.concatenate([vals, vals[f : f + 1]], axis=0)
             wg = _w(F + 1, N)
             deltas.append(
-                n_eff_members(frame_gram(common_factor_residual(grown, wg), wg)) - base
+                n_eff_members(frame_gram(common_factor_residual(grown, wg), wg), redundancy=MEMBER_SUM) - base
             )
     mean = float(np.mean(deltas))
     assert abs(mean) < 0.15, f"mean delta {mean:+.3f} -- duplication-insertion has become biased"
 
 
-def test_clip_bias_matches_its_closed_form_on_independent_frames():
-    """`clip_bias` is DERIVED, so this checks the derivation against the thing it models rather
+def test_the_positive_parts_null_excess_matches_its_closed_form_on_independent_frames():
+    """`PositivePart.null_excess` is DERIVED, so this checks the derivation against the thing it models rather
     than against a recorded constant.
 
-    Independent frames' sample correlations are ~N(0, 1/cells) and `frame_multiplicity` keeps only
+    Independent frames' sample correlations are ~N(0, 1/cells) and `PositivePart` keeps only
     the positive half, so each of the F-1 off-diagonal terms contributes E[max(X,0)] =
-    sigma/sqrt(2*pi). The predicted n_eff is therefore F / (1 + clip_bias(F, cells)), and the
+    sigma/sqrt(2*pi). The predicted n_eff is therefore F / (1 + (F-1) * null_excess(cells)), and the
     measured value should track it within a few percent."""
     for F, cells in ((5, 400), (14, 400), (14, 4000)):
         got = []
         for seed in range(8):
             vals = _indep(F, 1, cells, seed=seed)
             w = np.ones((F, 1))
-            got.append(n_eff_members(frame_gram(common_factor_residual(vals, w), w)))
-        predicted = F / (1.0 + clip_bias(F, cells))
+            got.append(n_eff_members(frame_gram(common_factor_residual(vals, w), w), redundancy=MEMBER_SUM))
+        predicted = F / (1.0 + (F - 1) * PositivePart().null_excess(cells))
         rel = abs(predicted - float(np.mean(got))) / float(np.mean(got))
         assert rel < 0.05, f"F={F} cells={cells}: predicted {predicted:.3f} vs {np.mean(got):.3f}"
 
@@ -178,17 +186,17 @@ def test_debias_can_only_reduce_a_discount_never_invent_one():
     must never push `r` below 1 (which would read as super-independence and INFLATE confidence past
     Sigma w), and must never raise `r`."""
     r = np.array([1.0, 1.05, 2.0, 5.0])
-    out = debias_multiplicity(r, cells=100)
+    out = debias_multiplicity(r, 100, reading=PositivePart())
     assert (out >= 1.0).all(), "a multiplicity below 1 would invent independence"
     assert (out <= r + 1e-12).all(), "the debias must not raise a multiplicity"
     # The reduction is bounded by the noise estimate itself -- the exact property, rather than an
     # approximate identity at large `cells` (an earlier version asserted rtol=1e-6 at cells=1e12,
     # where the residual bias is 1.2e-6 and so just exceeded its own tolerance).
     for cells in (100, 10**4, 10**8):
-        out = debias_multiplicity(r, cells=cells)
-        assert ((r - out) <= clip_bias(4, cells) + 1e-12).all()
+        out = debias_multiplicity(r, cells, reading=PositivePart())
+        assert ((r - out) <= 3 * PositivePart().null_excess(cells) + 1e-12).all()
     # and it vanishes as the cell count grows, which is what makes it a finite-sample correction
-    assert clip_bias(4, 10**8) < clip_bias(4, 10**4) < clip_bias(4, 100)
+    assert PositivePart().null_excess(10**8) < PositivePart().null_excess(10**4) < PositivePart().null_excess(100)
 
 
 def test_estimate_multiplicity_is_the_composed_production_path():
@@ -197,8 +205,8 @@ def test_estimate_multiplicity_is_the_composed_production_path():
     F, N, C = 6, 3, 40
     vals, w = _indep(F, N, C), _w(F, N)
     expected = debias_multiplicity(
-        frame_multiplicity(frame_gram(common_factor_residual(vals, w), w)), N * C)
-    np.testing.assert_allclose(estimate_multiplicity(vals, w), expected, rtol=0, atol=0)
+        MEMBER_SUM.multiplicity_of(frame_gram(common_factor_residual(vals, w), w)), N * C, reading=PositivePart())
+    np.testing.assert_allclose(estimate_multiplicity(vals, w, redundancy=MEMBER_SUM), expected, rtol=0, atol=0)
 
 
 def test_residual_keeps_a_duplicate_pair_visible():
@@ -289,12 +297,12 @@ def test_injected_confidence_is_the_per_frame_discounted_weight():
     assert (got.confidence <= op.sum_w).all(), "a discount never adds evidence"
 
 
-def test_frame_multiplicity_reads_a_duplicate_block_as_its_size():
+def test_the_member_sum_reads_a_duplicate_block_as_its_size():
     """`r_i` is the quantity the discount divides by, so its meaning is worth pinning directly."""
     F = 5
     K = np.eye(F)
     K[1, 3] = K[3, 1] = 1.0                        # frames 1 and 3 are copies
-    np.testing.assert_allclose(frame_multiplicity(K), [1.0, 2.0, 1.0, 2.0, 1.0])
+    np.testing.assert_allclose(MEMBER_SUM.multiplicity_of(K), [1.0, 2.0, 1.0, 2.0, 1.0])
 
 
 def test_estimated_multiplicity_barely_discounts_independent_frames():
@@ -303,7 +311,7 @@ def test_estimated_multiplicity_barely_discounts_independent_frames():
     finite-sample bias, not a structural discount."""
     F, N, C = 12, 10, 1000
     vals, w = _indep(F, N, C, seed=5), _w(F, N)
-    r = frame_multiplicity(frame_gram(common_factor_residual(vals, w), w))
+    r = MEMBER_SUM.multiplicity_of(frame_gram(common_factor_residual(vals, w), w))
     op = Opinion.from_fiber(list(vals), w, multiplicity=r)
     ratio = float(np.mean(consensus_readout(op, readout=RAW_MEDIAN).confidence) / np.mean(op.sum_w))
     assert ratio > 0.9, f"independent frames discounted to {ratio:.3f} of Σw"
@@ -367,7 +375,7 @@ def test_consensus_anomaly_counts_as_stated():
     declared[[0, F]] = 2.0
 
     plain = consensus_anomaly(scores, nf, reduction=R2_RAW_MEDIAN, counting=IndependentFrames())
-    estimated = consensus_anomaly(scores, nf, reduction=R2_RAW_MEDIAN, counting=EstimatedMultiplicity(discrepancy=disc))
+    estimated = consensus_anomaly(scores, nf, reduction=R2_RAW_MEDIAN, counting=EstimatedMultiplicity(discrepancy=disc, redundancy=MEMBER_SUM))
     stated = consensus_anomaly(scores, nf, reduction=R2_RAW_MEDIAN, counting=DeclaredMultiplicity(r=declared))
 
     assert plain.n_eff == float(F + 1)                    # no discount claimed
@@ -384,7 +392,7 @@ def test_estimated_multiplicity_is_the_production_estimate():
     discrepancies and weights, bit for bit."""
     F, N, C = 5, 3, 40
     disc, w = _indep(F, N, C, seed=7), _w(F, N)
-    np.testing.assert_array_equal(EstimatedMultiplicity(discrepancy=disc).multiplicity(w), estimate_multiplicity(disc, w))
+    np.testing.assert_array_equal(EstimatedMultiplicity(discrepancy=disc, redundancy=MEMBER_SUM).multiplicity(w), estimate_multiplicity(disc, w, redundancy=MEMBER_SUM))
 
 
 def test_a_counting_rejects_a_panel_it_does_not_fit():
@@ -395,7 +403,7 @@ def test_a_counting_rejects_a_panel_it_does_not_fit():
     scores = [rng.normal(size=(N, C)) for _ in range(F)]
     nf = np.abs(rng.normal(size=(F, N))) * 0.2
     with pytest.raises(ValueError, match="must be .F,N,C."):
-        consensus_anomaly(scores, nf, reduction=R2_RAW_MEDIAN, counting=EstimatedMultiplicity(discrepancy=rng.normal(size=(F - 1, N, C))))
+        consensus_anomaly(scores, nf, reduction=R2_RAW_MEDIAN, counting=EstimatedMultiplicity(discrepancy=rng.normal(size=(F - 1, N, C)), redundancy=MEMBER_SUM))
     with pytest.raises(ValueError, match=r"must be \(F,\)"):
         consensus_anomaly(scores, nf, reduction=R2_RAW_MEDIAN, counting=DeclaredMultiplicity(r=np.ones(F + 1)))
 
@@ -411,3 +419,72 @@ def test_the_consensus_aggregator_records_its_counting_on_the_opinion():
     np.testing.assert_array_equal(acc.multiplicity, r)
     assert agg.present(acc) == verdict(acc, readout=RAW_MEDIAN)
     np.testing.assert_allclose(agg.present(acc).confidence, (w / r[:, None]).sum(0), rtol=0, atol=0)
+
+
+# =================================================================================================
+# The count and the reading as Strategies: maximum diversity, and the shared-variance reading
+# =================================================================================================
+
+THIRD_CORRELATED_WITH_TWO = np.array([[1.0, 0.0, 0.5], [0.0, 1.0, 0.5], [0.5, 0.5, 1.0]])
+
+
+def test_the_member_sum_falls_when_a_correlated_frame_joins_and_maximum_diversity_does_not():
+    pair = np.eye(2)
+    assert n_eff_members(pair, redundancy=MEMBER_SUM) == pytest.approx(2.0)
+    assert n_eff_members(THIRD_CORRELATED_WITH_TWO, redundancy=MEMBER_SUM) == pytest.approx(11 / 6)
+    assert n_eff_members(THIRD_CORRELATED_WITH_TWO, redundancy=CLIPPED_DIVERSITY) == pytest.approx(2.0)
+
+
+def test_a_frame_the_others_account_for_has_infinite_multiplicity_and_adds_no_confidence():
+    r = CLIPPED_DIVERSITY.multiplicity_of(THIRD_CORRELATED_WITH_TWO)
+    np.testing.assert_allclose(r, [1.0, 1.0, np.inf])
+    w = np.ones((3, 4))
+    op = Opinion.from_fiber(list(np.zeros((3, 4, 2))), w, multiplicity=r)
+    np.testing.assert_allclose(consensus_readout(op, readout=RAW_MEDIAN).confidence, 2.0)
+
+
+@pytest.mark.parametrize("redundancy", [CLIPPED_DIVERSITY, SHARED_DIVERSITY])
+def test_maximum_diversity_counts_identity_duplicates_and_equicorrelation_as_the_member_sum_does(redundancy):
+    """Where the member sum is right -- independent frames, exact duplicate blocks, equicorrelated frames -- the
+    maximum-diversity share agrees with it per frame, so the same null correction applies to both."""
+    labels = np.array([0, 0, 0, 1, 2, 2])
+    dup = (labels[:, None] == labels[None, :]).astype(float)
+    assert n_eff_members(dup, redundancy=redundancy) == pytest.approx(3.0, rel=1e-6)
+    equi = np.full((5, 5), 0.3) + 0.7 * np.eye(5)
+    np.testing.assert_allclose(redundancy.multiplicity_of(equi),
+                               Redundancy(reading=redundancy.reading, count=RowSum()).multiplicity_of(equi), rtol=1e-6)
+    np.testing.assert_allclose(redundancy.multiplicity_of(np.eye(4)), np.ones(4), rtol=1e-9)
+
+
+def test_maximum_diversity_multiplicities_are_at_least_one_and_count_to_d():
+    rng = np.random.default_rng(3)
+    for _ in range(25):
+        K = np.corrcoef(rng.normal(size=(6, 40)) + rng.normal(size=(1, 40)) * rng.uniform(0, 1.5))
+        r = CLIPPED_DIVERSITY.multiplicity_of(K)
+        assert (r >= 1.0).all()
+        assert (1.0 / r).sum() == pytest.approx(SubsetSearch().maximize(PositivePart().similarity(K)).effective)
+
+
+def test_the_shared_variance_reading_counts_an_anticorrelated_twin_as_a_duplicate():
+    twin = np.array([[1.0, -1.0], [-1.0, 1.0]])
+    assert n_eff_members(twin, redundancy=MEMBER_SUM) == pytest.approx(2.0)          # positive part: diversity
+    assert n_eff_members(twin, redundancy=SHARED_DIVERSITY) == pytest.approx(1.0)    # shared variance: one frame
+
+
+def test_the_shared_variance_null_excess_matches_independent_frames():
+    """E[rho^2] = 1/cells for independent frames: the predicted n_eff F / (1 + (F-1)/cells) against measured."""
+    F, N, C = 8, 10, 20
+    got = []
+    for seed in range(30):
+        vals = _indep(F, N, C, seed=seed)
+        w = _w(F, N, seed=seed + 100)
+        got.append(n_eff_members(frame_gram(common_factor_residual(vals, w), w),
+                                 redundancy=Redundancy(reading=SharedVariance(), count=RowSum())))
+    predicted = F / (1.0 + (F - 1) * SharedVariance().null_excess(N * C))
+    assert np.mean(got) == pytest.approx(predicted, rel=0.01)
+
+
+def test_the_convex_program_refuses_the_positive_part_where_it_is_not_psd():
+    K = np.array([[1.0, 0.9, -0.2], [0.9, 1.0, 0.9], [-0.2, 0.9, 1.0]])
+    with pytest.raises(ValueError, match="positive semidefinite"):
+        Redundancy(reading=PositivePart(), count=MaxDiversityShare(program=ConvexProgram())).multiplicity_of(K)

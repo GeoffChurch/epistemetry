@@ -35,7 +35,7 @@ correlation, so independent frames' incidental correlations of order 1/sqrt(cell
 and bias `r_i` up, `n_eff` down. Uncorrected, F=14 read n_eff/F = 0.75 at 200 cells, 0.88 at 1000,
 0.972 at 30000 -- a 25% spurious discount on a panel with no redundancy at all.
 
-`clip_bias` gives that excess a closed form and `debias_multiplicity` subtracts it, which
+`PositivePart.null_excess` gives that excess a closed form and `debias_multiplicity` subtracts it, which
 `estimate_multiplicity` -- the production path -- applies. Re-validated against the full battery: the null goes
 from 0.737 to 0.990 of F at the worst point (F=14, 150 cells), the validity gate is unchanged at
 1.0867 +- 0.0015 (identical by construction -- the ratio is a property of K, computed before any
@@ -116,6 +116,7 @@ import numpy as np
 
 # Shape annotations are optional and checked when present: see epistemetry._shape.
 from epistemetry._shape import Float
+from epistemetry.stats.diversity import DiversityProgram
 
 
 def frame_gram(values: Float[np.ndarray, "F N C"],
@@ -185,66 +186,146 @@ def common_factor_residual(values: Float[np.ndarray, "F N C"],
     return out.reshape(F, N, C)
 
 
-def frame_multiplicity(K: Float[np.ndarray, "F F"]) -> Float[np.ndarray, "F"]:
-    """(F,) `r_i = sum_j max(K[i,j], 0)` -- frame i's duplicate MULTIPLICITY. 1 for a frame with no
-    positive correlates, k+1 for each member of a duplicated block of that size.
+class CorrelationReading(Protocol):
+    """How a frame-frame correlation reads as similarity, and what independent frames' sampling noise adds to it.
 
-    Only the positive part is summed: an anti-correlated pair is diversity, not duplication, and
-    must not cut anyone's multiplicity below their own self-similarity.
+    `similarity` maps the residual correlation K (F,F) to a nonnegative similarity with a unit diagonal (a frame is
+    wholly similar to itself, including a constant frame whose K row `frame_gram`'s variance floor leaves near zero).
+    `null_excess` is the expected off-diagonal similarity of two INDEPENDENT frames correlated over `cells` cells:
+    what `debias_multiplicity` removes."""
 
-    Floored at 1.0, which is REACHABLE rather than defensive: a frame is fully redundant with
-    itself so its multiplicity cannot be below 1, and a frame with zero weighted variance reads
-    `K[i,i] ~ 0` through `frame_gram`'s variance floor -- without the floor that one frame would
-    drive every downstream count out of range. tests/test_redundancy.py exercises the degenerate
-    constant-frame input that reaches it.
-    """
-    return np.maximum(np.maximum(K, 0.0).sum(axis=1), 1.0)
+    def similarity(self, K: Float[np.ndarray, "F F"]) -> Float[np.ndarray, "F F"]:
+        ...
 
-
-def clip_bias(F: int, cells: int) -> float:
-    """The multiplicity a frame picks up from NOISE alone: `(F-1) / sqrt(2*pi*cells)`.
-
-    DERIVED, then checked. For independent frames the sample correlations are approximately
-    N(0, 1/cells), and `frame_multiplicity` keeps only the positive half, so each of the F-1
-    off-diagonal terms contributes E[max(X,0)] = sigma/sqrt(2*pi) with sigma = 1/sqrt(cells). Hence
-    n_eff ~ F / (1 + (F-1)/sqrt(2*pi*cells)) for a panel with no real redundancy.
-
-    Measured against independent synthetic frames, the prediction is within 2% everywhere tested --
-    F=5: 4.424 predicted against 4.433 at 150 cells, 4.760 against 4.784 at 1000. F=14: 10.243
-    against 10.376 at 200, 12.027 against 12.262 at 1000, 13.593 against 13.597 at 30000. It
-    slightly OVER-states the bias (by 0.2-1.9%), so subtracting it slightly under-corrects, which
-    is the direction that under-discounts rather than inventing independence.
-
-    `cells` is `N*C`, the number of observations each frame-pair correlation is computed over. This
-    matters most where the cell count is a CALLER's choice rather than a property of the panel."""
-    return float((F - 1) / np.sqrt(2.0 * np.pi * max(cells, 1)))
+    def null_excess(self, cells: int) -> float:
+        ...
 
 
-def debias_multiplicity(r: Float[np.ndarray, "F"], cells: int) -> Float[np.ndarray, "F"]:
-    """(F,) `r` with the null expectation removed: `1 + max(r - 1 - clip_bias, 0)`.
+@dataclass(frozen=True, kw_only=True)
+class PositivePart:
+    """max(K, 0): an anti-correlated pair reads as dissimilar, as diversity rather than duplication, so it cannot cut
+    anyone's multiplicity below their own self-similarity. Not positive semidefinite in general, so a count by maximum
+    diversity over it needs `SubsetSearch`.
 
-    Kept separate from `frame_multiplicity` on purpose. That function is an ALGEBRAIC identity on a
-    correlation matrix -- identity reads F, all-ones reads 1, a duplicated block of size k+1 reads
-    k+1 -- and its tests assert those exactly. This is a STATISTICAL correction that depends on the
-    sample size. Two different kinds of thing; composing them is `estimate_multiplicity`'s job.
+    Its null excess is DERIVED, then checked: independent frames' sample correlations are approximately N(0, 1/cells)
+    and only the positive half survives, so each off-diagonal entry contributes E[max(X,0)] = 1/sqrt(2*pi*cells), and
+    a frame's F-1 of them sum to n_eff ~ F / (1 + (F-1)/sqrt(2*pi*cells)) for a panel with no real redundancy.
+    Measured against independent synthetic frames that prediction is within 2% everywhere tested -- F=5: 4.424
+    predicted against 4.433 at 150 cells, 4.760 against 4.784 at 1000; F=14: 10.243 against 10.376 at 200, 12.027
+    against 12.262 at 1000, 13.593 against 13.597 at 30000. It slightly OVER-states the bias (by 0.2-1.9%), so
+    subtracting it slightly under-corrects, the direction that under-discounts rather than inventing independence."""
 
-    The `max(..., 0)` floor means the correction can only ever REDUCE a discount, never invent one:
-    a panel whose measured excess is smaller than the noise floor reads r=1, i.e. fully independent.
-    That errs toward crediting evidence the panel may not have, the same direction as the
-    uncorrected `sum_w`, rather than over-discounting past the truth.
+    def similarity(self, K: Float[np.ndarray, "F F"]) -> Float[np.ndarray, "F F"]:
+        s = np.maximum(np.asarray(K, dtype=float), 0.0)
+        np.fill_diagonal(s, 1.0)
+        return s
 
-    The frame count is `len(r)` and is NOT a parameter. It used to be, and annotating `r` as
-    `"F"` made the redundancy obvious: every call site passed `r.shape[0]`, so the argument existed
-    only to be passed inconsistently. Deriving it removes a way to be wrong -- the clip bias depends
-    on how many frames were correlated against each other, which is exactly how many multiplicities
-    there are."""
+    def null_excess(self, cells: int) -> float:
+        return float(1.0 / np.sqrt(2.0 * np.pi * max(cells, 1)))
+
+
+@dataclass(frozen=True, kw_only=True)
+class SharedVariance:
+    """K * K elementwise, the share of variance two frames have in common: an anti-correlated twin reads as the
+    duplicate it is in information terms, and the similarity of a pair at correlation rho is rho^2, so a pair counts
+    2 / (1 + rho^2) by maximum diversity against 2 / (1 + rho) under `PositivePart`. Positive semidefinite (Schur's
+    product theorem on K, which `frame_gram` makes PSD), so `ConvexProgram` can count over it. Its null excess is
+    E[X^2] = 1/cells for X ~ N(0, 1/cells): of order 1/cells where the positive part's is 1/sqrt(cells)."""
+
+    def similarity(self, K: Float[np.ndarray, "F F"]) -> Float[np.ndarray, "F F"]:
+        k = np.asarray(K, dtype=float)
+        s = k * k
+        np.fill_diagonal(s, 1.0)
+        return s
+
+    def null_excess(self, cells: int) -> float:
+        return float(1.0 / max(cells, 1))
+
+
+class MemberCount(Protocol):
+    """Each frame's multiplicity r_i from a similarity (unit diagonal, nonnegative): how many near-copies of it the
+    panel holds, so `confidence = sum_i w_i / r_i` and the panel's effective count is sum_i 1 / r_i. Each r_i >= 1."""
+
+    def multiplicity(self, similarity: Float[np.ndarray, "F F"]) -> Float[np.ndarray, "F"]:
+        ...
+
+
+@dataclass(frozen=True, kw_only=True)
+class RowSum:
+    """r_i = sum_j S_ij: 1 for a frame with no similar frame, k+1 for each member of a duplicated block of that size.
+    An ALGEBRAIC identity on S -- identity reads F, all-ones reads 1. Its effective count sum_i 1/r_i can FALL when a
+    frame is added: two independent frames read 2, and a third at similarity 0.5 with both reads 1.833, because the
+    newcomer raises both incumbents' r while counting only 1/2 itself."""
+
+    def multiplicity(self, similarity: Float[np.ndarray, "F F"]) -> Float[np.ndarray, "F"]:
+        return np.asarray(similarity, dtype=float).sum(axis=1)
+
+
+@dataclass(frozen=True, kw_only=True)
+class MaxDiversityShare:
+    """r_i = 1 / (D p_i), from the maximum diversity D of S and its maximizing distribution p
+    (`epistemetry.stats.diversity`): the effective count sum_i 1/r_i is D, which adding a frame never lowers (the case
+    `RowSum` reads 1.833 reads 2.0 here). r_i >= 1 holds by the optimality conditions: on p's support
+    (S p)_i = p'S p, and (S p)_i >= p_i on a unit diagonal, so D p_i <= 1. A frame outside the support (one the others
+    already account for) has p_i = 0 and r_i = inf: it adds no confidence. Equicorrelated frames give RowSum's r
+    exactly, so the same null correction applies.
+
+    `program` solves it: `SubsetSearch` for any reading, `ConvexProgram` only for a PSD one (`SharedVariance`)."""
+
+    program: DiversityProgram
+
+    def multiplicity(self, similarity: Float[np.ndarray, "F F"]) -> Float[np.ndarray, "F"]:
+        d = self.program.maximize(similarity)
+        share = d.effective * d.weights
+        if (share > 1.0 + 1e-9).any():
+            raise RuntimeError(f"maximum diversity shares above one ({share.max()}): the similarity's diagonal is not 1")
+        with np.errstate(divide="ignore"):
+            return 1.0 / np.minimum(share, 1.0)       # min: rounding only, by the bound above
+
+
+def debias_multiplicity(r: Float[np.ndarray, "F"], cells: int, *,
+                        reading: CorrelationReading) -> Float[np.ndarray, "F"]:
+    """(F,) `r` with the null expectation removed: `1 + max(r - 1 - (F-1) * reading.null_excess(cells), 0)`; an
+    infinite r stays infinite.
+
+    Kept separate from the count on purpose. A `MemberCount` is an ALGEBRAIC function of a similarity, and its tests
+    assert identities exactly. This is a STATISTICAL correction that depends on the sample size. Composing them is
+    `estimate_multiplicity`'s job.
+
+    The `max(..., 0)` floor means the correction can only ever REDUCE a discount, never invent one: a panel whose
+    measured excess is smaller than the noise floor reads r=1, i.e. fully independent. That errs toward crediting
+    evidence the panel may not have, the same direction as the uncorrected `sum_w`, rather than over-discounting past
+    the truth.
+
+    The frame count is `len(r)`, not a parameter: the bias depends on how many frames were correlated against each
+    other, which is exactly how many multiplicities there are."""
     r = np.asarray(r, dtype=float)
-    return 1.0 + np.maximum(r - 1.0 - clip_bias(r.shape[0], cells), 0.0)
+    return 1.0 + np.maximum(r - 1.0 - (r.shape[0] - 1) * reading.null_excess(cells), 0.0)
+
+
+@dataclass(frozen=True, kw_only=True)
+class Redundancy:
+    """How a panel's residual frame-frame correlation becomes each frame's multiplicity: a `CorrelationReading` and a
+    `MemberCount` over it, debiased for the reading's null excess. The composition is the validated object (the
+    validity gate is a property of K, before either; the duplication ladder and the calibration are properties of the
+    whole), so it is stated whole: `MEMBER_SUM` is the validated one."""
+
+    reading: CorrelationReading
+    count: MemberCount
+
+    def multiplicity_of(self, K: Float[np.ndarray, "F F"]) -> Float[np.ndarray, "F"]:
+        """(F,) the count over the reading of K, undebiased: the algebraic part."""
+        return self.count.multiplicity(self.reading.similarity(K))
+
+
+MEMBER_SUM = Redundancy(reading=PositivePart(), count=RowSum())
+"""The validated composition (this module's docstring): positive-part correlations, summed per frame. Its effective
+count can fall when a frame is added (`RowSum`)."""
 
 
 def estimate_multiplicity(discrepancy: Float[np.ndarray, "F N C"],
-                           weights: Float[np.ndarray, "F N"]) -> Float[np.ndarray, "F"]:
-    """(F,) THE production path: residual correlation -> multiplicity -> debias.
+                           weights: Float[np.ndarray, "F N"], *, redundancy: Redundancy) -> Float[np.ndarray, "F"]:
+    """(F,) THE production path: residual correlation -> `redundancy`'s multiplicity -> debias.
 
     `discrepancy` is the PRE-`two_way_spike` field (F,N,C) -- see this module's docstring, the
     distinction is a gate pass against a gate failure. One function rather than three composed at
@@ -253,8 +334,7 @@ def estimate_multiplicity(discrepancy: Float[np.ndarray, "F N C"],
     caller assembling its own chain can silently get a combination nothing validated."""
     F, N, C = np.asarray(discrepancy).shape
     K = frame_gram(common_factor_residual(discrepancy, weights), weights)
-    return debias_multiplicity(frame_multiplicity(K), N * C)
-
+    return debias_multiplicity(redundancy.multiplicity_of(K), N * C, reading=redundancy.reading)
 
 
 class FrameCounting(Protocol):
@@ -296,26 +376,27 @@ class EstimatedMultiplicity:
     see this module's docstring."""
 
     discrepancy: Float[np.ndarray, "F N C"]
+    redundancy: Redundancy
 
     def multiplicity(self, weights: Float[np.ndarray, "F N"]) -> Float[np.ndarray, "F"]:
         disc = np.asarray(self.discrepancy, dtype=float)
         if disc.shape[:2] != np.shape(weights):
             raise ValueError(f"discrepancy {disc.shape} must be (F,N,C) matching weights {np.shape(weights)}")
-        return estimate_multiplicity(disc, np.asarray(weights, dtype=float))
+        return estimate_multiplicity(disc, np.asarray(weights, dtype=float), redundancy=self.redundancy)
 
-def n_eff_members(K: Float[np.ndarray, "F F"]) -> float:
-    """`sum_i 1/r_i` -- the panel's effective member count, in [1, F] for any correlation matrix.
+def n_eff_members(K: Float[np.ndarray, "F F"], *, redundancy: Redundancy) -> float:
+    """`sum_i 1/r_i` of `redundancy`'s multiplicity of K, undebiased -- the panel's effective member count, in [1, F]
+    for any correlation matrix.
 
     Gives a duplicated block of size k+1 a total of 1 and each independent frame 1, which is the
     property `effrank` fails (see this module's docstring). This is the panel-level SUMMARY; the
-    per-frame `frame_multiplicity` is what a weighted readout must actually use -- see
-    `effective_weight`.
+    per-frame multiplicity is what a weighted readout must actually use -- see `effective_weight`.
     """
-    return float((1.0 / frame_multiplicity(K)).sum())
+    return float((1.0 / redundancy.multiplicity_of(K)).sum())
 
 
 def effective_weight(discrepancy: Float[np.ndarray, "F N C"],
-                      weights: Float[np.ndarray, "F N"]) -> Float[np.ndarray, "N"]:
+                      weights: Float[np.ndarray, "F N"], *, redundancy: Redundancy) -> Float[np.ndarray, "N"]:
     """(N,) the panel's redundancy-corrected total weight per language: `sum_i w[i] / r_i`.
 
     `discrepancy` is the PRE-`two_way_spike` field (`AnomalyResult.discrepancy`), not the score --
@@ -336,12 +417,12 @@ def effective_weight(discrepancy: Float[np.ndarray, "F N C"],
     decorrelation the decorrelation spike proposed as variant A1 and never got to evaluate; the
     global-scalar variant A2 is the one that does not survive contact with unequal weights.
     """
-    r = estimate_multiplicity(discrepancy, weights)
+    r = estimate_multiplicity(discrepancy, weights, redundancy=redundancy)
     return (np.asarray(weights, dtype=float) / r[:, None]).sum(0)
 
 
 def effective_frames(discrepancy: Float[np.ndarray, "F N C"],
-                      weights: Float[np.ndarray, "F N"]) -> float:
+                      weights: Float[np.ndarray, "F N"], *, redundancy: Redundancy) -> float:
     """The panel's effective frame COUNT, for reporting (`discrepancy`, not score -- see above): `n_eff_members` of the
     common-factor-residual correlation, debiased. Measured on the pinned-14 embedder panel: 7.35 of 14
     (7.22 before the clip-bias correction). The
@@ -350,4 +431,4 @@ def effective_frames(discrepancy: Float[np.ndarray, "F N C"],
 
     Use `effective_weight` for the actual confidence readout -- this scalar is a summary, and
     scaling `sum_w` by it is the mistake `effective_weight`'s docstring documents."""
-    return float((1.0 / estimate_multiplicity(discrepancy, weights)).sum())
+    return float((1.0 / estimate_multiplicity(discrepancy, weights, redundancy=redundancy)).sum())

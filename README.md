@@ -94,7 +94,7 @@ Five generators over a panel, and one readout. Each answers a different question
 | `anchor` | how far is this from a trusted reference, in absolute terms? | `forward_accuracy`, `anchored_confirm` |
 | `opinion` | the panel's evidence as a **mergeable object**, not a scalar | `Opinion`, `MomentAcc`, `merge` |
 | `aggregate` / `verdict` | reduce a panel to (score, confidence, conflict) | `Consensus`, `ConsensusResult`, `WeightedMean`, `Confidence`, `verdict` |
-| `redundancy` | how many *independent* instruments does this panel have? | `estimate_multiplicity`, `effective_frames`, `frame_multiplicity` |
+| `redundancy` | how many *independent* instruments does this panel have? | `Redundancy`, `MEMBER_SUM`, `estimate_multiplicity`, `effective_frames` |
 
 Three of these are worth calling out as capabilities rather than functions:
 
@@ -138,7 +138,7 @@ and 0.85.
 instruments are not independent evidence: on a 14-embedder panel the effective count is **7.35** of
 14, and appending exact duplicates makes $\Sigma w$ *rise* (slope +0.5552). So `confidence` is
 $\sum_i w_i/r_i$ over each instrument's multiplicity $r_i$, and every entry point requires the
-caller to say how $r$ is obtained (a `FrameCounting`): `EstimatedMultiplicity(discrepancy=...)`, the
+caller to say how $r$ is obtained (a `FrameCounting`): `EstimatedMultiplicity(discrepancy=..., redundancy=MEMBER_SUM)`, the
 estimate validated on three independent tests (a confounding gate, a duplication ladder, and a
 calibration slope of −1.134 with CI [−1.319, −0.950]); `DeclaredMultiplicity(r=...)`, when the
 caller knows it ($k$ runs of one instrument under different seeds count once); or
@@ -146,6 +146,11 @@ caller knows it ($k$ runs of one instrument under different seeds count once); o
 which an `Opinion` does not carry, so it is built where they are in scope; a version computed from
 the scores fails the gate at 1.5072. The multiplicity is stored on the `Opinion`, so a stored
 Opinion reads back corrected.
+`EstimatedMultiplicity` takes the composition as a `Redundancy` (a reading of a correlation as similarity, and a count
+over it), and `MEMBER_SUM` is the validated one. Its count can fall when a correlated instrument joins (two independent
+instruments read 2, a third correlated 0.5 with both 1.83); `MaxDiversityShare` counts by Leinster–Meckes maximum
+diversity (`epistemetry.stats.diversity`), which cannot, and is level with it on the synthetic battery but not yet
+measured on a real panel (`docs/specs/2026-11-12-redundancy-counts.md`).
 
 **Not earned: two open defects, in descending severity.**
 
@@ -203,11 +208,11 @@ t = lower_tail(z, resamples=200, seed=0, threshold=2.0, statistic=TailFraction()
 **Many panels**, reduced across instruments to the verdict triple:
 
 ```python
-from epistemetry.panel import BALANCED, EstimatedMultiplicity, consensus_anomaly
+from epistemetry.panel import BALANCED, MEMBER_SUM, EstimatedMultiplicity, consensus_anomaly
 
 # scores: F arrays of (N,C); noise_floors: (F,N); discrepancies: (F,N,C), each AnomalyResult.discrepancy
 v = consensus_anomaly(scores, noise_floors, reduction=BALANCED,
-                      counting=EstimatedMultiplicity(discrepancy=discrepancies))
+                      counting=EstimatedMultiplicity(discrepancy=discrepancies, redundancy=MEMBER_SUM))
 # v.score (N,C)   v.confidence (N,)   v.conflict (N,C)   v.n_eff: the effective instrument count
 ```
 
@@ -222,10 +227,11 @@ import, so its verdict is its own type with the same field names.
 panels pooled from different sources combine lawfully instead of by re-running the reduction:
 
 ```python
-from epistemetry.panel import BALANCED, EstimatedMultiplicity, Opinion, consensus_readout, merge
+from epistemetry.panel import BALANCED, MEMBER_SUM, EstimatedMultiplicity, Opinion, consensus_readout, merge
 
 w  = BALANCED.weight.weights(noise_floors)
-op = Opinion.from_fiber(scores, w, multiplicity=EstimatedMultiplicity(discrepancy=discrepancies).multiplicity(w))
+op = Opinion.from_fiber(scores, w, multiplicity=EstimatedMultiplicity(discrepancy=discrepancies,
+                                                                     redundancy=MEMBER_SUM).multiplicity(w))
 v  = consensus_readout(op, readout=BALANCED.readout)   # identical to consensus_anomaly above, exactly
 both = merge(op, other)                       # two panels, counted as independent of each other
 ```
