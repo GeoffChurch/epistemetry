@@ -16,7 +16,7 @@ refactor.
 | part | the question | modules | needs |
 |---|---|---|---|
 | [`panel`](#panel-many-instruments-one-verdict) | which items are anomalous, how much competent attention was on each, and did the competent instruments disagree? | `residual`, `first_order`, `scope`, `spectral`, `coherence`, `anchor`, `opinion`, `aggregate`, `verdict`, `redundancy`, `moments` | numpy |
-| [`models`](#models-latent-gaussian-models-over-declared-factors) | what is a result made of, which of its causes can the data separate, and how do its parts covary? | `declarations`, `kernels`, `lgm`, `hyperpriors`, `hyperposterior`, `seed_tail`, `likelihoods`, `panel_fit` | numpy (scipy from its inference Strategies on; jax, the `jax` extra, to sample `panel_fit`'s posterior) |
+| [`models`](#models-latent-gaussian-models-over-declared-factors) | what is a result made of, which of its causes can the data separate, and how do its parts covary? | `declarations`, `kernels`, `lgm`, `hyperpriors`, `hyperposterior`, `subspace`, `seed_tail`, `likelihoods`, `panel_fit` | numpy (scipy from its inference Strategies on; jax, the `jax` extra, to sample `panel_fit`'s posterior) |
 | [`ratings`](#ratings-items-judged-in-pairs) | which item wins, net of each judge's biases, how sure is that, and which comparison should be made next? | `pairwise`, `posterior`, `selection`, `candidate` | scipy |
 | [`design`](#design-what-to-measure-next-and-when-to-stop) | which action is worth its cost, how to fill parallel capacity, which way to run it against which resources, when to stop, and what can be claimed afterwards? | `decide`, `calibrate`, `adaptive`, `screen`, `replay`, `schedule` | numpy |
 | [`viz`](#viz-a-beliefs-slice-drawn) | what does the model believe at each cell of a figure, how sure is it, and where does it lean on borrowing rather than measurement? were its forecasts right? | `slice`, `forecast`, `grid`, `readings`, `marks`, `compose`, `tabular`, `style`, `html`, `mpl`, `spec`, `cli` | numpy (matplotlib and pyyaml under the `viz` extra) |
@@ -323,6 +323,13 @@ instance with inference of its own, the fitted panel model (`panel_fit`).
   absorbed from the last mode and the responsibilities passed back in; `with_history(model, coordinates=, targets=,
   start=)` is the posterior over a history that grew, expanded at the last mode. The results' density's gradient and
   Hessian are analytic. `digest` is the model's, to ask whether this is the history expanded.
+- `subspace`: which directions of the hyperparameters a decision reads, a diagnostic of which hyperparameters it
+  depends on, in nats per posterior sd. `DecisionSubspace.of(posterior, mode, results=, functionals=)` is the exact
+  Fisher information of the decision's functionals in the hyperparameters, given the results (each read at its
+  responsibility under the posterior's seed tail) on the expansion's model, whitened by the live posterior: directions
+  one sd long scored sqrt(lambda) / 2 (Pinsker's bound on any event's probability moving per sd),
+  `select(threshold=, max_dims=)`, and `captured(directions, dims=)` (the share of the decision's KL against the best
+  subspace of that dimension).
 - `seed_tail`: what a unit's measurements may do beyond the base Gaussian, a Strategy (`GaussianSeeds()`, or
   `ContaminatedSeeds(wide=, scale=)`: a share `wide` of deviations `scale` times wider). `e_step(tail, mean=, cov=,
   noise=, values=, start=, held=, loop=)` is variational EM's E-step for the responsibilities under a Gaussian
