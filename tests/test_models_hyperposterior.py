@@ -448,3 +448,55 @@ def test_a_grown_history_is_absorbed_from_the_last_mode_as_by_a_cold_fit(tail: S
     assert mode.trusted and cold.trusted and cold.refits == 0
     assert _sds(cold, mode.x) < 1e-5
     assert np.abs(mode.responsibilities - cold.responsibilities).max() < 1e-6
+
+
+# ---- refresh: the expansion rebuilt at the mode ------------------------------------------------------------------------
+
+def test_refresh_expands_again_at_each_pass_s_mode_until_it_settles() -> None:
+    """Each pass is a new posterior expanded at the mode the last reached, updated from there with the last pass's
+    responsibilities; passes stop once one moves the mode by less than the tolerance. The posterior refreshed is left
+    as it was, and each pass's mode is its own posterior's last, so its targets can be read there."""
+    post = _posterior(TrustRegion(drift_sd=50.0, max_refits=0, tolerance=1e-8, max_steps=50, max_step=1.0), TAIL)
+    given = _given(post, shift=1.5)
+    mode = post.update(**given)
+    assert not np.array_equal(post.expansion.x, mode.x)                  # the update moved off its expansion
+    kept_x, kept_expansion = post.x.copy(), post.expansion
+    out = post.refresh(mode, rows=given["rows"], noise=given["noise"], values=given["values"], tolerance=1e-6,
+                       max_passes=50)
+    assert out.settled and 1 <= len(out.passes) < 50 and out.passes[-1].move < 1e-6
+    at = mode.x
+    for p in out.passes:
+        np.testing.assert_allclose(p.posterior.expansion.x, at, rtol=0, atol=1e-12)   # through theta: an ulp
+        assert p.move == float(np.abs(p.mode.x - at).max())
+        p.posterior.targets_given(p.mode, rows=given["rows"], noise=given["noise"], values=given["values"])
+        at = p.mode.x
+    assert out.posterior is out.passes[-1].posterior and out.mode is out.passes[-1].mode
+    np.testing.assert_array_equal(post.x, kept_x)
+    assert post.expansion is kept_expansion
+    # the first pass is the expansion at the mode and one update from it, with the mode's responsibilities
+    first = post.with_history(post.model, coordinates=post.coordinates, targets=post.targets, start={})
+    again = first.update(rows=given["rows"], noise=given["noise"], values=given["values"],
+                         responsibilities=mode.responsibilities)
+    np.testing.assert_array_equal(out.passes[0].mode.x, again.x)
+
+
+def test_refresh_stops_at_its_cap_and_says_whether_it_settled() -> None:
+    post = _posterior(TrustRegion(drift_sd=50.0, max_refits=0, tolerance=1e-8, max_steps=50, max_step=1.0))
+    given = _given(post, shift=1.5)
+    mode = post.update(**given)
+    out = post.refresh(mode, rows=given["rows"], noise=given["noise"], values=given["values"], tolerance=1e-12,
+                       max_passes=1)
+    assert len(out.passes) == 1 and out.settled == (out.passes[0].move < 1e-12)
+
+
+def test_refresh_refuses_a_stale_mode_and_needs_a_positive_tolerance_and_a_pass() -> None:
+    post = _posterior()
+    given = _given(post, shift=1.0)
+    mode = post.update(**given)
+    args = {"rows": given["rows"], "noise": given["noise"], "values": given["values"]}
+    with pytest.raises(ValueError, match="last mode"):
+        post.refresh(mode._replace(x=mode.x + 0.1), **args, tolerance=1e-6, max_passes=3)
+    with pytest.raises(ValueError, match="tolerance"):
+        post.refresh(mode, **args, tolerance=0.0, max_passes=3)
+    with pytest.raises(ValueError, match="pass"):
+        post.refresh(mode, **args, tolerance=1e-6, max_passes=0)

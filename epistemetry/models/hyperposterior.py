@@ -41,6 +41,13 @@ results' after them). A history that grew is a new model: `with_history` is the 
 one's mode (the expansion is the cost a refit pays; Newton then starts where the last fit ended), where a fit from the
 start expands at its start and reaches the mode by refits at the region's edge.
 
+REFRESH. Inside the trust region the update reads the targets on an expansion made elsewhere, to first order. That
+error can be small in every predictive density and still large in a functional a decision thresholds (a probability
+of regret read on draws of the targets), and the region never sees it while the mode stays inside. `refresh` reads it
+away: a new posterior expanded at the mode, updated again from there with the mode's responsibilities, pass after pass
+until a pass moves the mode by less than a tolerance or a cap on passes is reached. Each pass is kept (its posterior,
+its mode, how far it moved), so a consumer can read whatever it thresholds after each.
+
 On a 58-hyperparameter model with a few thousand observations, central differences of the exact gradient took about
 450 s per Hessian and the Jacobian 2-4 minutes per expansion; the exact ones here are measured by
 `experiments/hyperposterior_cost.py`.
@@ -231,6 +238,26 @@ class Mode(NamedTuple):
     tail_converged: bool
 
 
+class RefreshPass(NamedTuple):
+    """One pass of `LaplaceHyperposterior.refresh`: the posterior expanded at the last pass's mode, the mode its update
+    reached (that posterior's last, so `targets_given` reads it), and the largest move of any coordinate from the
+    expansion point to it."""
+
+    posterior: LaplaceHyperposterior
+    mode: Mode
+    move: float
+
+
+class Refreshed(NamedTuple):
+    """`LaplaceHyperposterior.refresh`'s result: the last pass's posterior and mode, every pass in order, and whether
+    the last pass moved the mode by less than the tolerance (else the cap stopped it)."""
+
+    posterior: LaplaceHyperposterior
+    mode: Mode
+    passes: tuple[RefreshPass, ...]
+    settled: bool
+
+
 class TargetsGiven(NamedTuple):
     """The targets' posterior given the history and the results at a mode, on the expansion's model."""
 
@@ -404,6 +431,30 @@ class LaplaceHyperposterior:
         rows = np.asarray(rows, dtype=np.float64)
         r = len(rows)
         return self._latent(x, self._projected(self.expansion, rows, np.zeros((r, r)), np.zeros(r)))
+
+    def refresh(self, mode: Mode, *, rows: Float[np.ndarray, "r t"], noise: Float[np.ndarray, "r r"],
+                values: Float[np.ndarray, "r"], tolerance: float, max_passes: int) -> Refreshed:
+        """The posterior expanded again at `mode` (this posterior's last, reached from the results `rows`, `noise`,
+        `values`) and updated from there with its responsibilities, pass after pass, each at the last pass's mode, until
+        a pass moves no coordinate by `tolerance` or more, or `max_passes` passes are made. This posterior is left as it
+        was. See the module docstring ("REFRESH")."""
+        if not np.array_equal(mode.x, self.x):
+            raise ValueError("a refresh starts at this posterior's last mode, and this is not it")
+        if not tolerance > 0:
+            raise ValueError(f"the tolerance must be positive, got {tolerance}")
+        if max_passes < 1:
+            raise ValueError(f"a refresh makes at least one pass, got max_passes={max_passes}")
+        posterior: LaplaceHyperposterior = self
+        passes: list[RefreshPass] = []
+        for _ in range(max_passes):
+            at = mode.x
+            posterior = posterior.with_history(posterior.model, coordinates=posterior.coordinates,
+                                               targets=posterior.targets, start={})
+            mode = posterior.update(rows=rows, noise=noise, values=values, responsibilities=mode.responsibilities)
+            passes.append(RefreshPass(posterior=posterior, mode=mode, move=float(np.abs(mode.x - at).max())))
+            if passes[-1].move < tolerance:
+                break
+        return Refreshed(posterior=posterior, mode=mode, passes=tuple(passes), settled=passes[-1].move < tolerance)
 
     def targets_given(self, mode: Mode, *, rows: Float[np.ndarray, "r t"], noise: Float[np.ndarray, "r r"],
                       values: Float[np.ndarray, "r"]) -> TargetsGiven:

@@ -322,7 +322,12 @@ instance with inference of its own, the fitted panel model (`panel_fit`).
   values=)` the targets' posterior at the mode with the results read at them. Warm starts: results appended are
   absorbed from the last mode and the responsibilities passed back in; `with_history(model, coordinates=, targets=,
   start=)` is the posterior over a history that grew, expanded at the last mode. The results' density's gradient and
-  Hessian are analytic. `digest` is the model's, to ask whether this is the history expanded.
+  Hessian are analytic. `digest` is the model's, to ask whether this is the history expanded. `refresh(mode, rows=,
+  noise=, values=, tolerance=, max_passes=)` reads away the expansion's first-order error at the mode (which can be
+  large in a thresholded functional while the mode stays inside the region): a new posterior expanded at the mode and
+  updated again, pass after pass until one moves the mode by less than `tolerance` or `max_passes` are made, returning
+  `Refreshed` with every pass (`RefreshPass`: its posterior, mode and move) so a consumer can read what it thresholds
+  after each.
 - `subspace`: which directions of the hyperparameters a decision reads, a diagnostic of which hyperparameters it
   depends on, in nats per posterior sd. `DecisionSubspace.of(posterior, mode, results=, functionals=)` is the exact
   Fisher information of the decision's functionals in the hyperparameters, given the results (each read at its
