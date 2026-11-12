@@ -141,7 +141,7 @@ def test_a_screen_s_records_round_trip_through_strict_json() -> None:
     policy = ValueOfMoreUnits(belief=Bootstrap(), functionals=_identity(1),
                               target=SameTarget(target=Priced(target=ThreeWay(margin=0.1), price=2e-3)),
                               horizons=(1, 4, 16), step=4, cost=ProportionalTo(covariate="base_seconds"),
-                              stop=VALUE_STOP, floor=5, outer=200, inner=50, blocks=10, draws=1000)
+                              stop=VALUE_STOP, floor=5, outer=20, inner=50, replicates=10, draws=1000)
     screen = Screen(policy=policy, drop=VetoBelow(threshold=-1.0, column=0, call=-1), seed=SEED)
     order = np.arange(u)
     running = advance(screen, ledger=(), arrived=_cut(design, order, [7, 7]))
@@ -158,7 +158,7 @@ def test_a_screen_whose_policy_reads_a_covariate_the_data_lack_is_refused() -> N
     policy = ValueOfMoreUnits(belief=Bootstrap(), functionals=_identity(1),
                               target=SameTarget(target=Priced(target=ThreeWay(margin=0.1), price=1e-3)),
                               horizons=(1, 4), step=1, cost=ProportionalTo(covariate="base_seconds"),
-                              stop=VALUE_STOP, floor=2, outer=50, inner=20, blocks=5, draws=100)
+                              stop=VALUE_STOP, floor=2, outer=10, inner=20, replicates=5, draws=100)
     with pytest.raises(ValueError, match="base_seconds"):
         advance(Screen(policy=policy, drop=NoVeto(), seed=SEED), ledger=(), arrived=design.arrived(np.arange(u)))
 
@@ -180,8 +180,8 @@ def test_functionals_that_read_other_columns_than_the_screen_s_are_refused() -> 
                     covariates={})
     policy = ValueOfMoreUnits(belief=Bootstrap(), functionals=_identity(2),
                               target=SameTarget(target=Priced(target=ThreeWay(margin=0.1), price=1e-3)),
-                              horizons=(1, 4), step=1, cost=MeanSoFar(), stop=VALUE_STOP, floor=2, outer=50,
-                              inner=20, blocks=5, draws=100)
+                              horizons=(1, 4), step=1, cost=MeanSoFar(), stop=VALUE_STOP, floor=2, outer=10,
+                              inner=20, replicates=5, draws=100)
     with pytest.raises(ValueError, match="outcome columns"):
         advance(Screen(policy=policy, drop=NoVeto(), seed=SEED), ledger=(), arrived=design.arrived(np.arange(u)))
 
@@ -221,8 +221,8 @@ def test_a_regret_bound_reads_each_arm_s_own_target() -> None:
                     base_costs=np.zeros(u), covariates={})
     spy = _TargetSpy()
     policy = ValueOfMoreUnits(belief=Bootstrap(), functionals=_identity(1), target=_ByArm((0.1, 0.3)),
-                              horizons=(1, 4), step=1, cost=MeanSoFar(), stop=spy, floor=5, outer=50, inner=20,
-                              blocks=5, draws=200)
+                              horizons=(1, 4), step=1, cost=MeanSoFar(), stop=spy, floor=5, outer=10, inner=20,
+                              replicates=5, draws=200)
     advance(Screen(policy=policy, drop=NoVeto(), seed=SEED), ledger=(), arrived=design.arrived(np.arange(u)))
     margins = {t.target.margin for t in spy.targets if isinstance(t, Priced) and isinstance(t.target, ThreeWay)}
     assert len(spy.targets) >= 2 and margins == {0.1, 0.3}

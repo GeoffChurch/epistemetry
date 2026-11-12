@@ -128,7 +128,7 @@ def test_kg_star_values_comparisons_on_the_pairwise_belief() -> None:
     one = np.arange(len(scaled)) == 0                      # the first candidate compares the first two items
     acts = [Action(label="dear", take=one, cost=2.0), Action(label="cheap", take=one, cost=1.0)]
     pick, vals = kg_star(b, contrast, LevelSet(threshold=float(center[0])), acts,
-                         rng=np.random.default_rng(3), outer=400, inner=200, blocks=10)
+                         rng=np.random.default_rng(3), outer=40, inner=200, replicates=10)
     assert pick.label == "cheap" and vals[1].value > 4 * vals[1].se
 
 

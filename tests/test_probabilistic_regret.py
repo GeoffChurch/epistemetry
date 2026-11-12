@@ -137,7 +137,7 @@ def test_greedy_batch_stops_on_probabilistic_regret_once_the_decision_is_clear()
                               present=present, predecessor=np.array([-1, -1, 0, 1]))
     target = Priced(target=BestArm(), price=1.0)                           # a regret bound reads no price
     clear = greedy_batch(belief(5.0), np.eye(2), target, acts, rule, capacity=2,
-                         rng=np.random.default_rng(3), outer=400, inner=400, blocks=10)
+                         rng=np.random.default_rng(3), outer=40, inner=400, replicates=10)
     close = greedy_batch(belief(0.01), np.eye(2), target, acts, rule, capacity=2,
-                         rng=np.random.default_rng(3), outer=400, inner=400, blocks=10)
+                         rng=np.random.default_rng(3), outer=40, inner=400, replicates=10)
     assert clear == [] and len(close) == 2

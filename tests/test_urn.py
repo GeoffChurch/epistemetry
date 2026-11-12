@@ -8,7 +8,7 @@ import math
 import numpy as np
 import pytest
 
-from epistemetry.design.decide import Action, BestArm, LevelSet, ThreeWay, kg_star, value
+from epistemetry.design.decide import Action, BestArm, LevelSet, ThreeWay, kg_star, replicated, value
 from epistemetry.stats.urn import FinitePopulation
 
 ROWS = np.array([[1.0, 0.5], [-0.5, 0.2], [2.0, 1.0], [0.0, -0.4], [0.7, 0.1]])     # 5 units seen, two arms
@@ -93,7 +93,7 @@ def test_observing_every_remaining_unit_leaves_nothing_unknown_so_it_is_worth_th
     after = b.revise(4, np.eye(2)).draws(np.random.default_rng(5), outer=400, inner=50)
     np.testing.assert_allclose(after.std(1), 0.0, atol=1e-12)
     target = LevelSet(threshold=0.5)
-    v = value(target, after, blocks=20)
+    v = value(target, replicated(b.revise(4, np.eye(2)), np.random.default_rng(5), outer=20, inner=50, replicates=20))
     now = float(target.risk(b.draw(np.eye(2), np.random.default_rng(6), draws=200_000)))
     assert abs(v.value - now) < 4 * v.se + 0.01, (v, now)
 
@@ -112,7 +112,7 @@ def test_kg_star_reads_the_urn_and_values_seeing_more_above_seeing_fewer() -> No
     b = FinitePopulation(population=40, observed=ROWS)
     acts = [Action(label=f"+{h}", take=h, cost=1.0) for h in (1, 5, 35)]
     _, vals = kg_star(b, np.array([[1.0, -1.0]]), ThreeWay(margin=0.2), acts,
-                      rng=np.random.default_rng(7), outer=400, inner=100, blocks=10)
+                      rng=np.random.default_rng(7), outer=40, inner=100, replicates=10)
     assert vals[0].value < vals[1].value < vals[2].value
     assert all(math.isfinite(v.se) for v in vals)
 
@@ -120,5 +120,5 @@ def test_kg_star_reads_the_urn_and_values_seeing_more_above_seeing_fewer() -> No
 def test_best_arm_on_the_urn() -> None:
     b = FinitePopulation(population=40, observed=ROWS)
     _, vals = kg_star(b, np.eye(2), BestArm(), [Action(label="+10", take=10, cost=1.0)],
-                      rng=np.random.default_rng(8), outer=400, inner=100, blocks=10)
+                      rng=np.random.default_rng(8), outer=40, inner=100, replicates=10)
     assert vals[0].value > 0

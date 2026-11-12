@@ -67,7 +67,8 @@ import numpy as np
 
 from epistemetry._shape import Float
 from epistemetry._values import ByValue
-from epistemetry.design.decide import (Evidence, PricedTarget, StopRule, Valuation, best_per_cost, recorded, value)
+from epistemetry.design.decide import (Evidence, PricedTarget, StopRule, Valuation, advance, best_per_cost, recorded,
+                                       replicated, value)
 from epistemetry.stats.belief import Belief, Representation
 from epistemetry.stats.records import Recordable
 
@@ -475,13 +476,13 @@ class Decomposed:
     first and answers part of the same question (redundancy); an unrelated landing leaves the value as it was. Past
     the statement's horizon an offer is worth nothing. Every valuation of one step reads one set of random numbers
     (each from its own copy of `rng`, which then moves on as `kg_star`'s does), and the stop is read at the target's
-    price on the values and the draws of the belief with every pending job believed. `outer`, `inner` and `blocks`
-    are the Monte Carlo sizes of every valuation (`Revision.draws`, `value`). Lost steering is not modeled."""
+    price on the values and the draws of the belief with every pending job believed. `outer`, `inner` and
+    `replicates` are the Monte Carlo sizes of every valuation (`replicated`, `value`). Lost steering is not modeled."""
 
     models: Composition
     outer: int
     inner: int
-    blocks: int
+    replicates: int
 
     def choose(self, statements: Sequence[Statement], *, now: float, rng: np.random.Generator) -> tuple[Plan, ...]:
         return tuple(self._one(st, now=now, rng=rng) for st in statements)
@@ -542,13 +543,12 @@ class Decomposed:
             landed = tuple(i for i, j in enumerate(jobs) if j.finish <= o.arrival)
             if landed not in conditioned:
                 conditioned[landed] = _believed(st.belief, [jobs[i].take for i in landed])
-            v = value(st.target, conditioned[landed].revise(takes[o.action], st.functionals).draws(
-                copy.deepcopy(entry), outer=self.outer, inner=self.inner), blocks=self.blocks)
+            v = value(st.target, replicated(conditioned[landed].revise(takes[o.action], st.functionals),
+                                            copy.deepcopy(entry), outer=self.outer, inner=self.inner,
+                                            replicates=self.replicates))
             valued.append(Valued(action=o.action, value=v.value, se=v.se, cost=o.cost, arrival=o.arrival))
-        # `rng` moves on by one set of standard draws, as `kg_star`'s does, whatever was valued.
-        p = st.functionals.shape[0]
-        rng.standard_normal((self.outer, p))
-        rng.standard_normal((self.inner, p))
+        # `rng` moves on by the replicates' standard draws, as `kg_star`'s does, whatever was valued.
+        advance(rng, p=st.functionals.shape[0], outer=self.outer, inner=self.inner, replicates=self.replicates)
         evidence = Evidence(valuations=tuple(Valuation(label=x.action, value=x.value, se=x.se, cost=x.cost)
                                              for x in valued),
                             target=st.target, draws=believed.draw(st.functionals, rng, draws=self.inner))

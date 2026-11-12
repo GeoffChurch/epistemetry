@@ -545,7 +545,7 @@ class ValueOfMoreUnits(Recordable, namespace="epistemetry"):
     floor: int
     outer: int
     inner: int
-    blocks: int
+    replicates: int
     draws: int
 
     def __post_init__(self) -> None:
@@ -603,7 +603,7 @@ class ValueOfMoreUnits(Recordable, namespace="epistemetry"):
         acts = [Action(label=f"+{h}", take=h, cost=self.cost.predict(seen, arm=arm, upcoming=seen.upcoming[:h]))
                 for h in horizons]
         _, vals = kg_star(b, self._matrix, target, acts, rng=rng, outer=self.outer, inner=self.inner,
-                          blocks=self.blocks)
+                          replicates=self.replicates)
         return _Valued(horizons=horizons, valuations=tuple(vals),
                        draws=b.draw(self._matrix, rng, draws=self.draws), target=target)
 

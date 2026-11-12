@@ -257,8 +257,8 @@ def _policy(stop: StopRule, *, price: float, floor: int, step: int) -> ValueOfMo
     return ValueOfMoreUnits(belief=Bootstrap(), functionals=_identity(1),
                             target=SameTarget(target=Priced(target=ThreeWay(margin=0.1), price=price)),
                             horizons=(1, 4, 16), step=step, cost=MeanSoFar(), stop=stop, floor=floor,
-                            outer=200,
-                            inner=50, blocks=10, draws=2000)
+                            outer=20,
+                            inner=50, replicates=10, draws=2000)
 
 
 #: The value-of-information stop, at whatever price its policy's target states.
@@ -312,25 +312,28 @@ class _Old:
 #: whole horizon KG* picked, as the policy did before `step` existed and before arms could stop on their own. Re-pinned
 #: from c1784af's threaded-stream values when draws became keyed by seed and place; the change was checked
 #: statistically, not by eye: over 1,000 orders a case, every summary rate (cost fraction, units, wrong calls, asks)
-#: moved by less than 2 standard errors of the difference (the largest |z| 1.68).
+#: moved by less than 2 standard errors of the difference (the largest |z| 1.68). Re-pinned again (2026-11-11) when
+#: values' standard errors came from independent replicates instead of batch means over one set of outer draws, checked
+#: the same way: the largest |z| 1.09 (1.58 paired by order), the units up slightly where a wider standard error stops
+#: later.
 _WHOLE_HORIZON = {
     "one": _Old(full=[1], total=71.41114324445203,
                 runs=[_OldRun(5, 8.278924551609306, [1], 0, 0), _OldRun(40, 71.41114324445203, [1], 0, 0),
-                      _OldRun(40, 71.41114324445205, [1], 0, 0), _OldRun(40, 71.41114324445205, [1], 0, 0),
-                      _OldRun(5, 6.793506709588247, [1], 0, 0), _OldRun(40, 71.41114324445203, [1], 0, 0)],
-                takes=[[5, 0], [5, 16, 1, 4, 4, 4, 6], [5, 1, 1, 4, 1, 1, 4, 4, 4, 1, 1, 13], [5, 1, 4, 16, 14],
-                       [5, 0], [5, 16, 16, 3]]),
+                      _OldRun(40, 71.41114324445205, [1], 0, 0), _OldRun(27, 49.079888427365404, [0], 1, 0),
+                      _OldRun(5, 6.793506709588247, [1], 0, 0), _OldRun(13, 24.287075972756927, [1], 0, 0)],
+                takes=[[5, 0], [5, 4, 1, 4, 1, 4, 16, 1, 1, 1, 2], [5, 1, 1, 4, 1, 1, 1, 4, 1, 1, 1, 4, 1, 1, 13],
+                       [5, 1, 1, 4, 16, 0], [5, 0], [5, 4, 4, 0]]),
     "pair": _Old(full=[0], total=420.59091306738026,
-                 runs=[_OldRun(21, 217.2915415095541, [0], 0, 1), _OldRun(16, 165.07738088130182, [0], 0, 1),
+                 runs=[_OldRun(21, 217.2915415095541, [0], 0, 1), _OldRun(32, 342.0825026225169, [0], 0, 1),
                        _OldRun(5, 55.01998857081321, [0], 0, 1), _OldRun(5, 56.3675191247333, [0], 0, 1),
                        _OldRun(21, 225.4758309638829, [0], 0, 1), _OldRun(5, 62.37115022305582, [0], 0, 1)],
-                 takes=[[5, 16, 0], [5, 1, 1, 1, 4, 4, 0], [5, 0], [5, 0], [5, 16, 0], [5, 0]]),
+                 takes=[[5, 16, 0], [5, 1, 1, 1, 4, 4, 16, 0], [5, 0], [5, 0], [5, 16, 0], [5, 0]]),
     "two": _Old(full=[1, 0], total=57.7496620840067,
-                runs=[_OldRun(11, 16.873586791343516, [1, 1], 1, 0), _OldRun(12, 16.059048359083256, [0, 1], 2, 0),
-                      _OldRun(7, 10.970877489128876, [1, 1], 1, 0), _OldRun(15, 23.378243583404554, [1, 0], 0, 0),
-                      _OldRun(20, 29.432943619702392, [1, 0], 0, 0), _OldRun(12, 16.70711747660781, [1, -1], 1, 0)],
-                takes=[[5, 4, 1, 1, 0], [5, 1, 1, 1, 4, 0], [5, 1, 1, 0], [5, 1, 1, 1, 1, 1, 4, 1, 0],
-                       [5, 1, 1, 1, 1, 4, 1, 1, 1, 4, 0], [5, 1, 1, 1, 4, 0]]),
+                runs=[_OldRun(9, 13.918726016141592, [1, 1], 1, 0), _OldRun(12, 16.059048359083256, [0, 1], 2, 0),
+                      _OldRun(19, 28.90131067862907, [1, 0], 0, 0), _OldRun(10, 15.543941321520435, [1, 1], 1, 0),
+                      _OldRun(11, 15.810293870755464, [1, 0], 0, 0), _OldRun(8, 10.713526118723482, [1, 0], 0, 0)],
+                takes=[[5, 1, 1, 1, 1, 0], [5, 1, 1, 1, 4, 0], [5, 1, 1, 4, 1, 1, 1, 1, 4, 0], [5, 1, 1, 1, 1, 1, 0],
+                       [5, 1, 1, 4, 0], [5, 1, 1, 1, 0]]),
 }
 
 
@@ -351,7 +354,7 @@ def _golden_case(name: str, *, step: int) -> tuple[Design, ValueOfMoreUnits, Sco
     policy = ValueOfMoreUnits(belief=Bootstrap(), functionals=_identity(outcomes.shape[1]),
                               target=SameTarget(target=target), horizons=(1, 4, 16), step=step, cost=MeanSoFar(),
                               stop=VALUE_STOP, floor=5,
-                              outer=200, inner=50, blocks=10, draws=1000)
+                              outer=20, inner=50, replicates=10, draws=1000)
     scoring: Scoring = AsksApart(ask=ASK) if name == "pair" else Exact()
     return _one_arm(outcomes, costs), policy, scoring
 
@@ -465,8 +468,8 @@ def _arms(effects: list[float], noise: list[float], *, u: int, seed: int) -> np.
 def _per_arm(stop: StopRule, *, price: float, step: int, cost: MeanSoFar | _Recording) -> ValueOfMoreUnits:
     return ValueOfMoreUnits(belief=Bootstrap(), functionals=_identity(1),
                             target=SameTarget(target=Priced(target=ThreeWay(margin=0.1), price=price)),
-                            horizons=(1, 4, 16), step=step, cost=cost, stop=stop, floor=5, outer=200, inner=50,
-                            blocks=10, draws=1000)
+                            horizons=(1, 4, 16), step=step, cost=cost, stop=stop, floor=5, outer=20, inner=50,
+                            replicates=10, draws=1000)
 
 
 def test_a_settled_arm_stops_by_itself_while_an_unsettled_one_goes_on() -> None:
@@ -562,8 +565,8 @@ def test_the_base_is_charged_to_the_last_live_arm_alone() -> None:
     u, at = 40, 8
     policy = ValueOfMoreUnits(belief=Bootstrap(), functionals=((1.0, 0.0),),
                               target=SameTarget(target=Priced(target=ThreeWay(margin=0.1), price=1e-4)),
-                              horizons=(1, 4, 16), step=1, cost=MeanSoFar(), stop=VALUE_STOP, floor=5, outer=200,
-                              inner=50, blocks=10, draws=1000)
+                              horizons=(1, 4, 16), step=1, cost=MeanSoFar(), stop=VALUE_STOP, floor=5, outer=20,
+                              inner=50, replicates=10, draws=1000)
     left_by: set[str] = set()
     for seed in range(40, 48):
         runs = {}
@@ -630,7 +633,7 @@ def _own_stake_design(u: int) -> Design:
 
 def _own_stake_policy(targets: _OwnStake, *, step: int) -> ValueOfMoreUnits:
     return ValueOfMoreUnits(belief=Bootstrap(), functionals=_identity(2), target=targets, horizons=(1, 4, 16),
-                            step=step, cost=MeanSoFar(), stop=VALUE_STOP, floor=5, outer=200, inner=50, blocks=10,
+                            step=step, cost=MeanSoFar(), stop=VALUE_STOP, floor=5, outer=20, inner=50, replicates=10,
                             draws=1000)
 
 
@@ -972,7 +975,7 @@ def test_a_replay_whose_policy_reads_a_covariate_the_design_lacks_is_refused_bef
     policy = ValueOfMoreUnits(belief=_NeverValued(), functionals=_identity(1),
                               target=SameTarget(target=Priced(target=ThreeWay(margin=0.1), price=1e-3)),
                               horizons=(1, 4), step=1, cost=ProportionalTo(covariate="base_seconds"), stop=VALUE_STOP,
-                              floor=2, outer=50, inner=20, blocks=5, draws=100)
+                              floor=2, outer=10, inner=20, replicates=5, draws=100)
     truth = Truth(calls=np.zeros((1, 1), dtype=int), drop=NoVeto())
     with pytest.raises(ValueError, match="base_seconds"):
         replay(design, policy, orders=[Order(units=tuple(range(u)), seed=(81,))], truth=truth,
@@ -989,8 +992,8 @@ def _realized_loss_preset() -> ValueOfMoreUnits:
                             target=SameTarget(target=AdoptKeepAskByStake(rates=(2e-6, 6e-6, 1.9e-5),
                                                                          weights=(0.25, 0.5, 0.25), uses=820.0)),
                             horizons=(1, 4, 16), step=1, cost=ProportionalTo(covariate="base_seconds"),
-                            stop=ValueOfInformation(margin=StandardErrors(k=1.0)), floor=5, outer=200, inner=50,
-                            blocks=10, draws=1000)
+                            stop=ValueOfInformation(margin=StandardErrors(k=1.0)), floor=5, outer=20, inner=50,
+                            replicates=10, draws=1000)
 
 
 def test_the_value_policy_records_and_revives_as_itself_through_strict_json() -> None:

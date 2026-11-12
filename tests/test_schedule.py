@@ -10,7 +10,8 @@ import numpy as np
 import pytest
 
 from epistemetry.design.decide import (Action as DecideAction, BestArm, Priced, PricedTarget, StandardErrors,
-                                       StopRule, ThreeWay, ValueOfInformation, greedy_batch, value)
+                                       StopRule, ThreeWay, ValueOfInformation, greedy_batch, replicated,
+                                       value)
 from epistemetry.design.schedule import (STATEMENT_VERSION, Action, Capacity, Composition, Decomposed, FixedModel,
                                          Launch, Plan, Quote, Refusal, StatedBelief, Statement, Underway, Use, admit,
                                          admits, forecasts, refusal_rate, start_errors)
@@ -147,8 +148,8 @@ def _statement(belief: StatedBelief, actions: Sequence[Action], *, functionals: 
                      functionals=functionals, target=target, stop=stop, actions=tuple(actions), underway=underway)
 
 
-def _decomposed(models: Composition, *, outer: int = 200, inner: int = 50, blocks: int = 10) -> Decomposed:
-    return Decomposed(models=models, outer=outer, inner=inner, blocks=blocks)
+def _decomposed(models: Composition, *, outer: int = 20, inner: int = 50, replicates: int = 10) -> Decomposed:
+    return Decomposed(models=models, outer=outer, inner=inner, replicates=replicates)
 
 
 def _independent(sds: Sequence[float]) -> LinearGaussian:
@@ -213,10 +214,10 @@ def test_decomposed_picks_what_greedy_batch_picks(seed: int, capacity: int, targ
     takes = [np.arange(10) == 5 + u for u in range(5)]
     old = greedy_batch(b, np.eye(5), target, [DecideAction(label=f"u{u}", take=takes[u], cost=COSTS[u])
                                                for u in range(5)], VOI, capacity=capacity,
-                       rng=np.random.default_rng(seed + 10), outer=400, inner=60, blocks=10)
+                       rng=np.random.default_rng(seed + 10), outer=40, inner=60, replicates=10)
     st = _anchor_statement(seed, target)
     assert st.belief == b
-    (plan,) = _decomposed(_cards(capacity), outer=400, inner=60, blocks=10).choose(
+    (plan,) = _decomposed(_cards(capacity), outer=40, inner=60, replicates=10).choose(
         [st], now=NOW, rng=np.random.default_rng(seed + 10))
     assert [c.action for c in plan.chosen] == [p.action.label for p in old]
     assert [c.value for c in plan.chosen] == [p.valuation.value for p in old]
@@ -349,7 +350,7 @@ def _builder(*, underway: tuple[Underway, ...], horizon: float | None, price: fl
 
 
 def _builder_round(*, underway: tuple[Underway, ...], horizon: float | None, price: float = 1e-12) -> Plan:
-    (plan,) = _decomposed(_cpus(), outer=2000, inner=200, blocks=20).choose(
+    (plan,) = _decomposed(_cpus(), outer=100, inner=200, replicates=20).choose(
         [_builder(underway=underway, horizon=horizon, price=price)], now=NOW, rng=np.random.default_rng(1))
     return plan
 
@@ -470,7 +471,7 @@ def test_with_nothing_else_worth_taking_the_second_alternative_is_taken() -> Non
     """The equivalence is soft: offered only the two alternatives, the solver takes both, the second for a small but
     positive value (tau > 0: it does tell the run's residual from the first's deviation), so the solver rediscovers
     the equivalence at the bottom of the barrel. The draws are many because the value is small."""
-    (plan,) = _decomposed(_cards(2), outer=2000, inner=2000, blocks=20).choose(
+    (plan,) = _decomposed(_cards(2), outer=100, inner=2000, replicates=20).choose(
         [_runs_statement(_runs(tau=TAU, shared=True), ["x", "y"])], now=NOW, rng=np.random.default_rng(0))
     assert [c.action for c in plan.chosen] == ["x", "y"]
     first, second = plan.chosen
@@ -484,8 +485,8 @@ def test_a_shared_residual_held_as_independent_noise_makes_a_second_alternative_
     def after_x(shared: bool) -> dict[str, float]:
         b = _runs(tau=TAU, shared=shared).believe(_candidate("x"))
         F = np.eye(len(b.mean))[:2]
-        return {x: value(BestArm(), b.revise(_candidate(x), F).draws(np.random.default_rng(3), outer=400, inner=60),
-                         blocks=10).value for x in ("y", "r01")}
+        return {x: value(BestArm(), replicated(b.revise(_candidate(x), F), np.random.default_rng(3), outer=40,
+                                               inner=60, replicates=10)).value for x in ("y", "r01")}
     latent, independent = after_x(True), after_x(False)
     assert latent["y"] < 0.05 * latent["r01"]
     assert independent["y"] > 0.5 * independent["r01"]

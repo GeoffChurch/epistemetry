@@ -12,7 +12,7 @@ import pytest
 
 from epistemetry.stats.belief import GaussianRevision
 from epistemetry.design.calibrate import ErrorPool, RevisionPool, recalibrated_draws
-from epistemetry.design.decide import ThreeWay, location_scale, value
+from epistemetry.design.decide import ThreeWay, location_scale, replicated, value
 from epistemetry.stats.checks import held_out_folds, pit, pit_shares
 
 SPIKE_SD, SLAB_P = 0.3, 0.1
@@ -84,11 +84,11 @@ def test_a_standard_normal_pool_reproduces_the_gaussian_value() -> None:
     revisions = RevisionPool.build(rev_rows, fallback={}, min_count=50)
     errors = ErrorPool.build(err_rows, fallback={}, min_count=50)
     target = ThreeWay(margin=0.5)
-    c, sc, inner = recalibrated_draws(np.array([center]), np.array([s]), revision_keys=["k"], error_keys=["k"],
-                                      revisions=revisions, errors=errors, rng=np.random.default_rng(3), outer=4000,
-                                      inner=400)
-    v_recal = value(target, location_scale(c, sc, inner), blocks=20)
+    recal_rng = np.random.default_rng(3)
+    v_recal = value(target, (location_scale(*recalibrated_draws(
+        np.array([center]), np.array([s]), revision_keys=["k"], error_keys=["k"], revisions=revisions, errors=errors,
+        rng=recal_rng, outer=200, inner=400)) for _ in range(20)))
     rev = GaussianRevision(center=np.array([center]), cov_now=np.array([[now]]), cov_after=np.array([[after]]),
                            shift_cov=np.array([[now - after]]))
-    v_gauss = value(target, rev.draws(np.random.default_rng(4), outer=4000, inner=400), blocks=20)
+    v_gauss = value(target, replicated(rev, np.random.default_rng(4), outer=200, inner=400, replicates=20))
     assert abs(v_recal.value - v_gauss.value) < 4 * math.hypot(v_recal.se, v_gauss.se) + 3e-3

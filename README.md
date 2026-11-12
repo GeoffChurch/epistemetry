@@ -566,7 +566,9 @@ functionals of the units.
   call governs, an ask free and answered at the true rate). A target a stop reads is a `PricedTarget`, with its
   `price`, what a unit of cost is worth in its risk's units: `Priced(target, price)` states one beside any target, and
   `AdoptKeepAskByStake`, whose loss holds the owner's exchange, derives its own, the mean rate. An action's
-  `value` is the risk now minus the expected risk after it. `kg_star` picks the action with the most value per unit
+  `value` is the risk now minus the expected risk after it, with its standard error over independent replicates
+  (`replicated`): batch means over one set of outer draws, which share their inner draws, missed the inner draws'
+  error. `kg_star` picks the action with the most value per unit
   cost over a menu that includes several horizons per unit, under `Precedence`. `greedy_batch` fills parallel
   capacity, treating pending measurements as taken at their predictive mean (the kriging believer, with the noise
   correlation in that mean). Stopping is a replayable `StopRule`, judged from recorded `Evidence`:

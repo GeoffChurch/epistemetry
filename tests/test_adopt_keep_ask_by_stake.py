@@ -143,6 +143,6 @@ def test_seeing_the_whole_population_is_worth_the_risk_now() -> None:
     b = FinitePopulation(population=60, observed=seen)
     now = float(ENDS.risk(b.draw(np.eye(2), np.random.default_rng(4), draws=200000)))
     _, vals = kg_star(b, np.eye(2), ENDS, [Action(label=f"+{h}", take=h, cost=1.0) for h in (4, 48)],
-                      rng=np.random.default_rng(5), outer=4000, inner=20, blocks=10)
+                      rng=np.random.default_rng(5), outer=400, inner=20, replicates=10)
     assert 0.0 < vals[0].value < vals[1].value
     assert abs(vals[1].value - now) < 3 * vals[1].se

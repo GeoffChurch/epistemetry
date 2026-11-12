@@ -9,7 +9,10 @@ that dominate a naive estimate's noise (for `BestArm`, both E[max]). The inner d
 action) come from ONE set of random numbers shared by every outer draw: drawn afresh per outer draw, a risk with a
 max of sample means (`BestArm`) is biased up by ~sigma / sqrt(d) after but not in the pooled now, and a measurement
 that adds nothing came out worth +7 standard errors (measured). Shared, the bias enters now and after alike and
-cancels. The standard error is by batch means over blocks of outer draws, as `selection.level_reading` does.
+cancels. Because every outer draw of one set shares those inner draws, the outer draws are not independent of each
+other, and batch means over them miss the inner draws' error (a reported 0.024 against a spread of 0.039 over seeds,
+measured): the standard error is over independent REPLICATES (`replicated`), each a fresh set of outer and inner draws
+with its own common random numbers.
 
 A target's risk is in its own units: the probability of a wrong class for `ThreeWay`, `LevelSet` and `AdoptKeepAsk`, and
 an opportunity loss in the functionals' units for `BestArm` and `AdoptKeepAskByStake` (what a wrong call forgoes, so a
@@ -38,13 +41,13 @@ no valuation: each is computed from its own copy of the generator, made before a
 
 STOPPING turns evidence into a flat READING (value per unit cost) and decides from the reading alone, so a live run
 and a replay of its recorded readings cannot disagree about a rule. Every result-affecting number (price, level,
-margin, blocks) is required.
+margin, replicates) is required.
 """
 from __future__ import annotations
 
 import copy
 import math
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Generic, Protocol, TypeVar
 
@@ -52,7 +55,7 @@ import numpy as np
 
 from epistemetry._shape import Float
 from epistemetry._values import ByValue
-from epistemetry.stats.belief import Belief
+from epistemetry.stats.belief import Belief, Revision
 from epistemetry.stats.pools import SERIAL, Pool
 from epistemetry.stats.records import Recordable
 
@@ -158,8 +161,8 @@ class LogScore(Recordable, namespace="epistemetry"):
     are identical and its value is exactly 0. A correction such as Miller-Madow computed with the pooled count breaks
     that: the pooled draws' effective number is the inner count, not the pooled one, and measured on 19 functionals an
     uninformative action came out at -0.069 bits. A functional the action moves keeps a small downward bias, from the
-    risk now: `value` reads it from each block's pooled draws, which hold outer/blocks draws of what the action finds,
-    so a functional the action settles reads low by about 1 / (2 (outer/blocks) ln 2) bits.
+    risk now: `value` reads it from each replicate's pooled draws, which hold `outer` draws of what the action finds,
+    so a functional the action settles reads low by about 1 / (2 outer ln 2) bits.
 
     A q of 0 or 1 never meets a contradicting draw, as q is read from the same draws, so the regret is finite."""
 
@@ -360,21 +363,25 @@ class Value:
     se: float
 
 
-def value(target: DrawTarget, after: Float[np.ndarray, "o d p"], *, blocks: int) -> Value:
-    """Risk now minus expected risk after, from a revision's draws after (`Revision.draws`). The risk now is from the
-    pooled after-draws of each block; the standard error by batch means over `blocks` blocks of outer draws."""
-    o = len(after)
-    if blocks < 2 or o < 2 * blocks:
-        raise ValueError(f"{o} outer draws cannot make {blocks} blocks of two or more")
-    risk_after = target.risk(after)                           # (o,)
-    size = o // blocks
-    vals = []
-    for b in range(blocks):
-        sl = slice(b * size, o if b == blocks - 1 else (b + 1) * size)
-        pooled = after[sl].reshape(-1, after.shape[-1])
-        vals.append(float(target.risk(pooled)) - float(risk_after[sl].mean()))
-    v = np.array(vals)
-    return Value(value=float(v.mean()), se=float(v.std(ddof=1) / math.sqrt(blocks)))
+def replicated(revision: Revision, rng: np.random.Generator, *, outer: int, inner: int,
+               replicates: int) -> Iterator[Float[np.ndarray, "o d p"]]:
+    """`replicates` independent sets of a revision's draws after, read from `rng` in turn: what `value` reads. Made
+    one at a time, so at most one set is held."""
+    if replicates < 2:
+        raise ValueError(f"replicates must be at least 2 (a standard error needs two), got {replicates}")
+    return (revision.draws(rng, outer=outer, inner=inner) for _ in range(replicates))
+
+
+def value(target: DrawTarget, replicates: Iterable[Float[np.ndarray, "o d p"]]) -> Value:
+    """Risk now minus expected risk after, from independent replicates of a revision's draws after (`replicated`),
+    each with its own common random numbers. In each, the risk now is from its pooled draws; the value is the mean
+    over replicates, and the standard error their spread, which holds the inner draws' error as well as the outer
+    draws' (this module's doc)."""
+    vals = np.array([float(target.risk(after.reshape(-1, after.shape[-1]))) - float(target.risk(after).mean())
+                     for after in replicates])
+    if len(vals) < 2:
+        raise ValueError(f"a value's standard error needs at least two replicates, got {len(vals)}")
+    return Value(value=float(vals.mean()), se=float(vals.std(ddof=1) / math.sqrt(len(vals))))
 
 
 # ---- actions and the policy --------------------------------------------------------------------------------------
@@ -403,26 +410,34 @@ class Valuation:
 
 
 def kg_star(b: Belief[T], functionals: Float[np.ndarray, "p n"], target: DrawTarget, actions: Sequence[Action[T]], *,
-            rng: np.random.Generator, outer: int, inner: int, blocks: int,
+            rng: np.random.Generator, outer: int, inner: int, replicates: int,
             pool: Pool = SERIAL) -> tuple[Action[T], list[Valuation]]:
-    """Every action valued from one set of standard draws; the best value per cost first. An action menu holding
-    several horizons of one unit set (continue 10 steps, 40, to the end) is KG*: value of information is not concave
-    in the measurements (Frazier & Powell 2010). Each action is valued on `pool` from its own copy of `rng`."""
+    """Every action valued from the same standard draws (`replicates` sets of `outer` by `inner`); the best value per
+    cost first. An action menu holding several horizons of one unit set (continue 10 steps, 40, to the end) is KG*:
+    value of information is not concave in the measurements (Frazier & Powell 2010). Each action is valued on `pool`
+    from its own copy of `rng`."""
     if not actions:
         raise ValueError("kg_star needs at least one action")
 
     def valued(job: tuple[Action[T], np.random.Generator]) -> Valuation:
         a, own = job
-        v = value(target, b.revise(a.take, functionals).draws(own, outer=outer, inner=inner), blocks=blocks)
+        v = value(target, replicated(b.revise(a.take, functionals), own, outer=outer, inner=inner,
+                                     replicates=replicates))
         return Valuation(label=a.label, value=v.value, se=v.se, cost=a.cost)
 
     vals = pool.map(valued, [(a, copy.deepcopy(rng)) for a in actions])
-    # `rng` itself moves on by one set of standard normal draws, whatever the belief, so a caller's later draws do
-    # not depend on what was valued.
-    p = functionals.shape[0]
-    rng.standard_normal((outer, p))
-    rng.standard_normal((inner, p))
+    # `rng` itself moves on by the replicates' standard normal draws, whatever the belief, so a caller's later draws
+    # do not depend on what was valued.
+    advance(rng, p=functionals.shape[0], outer=outer, inner=inner, replicates=replicates)
     return actions[best_per_cost(vals)], vals
+
+
+def advance(rng: np.random.Generator, *, p: int, outer: int, inner: int, replicates: int) -> None:
+    """Move `rng` on by what `replicates` Gaussian revisions of p functionals read, as a valuer does after valuing
+    from copies of it."""
+    for _ in range(replicates):
+        rng.standard_normal((outer, p))
+        rng.standard_normal((inner, p))
 
 
 def best_per_cost(valuations: Sequence[Valuation]) -> int:
@@ -443,7 +458,7 @@ class Pick:
 
 def greedy_batch(b: Belief[T], functionals: Float[np.ndarray, "p n"], target: PricedTarget,
                  actions: Sequence[Action[T]], stop: StopRule, *, capacity: int, rng: np.random.Generator,
-                 outer: int, inner: int, blocks: int, pool: Pool = SERIAL) -> list[Pick]:
+                 outer: int, inner: int, replicates: int, pool: Pool = SERIAL) -> list[Pick]:
     """Fill up to `capacity` slots (free GPUs, say) greedily: each pick the best value per cost given the picks
     before it as pending (`Belief.believe`), until the capacity is full, nothing measures anything new, or `stop` is
     met on what remains, each pick's menu valued on `pool`. A Gaussian belief's covariance after a batch does not
@@ -459,7 +474,7 @@ def greedy_batch(b: Belief[T], functionals: Float[np.ndarray, "p n"], target: Pr
         if not offered:
             break
         best, vals = kg_star(believed, functionals, target, [a for _, a in offered], rng=rng, outer=outer,
-                             inner=inner, blocks=blocks, pool=pool)
+                             inner=inner, replicates=replicates, pool=pool)
         evidence = Evidence(valuations=tuple(vals), target=target, draws=believed.draw(functionals, rng, draws=inner))
         if stop.met_reading(recorded(stop.reading(evidence))):
             break

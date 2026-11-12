@@ -50,5 +50,5 @@ def test_it_values_more_units_on_the_urn() -> None:
     seen = np.column_stack([rng.normal(1.0, 0.5, 12), rng.normal(10.0, 1.0, 12)])      # near adopt's edge, 0.1 x 10
     b = FinitePopulation(population=100, observed=seen)
     _, vals = kg_star(b, np.eye(2), T, [Action(label=f"+{h}", take=h, cost=1.0) for h in (2, 20, 88)],
-                      rng=np.random.default_rng(2), outer=400, inner=100, blocks=10)
+                      rng=np.random.default_rng(2), outer=40, inner=100, replicates=10)
     assert vals[0].value < vals[1].value < vals[2].value

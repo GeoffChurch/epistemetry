@@ -31,6 +31,7 @@ from epistemetry.design.decide import (
     greedy_batch,
     kg_star,
     recorded,
+    replicated,
     value,
 )
 from epistemetry.stats.records import revive
@@ -46,7 +47,7 @@ def _rev(center: list[float], var_now: list[float], var_after: list[float]) -> G
 
 
 def _value(target: DrawTarget, rev: GaussianRevision, seed: int) -> tuple[float, float]:
-    v = value(target, rev.draws(np.random.default_rng(seed), outer=4000, inner=400), blocks=20)
+    v = value(target, replicated(rev, np.random.default_rng(seed), outer=200, inner=400, replicates=20))
     return v.value, v.se
 
 
@@ -108,8 +109,8 @@ def test_kg_star_picks_the_best_value_per_cost_and_reports_every_action() -> Non
     b = _belief()
     cheap = Action(label="unit0", take=np.array([False, False, True, False]), cost=1.0)
     dear = Action(label="unit1", take=np.array([False, False, False, True]), cost=50.0)
-    pick, vals = kg_star(b, np.eye(2), BestArm(), [cheap, dear], rng=np.random.default_rng(4), outer=2000,
-                         inner=200, blocks=20)
+    pick, vals = kg_star(b, np.eye(2), BestArm(), [cheap, dear], rng=np.random.default_rng(4), outer=100,
+                         inner=200, replicates=20)
     assert pick.label == "unit0"
     assert {v.label for v in vals} == {"unit0", "unit1"}
     assert all(math.isfinite(v.value) and v.cost > 0 for v in vals)
@@ -132,8 +133,8 @@ def test_precedence_refuses_a_measurement_before_its_predecessor() -> None:
                         present=np.array([True, False, False, False]), predecessor=b.predecessor)
     jump = Action(label="unit1 later", take=np.array([False, False, False, True]), cost=1.0)
     with pytest.raises(ValueError, match="predecessor"):
-        kg_star(b0, np.eye(2), BestArm(), [jump], rng=np.random.default_rng(5), outer=100, inner=20,
-                blocks=4)
+        kg_star(b0, np.eye(2), BestArm(), [jump], rng=np.random.default_rng(5), outer=25, inner=20,
+                replicates=4)
 
 
 def test_value_of_information_is_met_only_when_every_value_clears_the_margin() -> None:
@@ -170,8 +171,8 @@ def test_greedy_batch_stops_at_a_level_its_target_has_reached() -> None:
     b, acts = _three_units()
     target = Priced(target=ThreeWay(margin=0.1), price=1e-12)
     loose = AtLevel(level=3.0, margin=StandardErrors(k=0.0), blocks=4)      # three calls: a risk of at most 3
-    assert greedy_batch(b, np.eye(3), target, acts, loose, capacity=3, rng=np.random.default_rng(19), outer=64,
-                        inner=32, blocks=4) == []
+    assert greedy_batch(b, np.eye(3), target, acts, loose, capacity=3, rng=np.random.default_rng(19), outer=16,
+                        inner=32, replicates=4) == []
 
 
 def test_at_level_and_observed() -> None:
@@ -209,10 +210,10 @@ def test_greedy_batch_of_one_is_kg_star() -> None:
     b, acts = _three_units()
     never = ValueOfInformation(margin=StandardErrors(k=0.0))
     cheap = Priced(target=BestArm(), price=1e-12)                    # every action is worth its cost: never met
-    single, _ = kg_star(b, np.eye(3), cheap, acts, rng=np.random.default_rng(6), outer=2000, inner=200,
-                        blocks=20)
+    single, _ = kg_star(b, np.eye(3), cheap, acts, rng=np.random.default_rng(6), outer=100, inner=200,
+                        replicates=20)
     batch = greedy_batch(b, np.eye(3), cheap, acts, never, capacity=1, rng=np.random.default_rng(6),
-                         outer=2000, inner=200, blocks=20)
+                         outer=100, inner=200, replicates=20)
     assert [p.action.label for p in batch] == [single.label]
 
 
@@ -222,7 +223,7 @@ def test_greedy_batch_fills_capacity_without_repeating_an_action() -> None:
     never = ValueOfInformation(margin=StandardErrors(k=0.0))
     batch = greedy_batch(b, np.eye(3), Priced(target=BestArm(), price=1e-12), acts, never, capacity=3,
                          rng=np.random.default_rng(7),
-                         outer=2000, inner=200, blocks=20)
+                         outer=100, inner=200, replicates=20)
     labels = [p.action.label for p in batch]
     assert len(labels) == 3 and len(set(labels)) == 3
 
@@ -233,7 +234,7 @@ def test_greedy_batch_stops_filling_when_the_rule_is_met() -> None:
     stop = ValueOfInformation(margin=StandardErrors(k=0.0))
     dear = Priced(target=BestArm(), price=10.0)                      # nothing is worth 10 per unit cost
     assert greedy_batch(b, np.eye(3), dear, acts, stop, capacity=3, rng=np.random.default_rng(8),
-                        outer=500, inner=100, blocks=10) == []
+                        outer=50, inner=100, replicates=10) == []
 
 
 def test_believing_pending_measurements_keeps_the_mean_and_shrinks_the_covariance() -> None:
@@ -245,27 +246,28 @@ def test_believing_pending_measurements_keeps_the_mean_and_shrinks_the_covarianc
 
 
 def test_a_gaussian_belief_s_values_and_draws_are_unchanged_by_the_revision_protocol() -> None:
-    """Recorded before revisions became samplers (2026-10-14): `kg_star`, `greedy_batch` and the predictive draws of
-    a Gaussian belief read the same random numbers in the same order, and leave the generator where they did."""
+    """Recorded before revisions became samplers (2026-10-14), and again when values became replicated (2026-11-11):
+    `kg_star`, `greedy_batch` and the predictive draws of a Gaussian belief read the same random numbers in the same
+    order, and leave the generator where they did."""
     from epistemetry.design.decide import greedy_batch
     b, acts = _three_units()
     rng = np.random.default_rng(11)
-    pick, vals = kg_star(b, np.eye(3), BestArm(), acts, rng=rng, outer=64, inner=32, blocks=4)
+    pick, vals = kg_star(b, np.eye(3), BestArm(), acts, rng=rng, outer=16, inner=32, replicates=4)
     assert pick.label == "unit0"
     np.testing.assert_allclose([(v.value, v.se) for v in vals],
-                               [(0.0486102499447716, 0.0056041340688919574),
-                                (0.0693270816129058, 0.006230131680626833),
-                                (0.069327081612906, 0.006230131680626692)], rtol=1e-12)
-    assert rng.random() == pytest.approx(0.39731505992622806, rel=1e-15)
+                               [(0.09814070169836603, 0.023685083511204453),
+                                (0.09865257092614298, 0.014303705447873774),
+                                (0.07927541797831633, 0.013561497479004975)], rtol=1e-12)
+    assert rng.random() == pytest.approx(0.26107458751027735, rel=1e-15)
     rng = np.random.default_rng(12)
     batch = greedy_batch(b, np.eye(3), Priced(target=ThreeWay(margin=0.1), price=1e-12), acts,
-                         ValueOfInformation(margin=StandardErrors(k=0.0)), capacity=3, rng=rng, outer=64, inner=32,
-                         blocks=4)
+                         ValueOfInformation(margin=StandardErrors(k=0.0)), capacity=3, rng=rng, outer=16, inner=32,
+                         replicates=4)
     assert [p.action.label for p in batch] == ["unit0", "unit1", "unit2"]
     np.testing.assert_allclose([(p.valuation.value, p.valuation.se) for p in batch],
-                               [(0.11962890625, 0.023251964745858427), (0.10986328125, 0.02755654503812981),
-                                (0.083984375, 0.018818370355201345)], rtol=1e-12)
-    assert rng.random() == pytest.approx(0.43986348991592894, rel=1e-15)
+                               [(0.10009765625, 0.010708843847393217), (0.15771484375, 0.010129139246420319),
+                                (0.14892578125, 0.01276709971942603)], rtol=1e-12)
+    assert rng.random() == pytest.approx(0.5173750498692482, rel=1e-15)
     rng = np.random.default_rng(13)
     assert float(b.draw(np.eye(3), rng, draws=5).sum()) == pytest.approx(5.191991137650855, rel=1e-12)
     assert rng.random() == pytest.approx(0.40873333268977363, rel=1e-15)
@@ -277,7 +279,7 @@ def test_kg_star_values_every_action_on_common_random_numbers() -> None:
     b, acts = _three_units()
     twin = Action(label="unit0 again", take=acts[0].take, cost=acts[0].cost)
     _, vals = kg_star(b, np.eye(3), BestArm(), [acts[0], acts[1], twin], rng=np.random.default_rng(14),
-                      outer=64, inner=32, blocks=4)
+                      outer=16, inner=32, replicates=4)
     assert (vals[0].value, vals[0].se) == (vals[2].value, vals[2].se)
     assert vals[1].value != vals[0].value
 
@@ -369,7 +371,7 @@ def test_greedy_batch_prices_its_stop_at_its_target_s_price() -> None:
     b, acts = _three_units()
     spy = _Spy(ValueOfInformation(margin=StandardErrors(k=0.0)))
     greedy_batch(b, np.eye(3), Priced(target=ThreeWay(margin=0.1), price=0.0123), acts, spy, capacity=3,
-                 rng=np.random.default_rng(16), outer=64, inner=32, blocks=4)
+                 rng=np.random.default_rng(16), outer=16, inner=32, replicates=4)
     assert spy.readings and all(r["price"] == 0.0123 for r in spy.readings)
 
 
@@ -381,9 +383,10 @@ def test_kg_star_and_greedy_batch_value_the_same_on_a_thread_pool_as_serially() 
     runs = []
     for pool in (Serial(), Threads(workers=3)):
         rng = np.random.default_rng(16)
-        pick, vals = kg_star(b, np.eye(3), BestArm(), acts, rng=rng, outer=64, inner=32, blocks=4, pool=pool)
+        pick, vals = kg_star(b, np.eye(3), BestArm(), acts, rng=rng, outer=16, inner=32, replicates=4, pool=pool)
         picks = greedy_batch(b, np.eye(3), Priced(target=ThreeWay(margin=0.1), price=1e-12), acts,
-                             ValueOfInformation(margin=StandardErrors(k=0.0)), capacity=2, rng=rng, outer=64, inner=32, blocks=4, pool=pool)
+                             ValueOfInformation(margin=StandardErrors(k=0.0)), capacity=2, rng=rng, outer=16, inner=32,
+                             replicates=4, pool=pool)
         runs.append((pick.label, vals, [(p.action.label, p.valuation) for p in picks], rng.random()))
     assert runs[0] == runs[1]
 
@@ -411,25 +414,49 @@ def test_the_log_score_risk_is_the_summed_binary_entropy_and_the_mean_regret() -
 
 
 def test_an_action_that_informs_nothing_is_worth_exactly_zero_bits() -> None:
-    """Common inner draws: an uninformative action's outer draws all hold the same inner draws."""
+    """Common inner draws: an uninformative action's outer draws all hold their replicate's inner draws."""
     rng = np.random.default_rng(1)
-    inner = (rng.uniform(size=(200, 19)) < rng.uniform(size=19)).astype(float)
-    after = np.repeat(inner[None], 40, axis=0)
-    assert abs(value(LogScore(), after, blocks=4).value) < 1e-12
+    q = rng.uniform(size=19)
+    reps = [np.repeat((rng.uniform(size=(200, 19)) < q).astype(float)[None], 40, axis=0) for _ in range(5)]
+    v = value(LogScore(), reps)
+    assert abs(v.value) < 1e-12 and v.se < 1e-12
 
 
 def test_an_action_that_reveals_a_fair_coin_is_worth_one_bit() -> None:
     """Each outer draw settles functional 0 (its inner draws all agree); functional 1 is untouched. The risk now is
-    read per block of outer/blocks = 40 outer draws, so the settled coin reads low by about 1 / (2 * 40 * ln 2)."""
+    read from each replicate's 40 outer draws, so the settled coin reads low by about 1 / (2 * 40 * ln 2)."""
     rng = np.random.default_rng(2)
-    o, d = 400, 400
-    coin = (rng.uniform(size=o) < 0.5).astype(float)
-    other = (rng.uniform(size=d) < 0.3).astype(float)
-    after = np.stack([np.repeat(coin[:, None], d, 1), np.repeat(other[None], o, 0)], axis=-1)
-    v = value(LogScore(), after, blocks=10)
+    o, d = 40, 400
+
+    def one() -> np.ndarray:
+        coin = (rng.uniform(size=o) < 0.5).astype(float)
+        other = (rng.uniform(size=d) < 0.3).astype(float)
+        return np.stack([np.repeat(coin[:, None], d, 1), np.repeat(other[None], o, 0)], axis=-1)
+
+    v = value(LogScore(), (one() for _ in range(10)))
     assert v.value == pytest.approx(1.0 - 1.0 / (2 * 40 * math.log(2)), abs=3 * v.se + 0.005)
 
 
 def test_the_log_score_reads_only_binary_draws() -> None:
     with pytest.raises(ValueError, match="binary"):
         LogScore().risk(np.array([[0.0, 0.5], [1.0, 1.0]]))
+
+
+def test_the_standard_error_holds_the_inner_draws_error() -> None:
+    """With few inner draws, shared by a replicate's outer draws, most of a value's error is theirs. Batch means over
+    the outer draws of one set reported 0.024 here against a spread of 0.039 over seeds; replicates report the
+    spread."""
+    rev = _rev([0.0, 0.1, 0.2, 0.3], [1.0] * 4, [0.5] * 4)
+    vals = [value(BestArm(), replicated(rev, np.random.default_rng(seed), outer=20, inner=50, replicates=20))
+            for seed in range(150)]
+    spread = float(np.std([v.value for v in vals], ddof=1))
+    reported = float(np.sqrt(np.mean([v.se ** 2 for v in vals])))
+    assert 0.8 < spread / reported < 1.25
+
+
+def test_a_value_needs_two_replicates() -> None:
+    rev = _rev([0.0], [1.0], [0.5])
+    with pytest.raises(ValueError, match="replicates"):
+        replicated(rev, np.random.default_rng(0), outer=10, inner=10, replicates=1)
+    with pytest.raises(ValueError, match="replicates"):
+        value(BestArm(), [rev.draws(np.random.default_rng(0), outer=10, inner=10)])

@@ -45,7 +45,7 @@ JUDGED = Judgment(step=Step(units=4, arms=frozenset({1})), rules={0: VALUE_STOP,
 
 POLICY = ValueOfMoreUnits(belief=Bootstrap(), functionals=((1.0, 0.0), (0.0, 1.0)), target=SameTarget(target=STAKE),
                           horizons=(1, 4, 16), step=1, cost=ProportionalTo(covariate="base_seconds"), stop=VALUE_STOP,
-                          floor=5, outer=200, inner=50, blocks=10, draws=1000)
+                          floor=5, outer=20, inner=50, replicates=10, draws=1000)
 
 USE = Use(amounts={"cards": 1.0, "cpus": 8.0}, runtime=6.0)
 CAPACITY = Capacity(at=100.0, free={"n1": {"cards": 2.0, "cpus": 16.0}})

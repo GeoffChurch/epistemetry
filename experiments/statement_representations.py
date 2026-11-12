@@ -13,7 +13,7 @@ condition on one candidate (`believe`). Valuing is timed on a sample of candidat
 would take longer than `--budget` seconds; the table says which.
 
     OMP_NUM_THREADS=8 .venv/bin/python experiments/statement_representations.py --m 2000 10000 --p 300 --q 5 \\
-        --outer 200 --inner 50 --blocks 10 --budget 120
+        --outer 20 --inner 50 --replicates 10 --budget 120
 """
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ from dataclasses import dataclass, fields
 
 import numpy as np
 
-from epistemetry.design.decide import BestArm, value
+from epistemetry.design.decide import BestArm, replicated, value
 from epistemetry.stats.belief import FactoredGaussian, LinearGaussian
 
 
@@ -72,7 +72,7 @@ def _bytes(belief: FactoredGaussian | LinearGaussian) -> int:
     return sum(getattr(belief, f.name).nbytes for f in fields(belief))
 
 
-def _measure(name: str, build: Callable[[], FactoredGaussian | LinearGaussian], *, m: int, functionals: np.ndarray, outer: int, inner: int, blocks: int,
+def _measure(name: str, build: Callable[[], FactoredGaussian | LinearGaussian], *, m: int, functionals: np.ndarray, outer: int, inner: int, replicates: int,
              budget: float) -> Row:
     t = time.perf_counter()
     belief = build()
@@ -82,8 +82,8 @@ def _measure(name: str, build: Callable[[], FactoredGaussian | LinearGaussian], 
 
     def one(j: int) -> float:
         take = np.arange(m) == j
-        return value(target, belief.revise(take, functionals).draws(copy.deepcopy(rng), outer=outer, inner=inner),
-                     blocks=blocks).value
+        return value(target, replicated(belief.revise(take, functionals), copy.deepcopy(rng), outer=outer,
+                                        inner=inner, replicates=replicates)).value
 
     t = time.perf_counter()
     one(0)
@@ -110,7 +110,7 @@ def main() -> None:
     ap.add_argument("--q", type=int, required=True)
     ap.add_argument("--outer", type=int, required=True)
     ap.add_argument("--inner", type=int, required=True)
-    ap.add_argument("--blocks", type=int, required=True)
+    ap.add_argument("--replicates", type=int, required=True)
     ap.add_argument("--budget", type=float, required=True, help="seconds a whole menu may take before it is sampled")
     args = ap.parse_args()
     print("| representation | m | belief MiB | build s | value menu s | candidates timed | peak traced MiB | "
@@ -118,7 +118,7 @@ def main() -> None:
     print("|---|---|---|---|---|---|---|---|")
     for m in args.m:
         fac, F = _model(m=m, p=args.p, q=args.q, seed=m)
-        mc = dict(outer=args.outer, inner=args.inner, blocks=args.blocks, budget=args.budget)
+        mc = dict(outer=args.outer, inner=args.inner, replicates=args.replicates, budget=args.budget)
         rows = [_measure("factored", lambda: FactoredGaussian(mean=fac.mean, cov=fac.cov, loadings=fac.loadings,
                                                               noise=fac.noise, present=fac.present),
                          m=m, functionals=F, **mc),  # type: ignore[arg-type]
