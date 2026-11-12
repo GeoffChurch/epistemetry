@@ -307,17 +307,28 @@ instance with inference of its own, the fitted panel model (`panel_fit`).
   share of their spread that is the axis's uniform and integrated by Gauss-Legendre points; each member is still
   N(mu, tau^2) marginally. Every `HyperPrior` states its Hessian (`log_prior_hessian`).
 
-- `hyperposterior`: `LaplaceHyperposterior(model, coordinates=, targets=, point=, trust=, precision_floor=)`, a
-  Laplace posterior over every hyperparameter of an exact model given its history, kept online. Its expansion at a
-  point holds log p(theta | H)'s value, exact gradient and Hessian (the model's log prior, each offset no observation
-  reads at its own normal prior, the box as support) and the targets' posterior given H to first order
+- `hyperposterior`: `LaplaceHyperposterior(model, coordinates=, targets=, point=, trust=, precision_floor=, tail=,
+  loop=)`, a Laplace posterior over every hyperparameter of an exact model given its history, kept online. Its
+  expansion at a point holds log p(theta | H)'s value, exact gradient and Hessian (the model's log prior, each offset
+  no observation reads at its own normal prior, the box as support) and the targets' posterior given H to first order
   (`posterior_tangents`), a spread no observation reads held apart exactly as s^2 K (`Coordinates.of(model, lower=,
-  upper=, log_scale=)`: linearized coordinates, then additive). `update(rows=, noise=, values=)` takes any linear
-  measurements of the targets and returns the `Mode` of log p(theta | H, T) on the expansion's model by trust-region
-  Newton from the last one (`TrustRegion(drift_sd=, max_refits=, tolerance=, max_steps=, max_step=)`: steps within
-  `drift_sd` history sds of the expansion, a point whose linearized covariance is indefinite outside); a step that
-  reaches the edge expands again there, the only refit. The results' density's gradient and Hessian are analytic.
-  `digest` is the model's, to ask whether this is the history expanded.
+  upper=, log_scale=)`: linearized coordinates, then additive). `update(rows=, noise=, values=, responsibilities=)`
+  takes any linear measurements of the targets and returns the `Mode` of log p(theta | H, T) on the expansion's model
+  by trust-region Newton from the last one (`TrustRegion(drift_sd=, max_refits=, tolerance=, max_steps=, max_step=)`:
+  steps within `drift_sd` history sds of the expansion, a point whose linearized covariance is indefinite outside); a
+  step that reaches the edge expands again there, the only refit. Under a seed tail (`tail`, below) Newton alternates
+  with the E-step from the given responsibilities (`loop`, an `EStep`) until none moves, so an outlying result is
+  read as the wide component; `Mode.responsibilities` are each result's, and `targets_given(mode, rows=, noise=,
+  values=)` the targets' posterior at the mode with the results read at them. Warm starts: results appended are
+  absorbed from the last mode and the responsibilities passed back in; `with_history(model, coordinates=, targets=,
+  start=)` is the posterior over a history that grew, expanded at the last mode. The results' density's gradient and
+  Hessian are analytic. `digest` is the model's, to ask whether this is the history expanded.
+- `seed_tail`: what a unit's measurements may do beyond the base Gaussian, a Strategy (`GaussianSeeds()`, or
+  `ContaminatedSeeds(wide=, scale=)`: a share `wide` of deviations `scale` times wider). `e_step(tail, mean=, cov=,
+  noise=, values=, start=, held=, loop=)` is variational EM's E-step for the responsibilities under a Gaussian
+  posterior of the results' latent part; `tailed_belief` runs it over a `LinearGaussian`'s present measurements,
+  `mixture_score` scores a value under the mixture predictive, and `contamination_mle(cells, wide_bounds=,
+  scale_bounds=, grid_points=)` fits `wide` and `scale` to replicate cells by maximum likelihood (`TailEstimate`).
 - `spread_priors`: the spreads' priors as Strategies over named hyperparameters (`Treatments` of `JointDivision`,
   `PenalizedComplexity`, `Pooled`), each owning the coordinates its spreads are carried in, with its log density, every
   Jacobian and constant included, and its gradient.

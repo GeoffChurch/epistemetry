@@ -25,6 +25,22 @@ update). The mode is trusted when Newton converged inside the region with the pr
 coordinates off the box's bounds. The covariance's first-order carry is the plain sum C0 + sum_i d_i dC/dx_i, and the
 region is what keeps it safe.
 
+THE SEED TAIL (`seed_tail.SeedTail`, a Strategy given at construction). Under a tail each result is one unit's, its
+deviation the base Gaussian or, by its responsibility, wider: variational EM. The update alternates Newton, on the
+results' noise inflated at the current responsibilities, with the E-step at Newton's mode (each result's
+responsibility from its deviation's second moment under the targets' linearized posterior there), until no
+responsibility moves by more than `EStep.tolerance` (at most `EStep.passes` alternations, each E-step at most as many
+passes). Newton's objective at fixed responsibilities is the bound's part in x exactly; the mode's precision is the
+inflated Gaussian's, not the bound's after the responsibilities respond. Under `GaussianSeeds` every responsibility is 0
+and the update is Newton alone. The targets' posterior given H and T at the mode reads the results at their
+responsibilities (`targets_given`).
+
+WARM STARTS. `update` starts from the last mode and the responsibilities it is given, so results appended to those
+already read are absorbed from the last mode (the consumer passes the last `Mode.responsibilities` with the new
+results' after them). A history that grew is a new model: `with_history` is the posterior over it expanded at this
+one's mode (the expansion is the cost a refit pays; Newton then starts where the last fit ended), where a fit from the
+start expands at its start and reaches the mode by refits at the region's edge.
+
 On a 58-hyperparameter model with a few thousand observations, central differences of the exact gradient took about
 450 s per Hessian and the Jacobian 2-4 minutes per expansion; the exact ones here are measured by
 `experiments/hyperposterior_cost.py`.
@@ -40,6 +56,7 @@ import numpy as np
 
 from epistemetry._shape import Float, Int
 from epistemetry.models.lgm import ExactGaussian
+from epistemetry.models.seed_tail import EStep, SeedTail, e_step, inflated
 from epistemetry.stats.records import Recordable
 
 _LOG_2PI = math.log(2 * math.pi)
@@ -192,10 +209,12 @@ class Expansion:
 
 class Mode(NamedTuple):
     """Where `LaplaceHyperposterior.update` left the mode: `x` and its hyperparameters `theta`; the model's precision
-    there (`precision`, minus the Hessian of log p(x | H, T)) and the covariance a consumer reads (`covariance`, the
-    precision's eigenvalues held at the floor and the box's precision added); whether it is `trusted` (Newton
-    `converged` inside the region and the precision is positive definite off the box's bounds), whether it stopped at
-    the region's edge with no refit left (`at_edge`), Newton's steps and the refits it took."""
+    there (`precision`, minus the Hessian of log p(x | H, T) at the results' responsibilities) and the covariance a
+    consumer reads (`covariance`, the precision's eigenvalues held at the floor and the box's precision added); whether
+    it is `trusted` (Newton `converged` inside the region, the precision is positive definite off the box's bounds, and
+    the tail's alternation settled: `tail_converged`), whether it stopped at the region's edge with no refit left
+    (`at_edge`), Newton's steps in its last run, the refits it took, each result's `responsibilities` and the
+    alternations of Newton with the E-step it took."""
 
     x: Float[np.ndarray, "p"]
     theta: Mapping[str, float]
@@ -207,6 +226,16 @@ class Mode(NamedTuple):
     at_edge: bool
     iterations: int
     refits: int
+    responsibilities: Float[np.ndarray, "r"]
+    alternations: int
+    tail_converged: bool
+
+
+class TargetsGiven(NamedTuple):
+    """The targets' posterior given the history and the results at a mode, on the expansion's model."""
+
+    mean: Float[np.ndarray, "t"]
+    cov: Float[np.ndarray, "t t"]
 
 
 class _Projected(NamedTuple):
@@ -234,11 +263,13 @@ class _Step(NamedTuple):
 
 class LaplaceHyperposterior:
     """The posterior over `coordinates` given the history `model`, by Laplace at an expansion, updated online as
-    results arrive (the module docstring). Mutable: it holds its expansions (by point, each a pure function of it) and
-    the last mode. `digest` is the model's: a consumer asks whether this is the history it expanded by comparing it."""
+    results arrive (the module docstring), the results read under the seed tail `tail` with the E-loop `loop`. Mutable:
+    it holds its expansions (by point, each a pure function of it) and the last mode. `digest` is the model's: a
+    consumer asks whether this is the history it expanded by comparing it."""
 
     def __init__(self, model: ExactGaussian, *, coordinates: Coordinates, targets: Int[np.ndarray, "t"],
-                 point: Mapping[str, float], trust: TrustRegion, precision_floor: float) -> None:
+                 point: Mapping[str, float], trust: TrustRegion, precision_floor: float, tail: SeedTail,
+                 loop: EStep) -> None:
         if not precision_floor > 0:
             raise ValueError(f"the precision floor must be positive, got {precision_floor}")
         self.model = model
@@ -246,6 +277,8 @@ class LaplaceHyperposterior:
         self.targets = np.asarray(targets, dtype=np.int64)
         self.trust = trust
         self.precision_floor = precision_floor
+        self.tail = tail
+        self.loop = loop
         self.digest = model.digest()
         self._unread = {o: sd for o, sd in model.design.offsets.items() if o not in model.offsets}
         self._expansions: dict[bytes, Expansion] = {}
@@ -254,6 +287,18 @@ class LaplaceHyperposterior:
             raise ValueError("the point must be inside the box")
         self.expansion = self.expanded(x)
         self.x = x
+
+    def with_history(self, model: ExactGaussian, *, coordinates: Coordinates, targets: Int[np.ndarray, "t"],
+                     start: Mapping[str, float]) -> LaplaceHyperposterior:
+        """The posterior over a history that grew (`model`, its `coordinates` and `targets`), expanded at this one's
+        last mode: every hyperparameter both posteriors move at its value here, any other at `start`, clipped into the
+        new box. The trust region, floor, tail and loop are this one's."""
+        here = self.coordinates.theta(self.x, additive_zero=False)
+        shared = {h: here[h] for h in coordinates.names if h in self.coordinates.names}
+        point = coordinates.theta(np.clip(coordinates.x_of({**start, **coordinates.held, **shared}), coordinates.lower,
+                                          coordinates.upper), additive_zero=False)
+        return LaplaceHyperposterior(model, coordinates=coordinates, targets=targets, point=point, trust=self.trust,
+                                     precision_floor=self.precision_floor, tail=self.tail, loop=self.loop)
 
     # -- the history's part ------------------------------------------------------------------------------------------
 
@@ -342,6 +387,37 @@ class LaplaceHyperposterior:
         return _Projected(mean=rows @ e.mean, jacobian=rows @ e.mean_jacobian, cov=rows @ e.cov @ rows.T,
                           cov_jacobian=cov_jacobian, additive=additive, noise=noise, values=values)
 
+    def _latent(self, x: Float[np.ndarray, "p"], projected: _Projected) -> tuple[np.ndarray, np.ndarray]:
+        """The results' mean and covariance through the targets given H at `x`, before their noise: R m(x) and
+        R C(x) R^T on the expansion's model."""
+        n = self.coordinates.linearized
+        d = np.asarray(x[:n]) - self.expansion.x[:n]
+        scale = np.exp(2.0 * np.asarray(x[n:]))
+        latent = projected.cov + np.tensordot(d, projected.cov_jacobian, axes=1)
+        if len(scale):
+            latent = latent + np.tensordot(scale, projected.additive, axes=1)
+        return projected.mean + projected.jacobian @ d, (latent + latent.T) / 2
+
+    def predicted(self, x: Float[np.ndarray, "p"], *, rows: Float[np.ndarray, "r t"]) -> tuple[
+            Float[np.ndarray, "r"], Float[np.ndarray, "r r"]]:
+        """R m(x) and R C(x) R^T for results with `rows`, on the current expansion's model: what the E-step reads."""
+        rows = np.asarray(rows, dtype=np.float64)
+        r = len(rows)
+        return self._latent(x, self._projected(self.expansion, rows, np.zeros((r, r)), np.zeros(r)))
+
+    def targets_given(self, mode: Mode, *, rows: Float[np.ndarray, "r t"], noise: Float[np.ndarray, "r r"],
+                      values: Float[np.ndarray, "r"]) -> TargetsGiven:
+        """The targets' posterior given H and the results at `mode` (this posterior's last), on its expansion's
+        model, each result's noise inflated at its responsibility."""
+        if not np.array_equal(mode.x, self.x):
+            raise ValueError("the targets' posterior is read at this posterior's last mode, and this is not it")
+        rows, noise, values = (np.asarray(a, dtype=np.float64) for a in (rows, noise, values))
+        mean, cov = self.expansion.targets(mode.x)
+        s = rows @ cov @ rows.T + inflated(noise, self.tail.inflation(mode.responsibilities))
+        gain = np.linalg.solve((s + s.T) / 2, rows @ cov).T
+        post = cov - gain @ rows @ cov
+        return TargetsGiven(mean=mean + gain @ (values - rows @ mean), cov=(post + post.T) / 2)
+
     def log_results(self, x: Float[np.ndarray, "p"], projected: _Projected) -> tuple[float, np.ndarray, np.ndarray]:
         """log p(T | H, x) on the expansion's model, with its gradient and Hessian in x. With S the results'
         covariance, alpha = S^-1 (values - R m), S_i its derivative and a_i = R J_i + S_i alpha:
@@ -357,10 +433,7 @@ class LaplaceHyperposterior:
             return 0.0, np.zeros(p), np.zeros((p, p))
         d = np.asarray(x[:n]) - self.expansion.x[:n]
         scale = np.exp(2.0 * np.asarray(x[n:]))
-        latent = projected.cov + np.tensordot(d, projected.cov_jacobian, axes=1)
-        if len(scale):
-            latent = latent + np.tensordot(scale, projected.additive, axes=1)
-        latent = (latent + latent.T) / 2
+        _, latent = self._latent(x, projected)
         ev = np.linalg.eigvalsh(latent)
         if ev[0] < -NOT_PD * max(abs(ev[-1]), 1.0):
             raise np.linalg.LinAlgError("the results' linearized covariance is indefinite here")
@@ -385,20 +458,29 @@ class LaplaceHyperposterior:
 
     # -- the update -----------------------------------------------------------------------------------------------
 
-    def update(self, *, rows: Float[np.ndarray, "r t"], noise: Float[np.ndarray, "r r"],
-               values: Float[np.ndarray, "r"]) -> Mode:
+    def update(self, *, rows: Float[np.ndarray, "r t"], noise: Float[np.ndarray, "r r"], values: Float[np.ndarray, "r"],
+               responsibilities: Float[np.ndarray, "r"]) -> Mode:
         """The mode of log p(x | H, T) given the results T (`rows` of the targets, measured with `noise`, at
         `values`), by trust-region Newton from the last mode, expanding again where it reaches the region's edge (at
-        most `TrustRegion.max_refits` times). See the module docstring."""
-        rows, noise, values = (np.asarray(a, dtype=np.float64) for a in (rows, noise, values))
+        most `TrustRegion.max_refits` times), alternated with the tail's E-step from `responsibilities` (each result's
+        start: the last mode's for results it read, 0 for new ones). See the module docstring."""
+        rows, noise, values, rho = (np.asarray(a, dtype=np.float64) for a in (rows, noise, values, responsibilities))
         t = len(self.targets)
         if rows.ndim != 2 or rows.shape[1] != t or noise.shape != (len(rows),) * 2 or values.shape != (len(rows),):
             raise ValueError(f"the results need rows (r, {t}), noise (r, r) and values (r,), got {rows.shape}, "
                              f"{noise.shape} and {values.shape}")
+        if rho.shape != (len(rows),) or np.any((rho < 0) | (rho > 1)):
+            raise ValueError(f"the responsibilities are one probability per result, got shape {rho.shape}")
         x = self.x
-        refits = 0
+        refits = alternations = 0
+        settled = True
+        base: _Projected | None = None
+        for_expansion: Expansion | None = None
         while True:
-            projected = self._projected(self.expansion, rows, noise, values)
+            if for_expansion is not self.expansion:
+                base, for_expansion = self._projected(self.expansion, rows, noise, values), self.expansion
+            assert base is not None
+            projected = base._replace(noise=inflated(noise, self.tail.inflation(rho)))
             try:
                 self.log_results(x, projected)
             except np.linalg.LinAlgError:                     # the last mode is outside this expansion's range
@@ -409,6 +491,15 @@ class LaplaceHyperposterior:
             if step.at_edge and refits < self.trust.max_refits:
                 refits += 1
                 self.expansion = self.expanded(x)
+                continue
+            mean, cov = self._latent(x, base)
+            fit = e_step(self.tail, mean=mean, cov=cov, noise=noise, values=values, start=rho,
+                         held=np.zeros(len(rho), dtype=bool), loop=self.loop)
+            moved = float(np.abs(fit.responsibilities - rho).max()) if len(rho) else 0.0
+            settled = moved <= self.loop.tolerance
+            if not settled and alternations < self.loop.passes:
+                alternations += 1
+                rho = fit.responsibilities
                 continue
             break
         self.x = x
@@ -421,8 +512,9 @@ class LaplaceHyperposterior:
             positive = bool(ev.min() >= -NOT_PD * max(abs(ev.max()), 1.0))
         cov, _ = self.floored(step.precision)
         return Mode(x=x, theta=c.theta(x, additive_zero=False), precision=step.precision, covariance=cov,
-                    trusted=step.converged and positive and not step.at_edge, converged=step.converged,
-                    positive_definite=positive, at_edge=step.at_edge, iterations=step.iterations, refits=refits)
+                    trusted=step.converged and positive and not step.at_edge and settled, converged=step.converged,
+                    positive_definite=positive, at_edge=step.at_edge, iterations=step.iterations, refits=refits,
+                    responsibilities=rho, alternations=alternations, tail_converged=settled)
 
     def _objective(self, x: np.ndarray, projected: _Projected) -> tuple[float, np.ndarray, np.ndarray]:
         """-log p(x | H, T) on the model, less a constant, its gradient, and its Hessian (the model's precision)."""
