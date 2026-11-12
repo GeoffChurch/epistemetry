@@ -121,3 +121,30 @@ Best null in every cell, never falls as a panel grows, a flipped twin at 1.002, 
 On the battery, `loo/shared/*` is beaten by `weighted/shared/*` in every cell but costs four residual passes to its one, so both stay.
 
 **Before any of it becomes a preset or default,** on the pinned 14-embedder grid: the validity gate (a property of K, which the common component changes, so it must be rerun for `MultiplicityWeightedMean`), the calibration slope of each candidate, and the mass of negative residual correlation beyond the null, which decides whether a location-derived count for cancelling errors is worth building.
+
+## On the real panel (2026-11-12)
+
+The eight compositions on the pinned 14-embedder grid (30000 cells), through the validity gate, the duplication ladder with a negated copy, and the calibration slope:
+
+| arm | n_eff of 14 | gate (≤ 1.3) | k1 | k3 | negated copy | calibration slope [95% CI] |
+|---|---|---|---|---|---|---|
+| loo/positive/sum (`MEMBER_SUM`) | 7.35 | 1.0867 | 1.009 | 0.980 | 1.057 | −1.134 [−1.319, −0.950] |
+| loo/positive/maxdiv | 7.46 | 1.0867 | 1.015 | 0.996 | 1.072 | −1.130 [−1.314, −0.946] |
+| loo/shared/sum | 7.33 | 1.0867 | 0.999 | 0.963 | 1.007 | −1.070 [−1.248, −0.893] |
+| loo/shared/maxdiv | 7.62 | 1.0867 | 0.993 | 0.972 | 1.003 | −1.056 [−1.231, −0.880] |
+| weighted/positive/sum | 6.99 | 1.2087 | 1.003 | 1.001 | 1.020 | −1.144 [−1.336, −0.955] |
+| weighted/positive/maxdiv | 7.24 | 1.2392 | 1.000 | 0.999 | 1.005 | −1.139 [−1.328, −0.950] |
+| weighted/shared/sum | 7.27 | 1.0968 | 1.003 | 0.995 | 1.010 | −1.068 [−1.246, −0.888] |
+| weighted/shared/maxdiv | 7.43 | 1.1799 | 0.997 | 0.995 | 0.996 | −1.076 [−1.251, −0.898] |
+
+Every arm passes the gate and calibrates: every interval holds −1, and the squared reading sits closest to it.
+The weighted regressor flattens the real ladder and narrows the gate's margin, since its K depends on the multiplicities.
+
+**The real panel's anti-correlation is the common-factor model's, not cancelling errors.**
+63% of its residual off-diagonals lie below −3 null standard deviations (mean negative part −0.146 against 0.0023 under the null), and the weighted regressor barely moves that.
+The most negative pairs cross blocks of near-duplicate embedders, whose raw correlations with each other match the panel's; the negatives survive collapsing the largest block to one member.
+Removing one common factor from a panel of several blocks subtracts every other block's factor from each frame, so frames in different blocks anti-correlate while their errors are independent.
+A count crediting anti-correlation as cancelling errors would credit that as evidence, and is not built; the clip reads it as independence, which is right here, and the squared reading as redundancy, which is not, though it calibrates as well.
+What would reopen it: a residual that removes the block factors too (a k-factor model), after which a remaining negative correlation could be error cancellation.
+
+**Defaults and presets** are the owner's to choose from this frontier; `MEMBER_SUM` remains the only preset.
