@@ -20,6 +20,7 @@ from epistemetry.design.decide import (
     DrawTarget,
     Evidence,
     LevelSet,
+    LogScore,
     Observed,
     Priced,
     StandardErrors,
@@ -391,3 +392,44 @@ def test_a_thread_pool_needs_a_worker() -> None:
     from epistemetry.stats.pools import Threads
     with pytest.raises(ValueError, match="workers"):
         Threads(workers=0)
+
+
+# ---- LogScore: Lindley information on binary functionals --------------------------------------------------------
+
+def _binary_entropy(q: np.ndarray) -> float:
+    q = q[(q > 0) & (q < 1)]
+    return float(-(q * np.log2(q) + (1 - q) * np.log2(1 - q)).sum())
+
+
+def test_the_log_score_risk_is_the_summed_binary_entropy_and_the_mean_regret() -> None:
+    rng = np.random.default_rng(0)
+    draws = (rng.uniform(size=(500, 4)) < np.array([0.5, 0.1, 0.0, 1.0])).astype(float)
+    q = draws.mean(0)
+    assert float(LogScore().risk(draws)) == pytest.approx(_binary_entropy(q), rel=1e-12)
+    assert float(LogScore().regret(draws).mean()) == pytest.approx(_binary_entropy(q), rel=1e-12)
+    np.testing.assert_array_equal(LogScore().decide(draws), q)
+
+
+def test_an_action_that_informs_nothing_is_worth_exactly_zero_bits() -> None:
+    """Common inner draws: an uninformative action's outer draws all hold the same inner draws."""
+    rng = np.random.default_rng(1)
+    inner = (rng.uniform(size=(200, 19)) < rng.uniform(size=19)).astype(float)
+    after = np.repeat(inner[None], 40, axis=0)
+    assert abs(value(LogScore(), after, blocks=4).value) < 1e-12
+
+
+def test_an_action_that_reveals_a_fair_coin_is_worth_one_bit() -> None:
+    """Each outer draw settles functional 0 (its inner draws all agree); functional 1 is untouched. The risk now is
+    read per block of outer/blocks = 40 outer draws, so the settled coin reads low by about 1 / (2 * 40 * ln 2)."""
+    rng = np.random.default_rng(2)
+    o, d = 400, 400
+    coin = (rng.uniform(size=o) < 0.5).astype(float)
+    other = (rng.uniform(size=d) < 0.3).astype(float)
+    after = np.stack([np.repeat(coin[:, None], d, 1), np.repeat(other[None], o, 0)], axis=-1)
+    v = value(LogScore(), after, blocks=10)
+    assert v.value == pytest.approx(1.0 - 1.0 / (2 * 40 * math.log(2)), abs=3 * v.se + 0.005)
+
+
+def test_the_log_score_reads_only_binary_draws() -> None:
+    with pytest.raises(ValueError, match="binary"):
+        LogScore().risk(np.array([[0.0, 0.5], [1.0, 1.0]]))

@@ -147,6 +147,44 @@ class LevelSet(Recordable, namespace="epistemetry"):
         return np.asarray((draws > self.threshold).mean(0) > 0.5)
 
 
+@dataclass(frozen=True, kw_only=True)
+class LogScore(Recordable, namespace="epistemetry"):
+    """Predict each binary functional (draws in {0, 1}) with its probability q, the draws' mean; a draw's regret is
+    -sum_p log2 q_p(x_p), so the risk is the summed binary entropy in bits and `value` under it is Lindley's expected
+    information gain about the functionals.
+
+    The entropy is the plug-in one, with no small-sample correction. Under common inner draws (`Revision.draws`) an
+    action that informs nothing yields the same inner draws for every outer draw, so the pooled and per-outer risks
+    are identical and its value is exactly 0. A correction such as Miller-Madow computed with the pooled count breaks
+    that: the pooled draws' effective number is the inner count, not the pooled one, and measured on 19 functionals an
+    uninformative action came out at -0.069 bits. A functional the action moves keeps a small downward bias, from the
+    risk now: `value` reads it from each block's pooled draws, which hold outer/blocks draws of what the action finds,
+    so a functional the action settles reads low by about 1 / (2 (outer/blocks) ln 2) bits.
+
+    A q of 0 or 1 never meets a contradicting draw, as q is read from the same draws, so the regret is finite."""
+
+    @staticmethod
+    def _q(draws: np.ndarray) -> np.ndarray:
+        if not np.isin(draws, (0.0, 1.0)).all():
+            raise ValueError("LogScore reads binary functionals: every draw must be 0 or 1")
+        return np.asarray(draws.mean(-2))
+
+    def risk(self, draws: np.ndarray) -> np.ndarray:
+        q = self._q(draws)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            h = -(np.where(q > 0, q * np.log2(q), 0.0) + np.where(q < 1, (1 - q) * np.log2(1 - q), 0.0))
+        return np.asarray(h.sum(-1))
+
+    def regret(self, draws: np.ndarray) -> np.ndarray:
+        q = self._q(draws)[..., None, :]                                       # (..., 1, p)
+        with np.errstate(divide="ignore"):
+            hit = np.where(draws == 1.0, np.log2(np.where(q > 0, q, 1.0)), np.log2(np.where(q < 1, 1 - q, 1.0)))
+        return np.asarray(-hit.sum(-1))
+
+    def decide(self, draws: np.ndarray) -> np.ndarray:
+        return self._q(draws)
+
+
 class PricedTarget(DrawTarget, Protocol):
     """A target a stopping rule reads: a `DrawTarget` with the price of a unit of cost in its risk's units."""
 

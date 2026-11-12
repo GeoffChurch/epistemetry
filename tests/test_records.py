@@ -16,7 +16,7 @@ import pytest
 
 from epistemetry.design import decide, escalate, replay, schedule, screen
 from epistemetry.design.decide import (AdoptKeepAsk, AdoptKeepAskByStake, AtLevel, BestArm, GittinsIndex, LevelSet,
-                                       Observed, Priced, ProbabilisticRegret, StandardErrors, ThreeWay,
+                                       LogScore, Observed, Priced, ProbabilisticRegret, StandardErrors, ThreeWay,
                                        ValueOfInformation)
 from epistemetry.design.replay import AsksApart, Design, Exact, Order
 from epistemetry.design.screen import (STOP, Bootstrap, Decision, Judgment, MeanSoFar, NoVeto, ProportionalTo, Running,
@@ -80,7 +80,7 @@ EXAMPLES: tuple[Recordable, ...] = (
                                    "pair_sd[blend&stop]": frozenset({"blend", "stop"})},
                              nested=frozenset({"kernel"}), tau=1.0, share_points=4),
     StandardErrors(k=2.0),
-    BestArm(), ThreeWay(margin=0.5), LevelSet(threshold=-0.1), AdoptKeepAsk(low=0.01, high=0.1), STAKE,
+    BestArm(), ThreeWay(margin=0.5), LevelSet(threshold=-0.1), LogScore(), AdoptKeepAsk(low=0.01, high=0.1), STAKE,
     Priced(target=ThreeWay(margin=0.5), price=3e-5),
     VALUE_STOP, AtLevel(level=0.05, margin=StandardErrors(k=0.0), blocks=10),
     ProbabilisticRegret(epsilon=0.01, delta=0.05, margin=StandardErrors(k=2.0)),
