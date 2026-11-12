@@ -147,4 +147,36 @@ Removing one common factor from a panel of several blocks subtracts every other 
 A count crediting anti-correlation as cancelling errors would credit that as evidence, and is not built; the clip reads it as independence, which is right here, and the squared reading as redundancy, which is not, though it calibrates as well.
 What would reopen it: a residual that removes the block factors too (a k-factor model), after which a remaining negative correlation could be error cancellation.
 
-**Defaults and presets** are the owner's to choose from this frontier; `MEMBER_SUM` remains the only preset.
+
+## Small panels and noisy copies (2026-11-12, third pass)
+
+**At five frames no composition is accurate enough to rank.**
+On a five-embedder panel at 150 sentences, appending an exact duplicate of one frame (which should leave n_eff unchanged) moves it by 0.36 to 0.80 members rms on the real panel and 0.44 to 0.60 on 40 five-frame panels drawn from the pinned grid, against n_eff of 2.6 to 4.2, and the two orderings disagree.
+The readings disagree about the level by nearly a member: the positive part reads that panel as 3.73 frames, the square as 2.64 to 2.88.
+
+**On public panels the square lets a noisy copy raise confidence.**
+Six compositions (all but `*/positive/maxdiv`, whose exact search is 2^F at F about 31) on WMT22 MQM (en-de, zh-en, en-ru) and SummEval coherence, each with 3 or 6 copies of one metric plus Gaussian noise at 0.1 or 0.5 of its sd, 5 seeds; mean log-ratio of mean confidence, injected over clean (0 is right):
+
+| arm | 3 copies, noise 0.1 | 3 copies, noise 0.5 | 6 copies, noise 0.1 | 6 copies, noise 0.5 |
+|---|---|---|---|---|
+| uncounted | +0.098 | +0.051 | +0.198 | +0.109 |
+| loo/positive/sum (`MEMBER_SUM`) | −0.030 | −0.002 | −0.099 | −0.013 |
+| weighted/positive/sum | −0.020 | +0.006 | −0.067 | +0.003 |
+| loo/shared/sum | −0.026 | +0.029 | −0.108 | +0.049 |
+| weighted/shared/sum | −0.022 | +0.023 | −0.072 | +0.045 |
+| loo/shared/maxdiv | −0.007 | +0.028 | −0.043 | +0.061 |
+| weighted/shared/maxdiv | −0.004 | +0.026 | −0.028 | +0.062 |
+
+Paired by seed against `MEMBER_SUM`, every squared reading rises more under noise 0.5, by 0.025 to 0.075 at t 3.6 to 16.3; on SummEval it rises more than the uncounted sum does.
+A noisy copy's residual is its original's error plus independent noise, so it correlates with the original at sqrt(var e / (var e + var n)), and the square reads a moderate correlation as near-independence.
+The positive part never lets a copy raise confidence, at the price of over-discounting near-exact copies (−0.099 at 6 copies, noise 0.1), the conservative direction.
+The square reads these 30-metric panels a quarter larger (15.7 to 18.2 against 12.1 to 14.5); no test here says which level is right.
+Confidence's rank correlation with the aggregate's error cannot decide it: one multiplicity per frame for the whole panel only reweights frames between groups, and the arms differ by at most 0.04 against intervals 0.11 to 0.35 wide.
+
+**What would decide the level:** the calibration regression with its intercept anchored at single frames, where every composition reads n_eff = 1, rather than the free-intercept slope that every composition passes.
+
+**Presets.** `MEMBER_SUM` remains the only one.
+Each candidate operating point is either beaten on what it was for or untested:
+the square's flatness under near-exact copies comes with an anti-conservative failure under noisy ones, which are the realistic kind (one model's sizes, one metric family's variants);
+`weighted/positive/sum` is within noise of `MEMBER_SUM` on public panels, flatter on the 14-embedder ladder (k3 1.001 against 0.980, without an interval), with less gate margin (1.21 against 1.09) and a larger duplication bias at five frames (+0.60 against +0.38).
+Every composition stays constructible; a preset waits for an operating point someone has and a measurement that shows it.
