@@ -64,6 +64,6 @@ It never falls, by construction and in every grown panel; the member sum fell in
 Its ladder is as flat as the member sum's.
 Its null is lower at F = 14 and 150 cells (0.961 against 0.971, about two standard errors), the one cell where the two differ.
 
-**Not yet measured, and needed before any default moves:** the validity gate and the calibration slope, which need a real panel (`GeoffChurch/translation`'s pinned 14-embedder grid), and the composition precision (±0.5 members for the member sum).
+**Not yet measured, and needed before any default moves:** the validity gate and the calibration slope, which need a real panel (the pinned 14-embedder grid the member sum was validated on), and the composition precision (±0.5 members for the member sum).
 The gate is a property of $K$ before any reading, so it cannot change; the calibration slope can.
 `MEMBER_SUM` stays the only preset until then.
