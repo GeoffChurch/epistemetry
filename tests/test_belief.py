@@ -4,6 +4,7 @@ joint noise covariance, and actions that take more of them. Checked against dens
 against simulation of the measurement process."""
 from __future__ import annotations
 
+import dataclasses
 import json
 
 import numpy as np
@@ -314,3 +315,25 @@ def test_a_factored_belief_is_checked_where_it_is_made() -> None:
         FactoredGaussian(**{**ok, "present": fac.present.astype(int)})
     with pytest.raises(ValueError, match="mask"):
         fac.adds(np.ones(3, dtype=bool))
+
+
+def test_an_absorbed_belief_reads_the_rest_as_the_full_one_does() -> None:
+    """A posterior given the present measurements, absorbed: taking another then gives the units the posterior the
+    full belief gives with both, its constant unit at 1 with no variance."""
+    rng = np.random.default_rng(2)
+    n, m = 3, 4
+    a = rng.normal(size=(n, n))
+    noise_root = rng.normal(size=(m, m))
+    belief = LinearGaussian(prior_mean=rng.normal(size=n), prior_cov=a @ a.T + np.eye(n), rows=rng.normal(size=(m, n)),
+                            values=rng.normal(size=m), noise_cov=noise_root @ noise_root.T + np.eye(m),
+                            present=np.array([True, True, False, False]), predecessor=np.full(m, -1))
+    given = belief.posterior()
+    absorbed = belief.absorbed(mean=given.mean, cov=given.cov)
+    assert np.allclose(absorbed.posterior().mean[:n], given.mean) and absorbed.posterior().mean[n] == 1.0
+    both = np.array([True, True, True, False])
+    want = dataclasses.replace(belief, present=both).posterior()
+    got = dataclasses.replace(absorbed, present=both).posterior()
+    assert np.allclose(got.mean[:n], want.mean) and np.allclose(got.cov[:n, :n], want.cov)
+    assert got.cov[n, n] == 0.0
+    with pytest.raises(ValueError, match="units"):
+        belief.absorbed(mean=given.mean[:2], cov=given.cov)

@@ -1909,9 +1909,8 @@ class ExactGaussian:
             d mean = dC_ty a - B^T Sigma_i a,    d cov = dC_tt - dC_ty B - (dC_ty B)^T + B^T Sigma_i B,
         each factor's dC (`CompiledFactor.cross_tangents`) and Sigma_i (`_sigma_tangents`) the design's own
         derivatives, where central differences of `posterior` cost two factorizations per name. `restricted(theta)`
-        comes with them (`PosteriorTangents.value`): what a quadrature node over the hyperparameters reads, with the
-        tangents that carry it (`subspace.OwnTangents`). With no names it is the value and the posterior alone, at the
-        cost of the factorization and its solves (`subspace.ExpansionTangents`)."""
+        comes with them (`PosteriorTangents.value`). With no names it is the value and the posterior alone, at the
+        cost of the factorization and its solves."""
         names = tuple(names)
         if len(set(names)) != len(names):
             raise ValueError(f"the tangents' names must be distinct, got {names}")

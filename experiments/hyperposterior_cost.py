@@ -14,12 +14,7 @@ Measured, each against the other on one model and one thread:
 - the targets' posterior's mean and covariance Jacobians: `posterior_tangents` once, against central differences of
   `posterior` (two factorizations per hyperparameter);
 
-and the largest disagreement of each, relative to the largest entry. Then what an integral over the hyperparameters
-costs per node under each `subspace.NodeCarry`: a node's one factorization with its value and the targets' posterior
-alone (`ExpansionTangents`, the expansion's Jacobians carrying it), or with that posterior's own Jacobians in every
-linearized coordinate (`OwnTangents`: no further solve, the tangents reading the posterior's two solves); the nodes
-over two directions made; and one kept round, `integrate` with the mode moved 0.1 sd off the subspace, every target
-measured.
+and the largest disagreement of each, relative to the largest entry.
 
     OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 PYTHONPATH=. .venv/bin/python \\
         experiments/hyperposterior_cost.py --axes 7 --arms 60 --venues 6 --sizes 4 --seeds 3 --keep 0.7 \\
@@ -40,11 +35,7 @@ from epistemetry.models.declarations import (
     ShiftedPart, Spread,
 )
 from epistemetry.models.kernels import Exponential, Identity, Log2, SquaredExponential
-from epistemetry.models.hyperposterior import Coordinates, LaplaceHyperposterior, TrustRegion
 from epistemetry.models.lgm import Design, ExactGaussian, FoldCheapest
-from epistemetry.models.subspace import (
-    DecisionSubspace, ExpansionTangents, OwnTangents, Results, SubspaceIntegral,
-)
 from epistemetry.models.likelihoods import VarianceFunction
 
 SIZES = ("2", "4", "8", "16", "32", "64")
@@ -182,35 +173,6 @@ def main() -> None:
     print(f"Jacobian: exact {analytic:.1f} s, central differences {differenced:.1f} s ({2 * len(names)} posteriors): "
           f"{differenced / analytic:.1f}x; largest gaps {mean_gap:.1e} (mean), {cov_gap:.1e} (covariance)")
 
-    offsets = set(exact.design.offsets)
-    lower = {h: theta[h] - 3.0 if h in offsets else theta[h] / 20 for h in names}
-    upper = {h: theta[h] + 3.0 if h in offsets else theta[h] * 20 for h in names}
-    coordinates = Coordinates.of(exact, lower=lower, upper=upper, log_scale=log_scale)
-    posterior = LaplaceHyperposterior(exact, coordinates=coordinates, targets=targets, point=theta,
-                                      trust=TrustRegion(drift_sd=3.0, max_refits=5, tolerance=1e-6, max_steps=30,
-                                                        max_step=1.0), precision_floor=1e-6)
-    mean, cov = posterior.expansion.targets(posterior.expansion.x)
-    rng = np.random.default_rng(a.seed)
-    results = Results(rows=np.eye(len(targets)), noise=np.eye(len(targets)) * 0.02 ** 2,
-                      values=rng.multivariate_normal(mean, cov + np.eye(len(targets)) * 0.02 ** 2))
-    mode = posterior.update(rows=results.rows, noise=results.noise, values=results.values)
-    subspace = DecisionSubspace.of(posterior, mode, results=results, functionals=np.eye(len(targets)))
-    split = subspace.split(subspace.directions[:, :2], outer_share=0.0)
-    base = coordinates.theta(mode.x, additive_zero=True)
-    moved = mode._replace(x=mode.x + 0.1 * subspace.directions[:, 2])
-    for carry in (OwnTangents(), ExpansionTangents()):
-        t0 = time.perf_counter()
-        carry.at(posterior, base)
-        node = time.perf_counter() - t0
-        t0 = time.perf_counter()
-        integral = SubspaceIntegral.made(posterior, mode, split=split, outer_points=3, inner_points=1, carry=carry)
-        made = time.perf_counter() - t0
-        t0 = time.perf_counter()
-        integral.integrate(posterior, moved, results=results)
-        kept = time.perf_counter() - t0
-        print(f"{type(carry).__name__}: a node {node:.2f} s; over 2 directions, {len(integral.outer)} nodes made in "
-              f"{made:.1f} s, a kept round {kept * 1e3:.0f} ms")
-    print(f"(the mode {'trusted' if mode.trusted else 'untrusted'}, {mode.refits} refits)")
 
 if __name__ == "__main__":
     main()

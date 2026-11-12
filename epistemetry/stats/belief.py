@@ -288,7 +288,7 @@ class LinearGaussian(ByValue, Recordable, namespace="epistemetry"):
 
     def absorbed(self, *, mean: Float[np.ndarray, "n"], cov: Float[np.ndarray, "n n"]) -> LinearGaussian:
         """This belief's measurements read against a posterior N(`mean`, `cov`) of its units that has already
-        absorbed the present ones (a mixture over hyperparameters, moment-matched: `models.subspace.Integrated`).
+        absorbed the present ones (a posterior at given hyperparameters, or a mixture over them, moment-matched).
 
         Given the present results e_0 = y_0 - R_0 x, every other measurement is y = R x + e with e | e_0 ~ N(G e_0,
         N_|0), G = N_.0 N_00^-1 and N_|0 = N_.. - G N_0.: y = (R - G R_0) x + G y_0 + eta, an affine map of the units,

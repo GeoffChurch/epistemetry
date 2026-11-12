@@ -26,7 +26,7 @@ from epistemetry.design.schedule import (STATEMENT_VERSION, Action, Admission, A
                                          FixedModel, Launch, Plan, Quote, Refusal, StartForecast, Statement,
                                          Underway, Use, Valued)
 from epistemetry.models import panel_fit
-from epistemetry.models import hyperposterior, hyperpriors, laplace, posterior, subspace
+from epistemetry.models import hyperposterior, hyperpriors, laplace, posterior
 from epistemetry.models import seed_tail
 from epistemetry.models.laplace import Dense, EliminateSmallBlocks, Fitting, Newton, Optimizer
 from epistemetry.models import spread_priors
@@ -74,7 +74,6 @@ FITTING = Fitting(newton=Newton(tolerance=1e-20, max_iterations=100),
 #: One instance of every recordable configuration class, nested ones included.
 EXAMPLES: tuple[Recordable, ...] = (
     hyperpriors.ExchangeableLogNormal(name="pairs", spreads=("pair_sd[blend&kernel]", "pair_sd[blend&stop]"), tau=1.0),
-    subspace.OwnTangents(), subspace.ExpansionTangents(),
     hyperposterior.TrustRegion(drift_sd=2.0, max_refits=3, tolerance=1e-6, max_steps=50, max_step=1.0),
     seed_tail.GaussianSeeds(), seed_tail.ContaminatedSeeds(wide=0.015, scale=4.8),
     seed_tail.EStep(passes=50, tolerance=1e-6),
@@ -325,8 +324,6 @@ DATA |= {pairwise.Decomposition, pairwise.QualityFactor, pairwise.ComparisonData
          pairwise.InstrumentTerm, pairwise.Fixed, pairwise.Learned, pairwise._Order, pairwise._Affine}
 # A Laplace posterior's coordinates and expansion: read off a model.
 DATA |= {hyperposterior.Coordinates, hyperposterior.Expansion}
-# A decision's subspace and the nodes over it: read off a posterior.
-DATA |= {subspace.DecisionSubspace, subspace.SubspaceIntegral}
 # One comparison, a held-out call with no verdict, and a forecast of either.
 DATA |= {pairwise.Comparison, lfo.Unjudged, lfo.Forecast}
 # A compiled model's instrument terms, and a posterior's coordinates, are read off a fit.
@@ -342,7 +339,7 @@ def _dataclasses(module: ModuleType) -> set[type]:
 
 
 @pytest.mark.parametrize("module", [decide, escalate, replay, schedule, screen, spread_priors, pairwise, laplace,
-                                    posterior, lfo, hyperpriors, hyperposterior, subspace],
+                                    posterior, lfo, hyperpriors, hyperposterior],
                          ids=lambda m: m.__name__)
 def test_every_configuration_class_is_recordable_with_an_example(module: ModuleType) -> None:
     """Each dataclass is classed here, so a new one is a decision: configuration (recordable, with an example above),
