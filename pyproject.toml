@@ -125,6 +125,7 @@ files = [
     "tests/test_scope.py",
     "tests/test_psis.py",
     "tests/test_lfo.py",
+    "tests/test_models_seed_tail.py",
 ]
 
 [[tool.mypy.overrides]]

@@ -27,6 +27,7 @@ from epistemetry.design.schedule import (STATEMENT_VERSION, Action, Admission, A
                                          Underway, Use, Valued)
 from epistemetry.models import panel_fit
 from epistemetry.models import hyperposterior, hyperpriors, laplace, posterior, subspace
+from epistemetry.models import seed_tail
 from epistemetry.models.laplace import Dense, EliminateSmallBlocks, Fitting, Newton, Optimizer
 from epistemetry.models import spread_priors
 from epistemetry.models.spread_priors import JointDivision, PenalizedComplexity, Pooled, SpreadGroup, Treatments
@@ -75,6 +76,8 @@ EXAMPLES: tuple[Recordable, ...] = (
     hyperpriors.ExchangeableLogNormal(name="pairs", spreads=("pair_sd[blend&kernel]", "pair_sd[blend&stop]"), tau=1.0),
     subspace.OwnTangents(), subspace.ExpansionTangents(),
     hyperposterior.TrustRegion(drift_sd=2.0, max_refits=3, tolerance=1e-6, max_steps=50, max_step=1.0),
+    seed_tail.GaussianSeeds(), seed_tail.ContaminatedSeeds(wide=0.015, scale=4.8),
+    seed_tail.EStep(passes=50, tolerance=1e-6),
     hyperpriors.NestedByAxis(name="pairs", spreads=("pair_sd[blend&kernel]", "pair_sd[blend&stop]"),
                              axes={"pair_sd[blend&kernel]": frozenset({"blend", "kernel"}),
                                    "pair_sd[blend&stop]": frozenset({"blend", "stop"})},
