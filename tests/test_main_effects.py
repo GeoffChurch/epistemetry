@@ -38,7 +38,7 @@ def _data(centering: Raw | Orthogonal, cells: list[tuple[int, int]] = CELLS,
         factors=(QualityFactor(name="a", parts=(_part("a"),), centering=Raw()),
                  QualityFactor(name="b", parts=(_part("b"),), centering=Raw()),
                  QualityFactor(name="a:b", parts=(_part("a"), _part("b")), centering=centering)),
-        levels=tuple({"a": f"a{i}", "b": f"b{j}"} for i, j in cells))
+        levels=tuple({"a": f"a{i}", "b": f"b{j}"} for i, j in cells), covariates=())
     return ComparisonData.of([f"i{t}" for t in range(n)], ["s0", "s1"], cs, decomposition, instrument_decomposition=InstrumentDecomposition.independent(2))
 
 

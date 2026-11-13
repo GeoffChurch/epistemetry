@@ -31,7 +31,7 @@ def test_the_decomposition_checks_itself() -> None:
     with pytest.raises(ValueError, match="may not apply to an item"):
         Decomposition(attributes=(Categorical(name="a", absent=NotApplicable()),), implications=(), nestings=(),
                       factors=(QualityFactor(name="a", parts=(Part(attribute="a", kernel=Identity()),), centering=Raw()),),
-                      levels=({"a": "x"}, {}))
+                      levels=({"a": "x"}, {}), covariates=())
     with pytest.raises(ValueError, match="items"):
         ComparisonData.of(("i0", "i1", "i2"), ("s",), [Comparison(instrument=0, first=0, second=1,
                                                                   first_won=1.0, first_affine=0.0, second_affine=0.0)],
@@ -126,7 +126,7 @@ def _two_way(levels: list[dict[str, str]], *, implications: tuple[Implied, ...] 
                          implications=implications, nestings=(),
                          factors=(*(QualityFactor(name=n, parts=(part(n),), centering=Raw()) for n in names),
                                   QualityFactor(name="a:b", parts=(part("a"), part("b")), centering=Raw())),
-                         levels=tuple(levels))
+                         levels=tuple(levels), covariates=())
 
 
 def _compare_all(decomposition: Decomposition) -> ComparisonData[str, str]:

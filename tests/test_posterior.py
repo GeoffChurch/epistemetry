@@ -75,7 +75,7 @@ def test_a_seen_pair_s_win_draws_are_its_linear_predictor_with_the_bonus(every_t
     assert len(seen) == 6
     cands = [Candidate(instrument=post.data.instruments[s], first=post.data.items[b], second=post.data.items[a],
                        first_affine=float(b < 4), second_affine=float(a < 4)) for a, b, s in seen]
-    drawn = post.win_draws(cands, np.random.default_rng(0), new={})
+    drawn = post.win_draws(cands, np.random.default_rng(0), new={}, covariates={})
     for n, (a, b, s) in enumerate(seen):
         bonus = post._eff[:, list(m.gamma[s])].sum(axis=1) * (cands[n].first_affine - cands[n].second_affine)
         want = expit(np.array([_eta(post, d, s, b, a) for d in range(post.n_draws)]) + bonus)
@@ -213,14 +213,14 @@ def test_predict_draws_unseen_effects_from_their_prior(rich) -> None:  # type: i
         Candidate(instrument="instrument0", first=best, second=worst, first_affine=0.0,
                   second_affine=0.0),
         Candidate(instrument="instrument0", first="item998", second="item999", first_affine=0.0,
-                  second_affine=0.0)], new={})
+                  second_affine=0.0)], new={}, covariates={})
     assert p_seen > 0.7 and abs(p_unseen - 0.5) < 0.15
 
 
 def test_predict_names_an_instrument_not_in_the_data(every_term) -> None:  # type: ignore[no-untyped-def]
     with pytest.raises(ValueError, match="instrument"):
         every_term.predict([Candidate(instrument="nobody", first="item000", second="item001", first_affine=0.0,
-                                      second_affine=0.0)], new={})
+                                      second_affine=0.0)], new={}, covariates={})
 
 
 def test_the_gate_refuses_an_under_run_chain(every_term) -> None:  # type: ignore[no-untyped-def]
@@ -257,7 +257,7 @@ def test_unseen_effects_are_drawn_once_per_effect(every_term) -> None:  # type: 
     post = every_term
     c = Candidate(instrument="instrument0", first="item998", second="item000", first_affine=0.0,
                   second_affine=0.0)
-    w = post.win_draws([c, c], np.random.default_rng(0), new={})
+    w = post.win_draws([c, c], np.random.default_rng(0), new={}, covariates={})
     assert w.shape == (post.n_draws, 2)
     assert np.array_equal(w[:, 0], w[:, 1])
 
@@ -269,7 +269,7 @@ def test_predict_is_the_mean_of_the_win_draws(every_term) -> None:  # type: igno
           Candidate(instrument="instrument1", first="item002", second="item998",
                     first_affine=1.0, second_affine=0.0)]
     rng = np.random.default_rng(int(post.digest[8:16], 16))
-    assert np.allclose(post.predict(cs, new={}), post.win_draws(cs, rng, new={}).mean(axis=0))
+    assert np.allclose(post.predict(cs, new={}, covariates={}), post.win_draws(cs, rng, new={}, covariates={}).mean(axis=0))
 
 
 def test_under_plain_bradley_terry_it_is_the_plain_percentile() -> None:
@@ -336,7 +336,7 @@ def test_a_pair_compared_many_times_converges_to_its_observed_rate() -> None:
         Candidate(instrument="instrument0", first=first, second=second, first_affine=0.0,
                   second_affine=0.0),
         Candidate(instrument="instrument0", first=second, second=first, first_affine=0.0,
-                  second_affine=0.0)], new={})
+                  second_affine=0.0)], new={}, covariates={})
     fitted = 0.5 * (shown_first + 1.0 - shown_second)
     assert abs(fitted - observed) < 0.05
     assert abs(fitted - expit(truth.q[0] - truth.q[1])) > 0.2

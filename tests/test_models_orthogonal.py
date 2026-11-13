@@ -236,7 +236,7 @@ def comparisons_data(seed: int) -> ComparisonData[str, str]:
         factors=(QualityFactor(name="a", parts=(part("a"),), centering=Raw()),
                  QualityFactor(name="b", parts=(part("b"),), centering=Raw()),
                  QualityFactor(name="a:b", parts=(part("a"), part("b")), centering=Orthogonal(weights=PER_ITEM))),
-        levels=tuple(levels))
+        levels=tuple(levels), covariates=())
     return ComparisonData.of([f"i{t}" for t in range(15)], ["s0", "s1"], cs, decomposition, instrument_decomposition=InstrumentDecomposition.independent(2))
 
 

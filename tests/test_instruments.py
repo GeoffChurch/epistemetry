@@ -217,7 +217,7 @@ def _crossed(n: int, seed: int) -> ComparisonData[str, str]:
         order=(InstrumentTerm(name="judge", parts=("judge",), effect=Fixed()),
                InstrumentTerm(name="standard", parts=("standard",), effect=Fixed()),
                InstrumentTerm(name="slot", parts=(INSTRUMENT,), effect=Learned())),
-        affinity=(InstrumentTerm(name="judge_bonus", parts=("judge",), effect=Fixed()),), levels=tuple(rows))
+        affinity=(InstrumentTerm(name="judge_bonus", parts=("judge",), effect=Fixed()),), levels=tuple(rows), slopes=())
     adv = {"j0": 0.8, "j1": -0.5, "j2": 0.0}
     std = {"abstract": 0.4, "concrete": -0.4}
     cs, _ = simulate(np.random.default_rng(seed), 10, tuple((adv[r["judge"]] + std[r["standard"]], 0.5, s % 2)
@@ -272,7 +272,7 @@ def test_a_term_the_drop_rule_leaves_out_or_merges_is_read_through_the_kept_term
         order=(InstrumentTerm(name="by_judge", parts=("judge",), effect=Learned()),
                InstrumentTerm(name="by_slot", parts=(INSTRUMENT,), effect=Learned())),
         affinity=(InstrumentTerm(name="gamma", parts=(INSTRUMENT,), effect=Fixed()),),
-        levels=({"judge": "a"}, {"judge": "b"}, {"judge": "c"}))
+        levels=({"judge": "a"}, {"judge": "b"}, {"judge": "c"}), slopes=())
     f = fit(data_of(cs, 8, 3, instruments=merged), priors=PRIORS, fitting=FITTING)
     m = f.model
     assert ("by_judge", "by_slot") in m.structure.factors
@@ -288,22 +288,22 @@ def test_an_instrument_decomposition_checks_itself() -> None:
     with pytest.raises(ValueError, match="named twice"):
         InstrumentDecomposition(attributes=(), implications=(), nestings=(),
                                 order=(InstrumentTerm(name="a", parts=(INSTRUMENT,), effect=Fixed()),),
-                                affinity=(InstrumentTerm(name="a", parts=(INSTRUMENT,), effect=Fixed()),), levels=({},))
+                                affinity=(InstrumentTerm(name="a", parts=(INSTRUMENT,), effect=Fixed()),), levels=({},), slopes=())
     with pytest.raises(ValueError, match="the model's own"):
         InstrumentDecomposition.pooled_by("item", ("x",))
     with pytest.raises(ValueError, match="the model's own"):
         InstrumentDecomposition(attributes=(), implications=(), nestings=(),
                                 order=(InstrumentTerm(name="u", parts=(INSTRUMENT,), effect=Learned()),), affinity=(),
-                                levels=({},))
+                                levels=({},), slopes=())
     with pytest.raises(ValueError, match="one attribute"):
         InstrumentTerm(name="a", parts=(INSTRUMENT, "judge"), effect=Fixed())
     with pytest.raises(ValueError, match="not a declared attribute"):
         InstrumentDecomposition(attributes=(), implications=(), nestings=(),
                                 order=(InstrumentTerm(name="a", parts=("judge",), effect=Fixed()),), affinity=(),
-                                levels=({},))
+                                levels=({},), slopes=())
     with pytest.raises(ValueError, match="not declared attributes"):
         InstrumentDecomposition.pooled_by("judge", ("x",)).__class__(
-            attributes=(), implications=(), nestings=(), order=(), affinity=(), levels=({"judge": "x"},))
+            attributes=(), implications=(), nestings=(), order=(), affinity=(), slopes=(), levels=({"judge": "x"},))
     cs = [Comparison(instrument=0, first=0, second=1, first_won=1.0, first_affine=0.0, second_affine=0.0)]
     with pytest.raises(ValueError, match="levels for 2 instruments, not the 1"):
         ComparisonData.of(("i0", "i1"), ("s",), cs, Decomposition.none(2),
@@ -391,7 +391,7 @@ def test_a_new_instrument_is_drawn_once_and_shared_by_the_candidates_naming_it(
     differ by the new instrument's affinity bonus, the one `new_instrument_draws` draws from the same stream."""
     post = independent
     cs = [_cand("new", "item000", "item001", first_affine=1.0), _cand("new", "item000", "item001")]
-    w = post.win_draws(cs, np.random.default_rng(3), new={"new": {}})
+    w = post.win_draws(cs, np.random.default_rng(3), new={"new": {}}, covariates={})
     bonus = post.new_instrument_draws({"new": {}}, np.random.default_rng(3))["new"].affinity_bonus
     logit = np.log(w) - np.log1p(-w)
     np.testing.assert_allclose(logit[:, 0] - logit[:, 1], bonus, atol=1e-8)
@@ -402,9 +402,9 @@ def test_a_known_instrument_s_forecast_is_unchanged_by_a_new_one(independent: Po
     m = post.model
     seen = [(a, b, s) for (a, b, s) in sorted(m.w) if (a, s) in m.v][:4]
     known = [_cand(post.data.instruments[s], post.data.items[a], post.data.items[b]) for a, b, s in seen]
-    alone = post.predict(known, new={})
+    alone = post.predict(known, new={}, covariates={})
     beside = post.predict([*known, _cand("new", "item000", "item001"), _cand("other", "item002", "item999")],
-                          new={"new": {}, "other": {}})
+                          new={"new": {}, "other": {}}, covariates={})
     np.testing.assert_array_equal(beside[:len(known)], alone)
 
 
@@ -436,7 +436,7 @@ def test_two_new_slots_of_a_new_judge_share_its_draw(judged: Posterior[str, str]
     alone = InstrumentDecomposition(
         attributes=(Categorical(name="judge", absent=AbsentLevel()),), implications=(), nestings=(),
         order=(InstrumentTerm(name="alpha", parts=("judge",), effect=Fixed()),), affinity=(),
-        levels=tuple({"judge": j} for j in JUDGES))
+        levels=tuple({"judge": j} for j in JUDGES), slopes=())
     cs, _ = simulate(np.random.default_rng(8), 6, tuple((0.0, 0.0, 9) for _ in JUDGES), 300)
     post = sampled(data_of(cs, 6, len(JUDGES), instruments=alone), TINY)
     d = post.new_instrument_draws({"a": {"judge": "j9"}, "b": {"judge": "j9"}, "c": {"judge": "j1"}},
@@ -519,15 +519,15 @@ def test_an_instrument_nobody_declared_is_refused(independent: Posterior[str, st
     nobody = [_cand("nobody", "item000", "item001")]
     for forecast in (functools.partial(post.win_draws, rng=np.random.default_rng(0)), post.predict, f.predict):
         with pytest.raises(ValueError, match="neither in the data nor declared new"):
-            forecast(nobody, new={})
+            forecast(nobody, new={}, covariates={})
         with pytest.raises(ValueError, match="neither in the data nor declared new"):
-            forecast(nobody, new={"somebody": {}})
+            forecast(nobody, new={"somebody": {}}, covariates={})
         with pytest.raises(ValueError, match="declared new, but are in the data"):
-            forecast([_cand("instrument0", "item000", "item001")], new={"instrument0": {}})
+            forecast([_cand("instrument0", "item000", "item001")], new={"instrument0": {}}, covariates={})
         with pytest.raises(ValueError, match="not declared attributes"):
-            forecast(nobody, new={"nobody": {"judge": "j0"}})
+            forecast(nobody, new={"nobody": {"judge": "j0"}}, covariates={})
         with pytest.raises(ValueError, match="the model's own"):
-            forecast(nobody, new={"nobody": {INSTRUMENT: "0"}})
+            forecast(nobody, new={"nobody": {INSTRUMENT: "0"}}, covariates={})
 
 
 def test_levels_the_attributes_reject_are_refused() -> None:
@@ -537,18 +537,18 @@ def test_levels_the_attributes_reject_are_refused() -> None:
         implications=(Implied(name="family", sources=("judge",), table=((("j0",), "gemma"),),
                               elsewhere=Otherwise(level="other")),),
         nestings=(), order=(InstrumentTerm(name="alpha", parts=("family",), effect=Fixed()),), affinity=(),
-        levels=({"judge": "j0"}, {"judge": "j1"}))
+        levels=({"judge": "j0"}, {"judge": "j1"}), slopes=())
     cs, _ = simulate(np.random.default_rng(0), 4, ((0.0, 0.0, 9), (0.0, 0.0, 9)), 60)
     data = data_of(cs, 4, 2, instruments=instruments)
     f = fit(data, priors=PRIORS, fitting=FITTING)
     assert set(f.term_effects("alpha")) == {"gemma", "other"}
     with pytest.raises(ValueError, match="'absent'"):
-        f.predict([_cand("new", "item000", "item001")], new={"new": {"judge": "absent"}})
+        f.predict([_cand("new", "item000", "item001")], new={"new": {"judge": "absent"}}, covariates={})
     with pytest.raises(ValueError, match="implies family=gemma"):
-        f.predict([_cand("new", "item000", "item001")], new={"new": {"judge": "j0", "family": "other"}})
+        f.predict([_cand("new", "item000", "item001")], new={"new": {"judge": "j0", "family": "other"}}, covariates={})
     # an implied level is read, not drawn: a new judge of family `gemma` reads its column
     eta = f._linear(_cand("new", "item000", "item001"),
-                    {"new": data.instrument_decomposition.resolve_new([{"judge": "j0"}])[0]})
+                    {"new": data.instrument_decomposition.resolve_new([{"judge": "j0"}])[0]}, {})
     assert eta.variance == pytest.approx(5 * PRIORS.spreads.start_spread ** 2)
 
 
@@ -579,8 +579,8 @@ def test_the_mode_s_forecast_is_the_plug_in_where_every_effect_has_a_column(mode
     cs = [_cand(mode.data.instruments[s], mode.data.items[a], mode.data.items[b], first_affine=float(a < 4))
           for a, b, s in seen]
     for c in cs:
-        assert mode._linear(c, {}).variance == 0.0
-    np.testing.assert_allclose(mode.predict(cs, new={}), plug_in(mode, cs), rtol=0.0, atol=1e-13)
+        assert mode._linear(c, {}, {}).variance == 0.0
+    np.testing.assert_allclose(mode.predict(cs, new={}, covariates={}), plug_in(mode, cs), rtol=0.0, atol=1e-13)
 
 
 def test_the_mode_integrates_a_new_instrument_over_its_prior(mode: PairwiseFit[str, str]) -> None:
@@ -588,11 +588,11 @@ def test_the_mode_integrates_a_new_instrument_over_its_prior(mode: PairwiseFit[s
     nearer 0.5 than the plug-in (which puts every new effect at zero) and equal to a Monte Carlo average over the same
     Gaussian to its error."""
     c = _cand("new", "item000", "item005", first_affine=1.0)
-    eta = mode._linear(c, {"new": {INSTRUMENT: pairwise.new_instrument_level(0)}})
+    eta = mode._linear(c, {"new": {INSTRUMENT: pairwise.new_instrument_level(0)}}, {})
     start = PRIORS.spreads.start_spread
     assert eta.variance == pytest.approx(2 * BIAS_SD ** 2 + 5 * start ** 2)
     assert eta.mean == pytest.approx(mode.quality(0) - mode.quality(5))
-    (p,) = mode.predict([c], new={"new": {}})
+    (p,) = mode.predict([c], new={"new": {}}, covariates={})
     (q,) = plug_in(mode, [c])
     assert q == pytest.approx(float(expit(eta.mean)))
     assert abs(p - 0.5) < abs(q - 0.5)
@@ -607,14 +607,14 @@ def test_the_mode_integrates_an_unseen_item_and_an_uncompared_pair(mode: Pairwis
     c = _cand("instrument1", "item000", "item999")
     m = mode.model
     assert (0, 1) in m.u and (0, 1) in m.v
-    eta = mode._linear(c, {})
+    eta = mode._linear(c, {}, {})
     u, _, w, z = mode.spreads[:, 1]
     assert eta.variance == pytest.approx(mode.total ** 2 + u ** 2 + w ** 2 + z ** 2, rel=1e-12)
 
 
 def test_win_probability_is_predict_s_two_orders_averaged(mode: PairwiseFit[str, str]) -> None:
     for a, b in (("item000", "item001"), ("item002", "item007")):
-        p = mode.predict([_cand("instrument1", a, b), _cand("instrument1", b, a)], new={})
+        p = mode.predict([_cand("instrument1", a, b), _cand("instrument1", b, a)], new={}, covariates={})
         assert mode.win_probability(1, a, b) == pytest.approx(0.5 * (p[0] + 1.0 - p[1]), abs=1e-15)
 
 

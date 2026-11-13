@@ -608,7 +608,7 @@ def _loss_after(target: Target[Item, Instrument], x: np.ndarray, logw: np.ndarra
 def value_of_calls(post: Posterior[Item, Instrument], target: Target[Item, Instrument],
                    candidates: Sequence[Candidate[Item, Instrument]],
                    horizons: Sequence[int] = (4, 8, 16), *, new: Mapping[Instrument, Mapping[str, str]],
-                   patterns: int = 32, evaluate_patterns: int = 512, shortlist: int = 64, blocks: int = 10,
+                   covariates: Mapping[Item, Mapping[str, float]], patterns: int = 32, evaluate_patterns: int = 512, shortlist: int = 64, blocks: int = 10,
                    seed: int | None = None) -> Lookahead[Item, Instrument]:
     """What judging more of `candidates` is expected to be worth, per call, for each horizon,
     and the calls in the order the posterior would judge them.
@@ -616,7 +616,8 @@ def value_of_calls(post: Posterior[Item, Instrument], target: Target[Item, Instr
     One new verdict multiplies the posterior by its likelihood, so the posterior after a
     hypothetical verdict is the draws reweighted by the probability each gave it; an effect the
     data never touched is drawn from its prior (`Posterior.win_draws`), a candidate's instrument the data never saw
-    among them where `new` declares its levels. Exact up to Monte Carlo
+    among them where `new` declares its levels, an item it never saw carrying its covariates' values from
+    `covariates` (`Posterior.win_draws`). Exact up to Monte Carlo
     error, which the standard error reports. Raises `Unrated` while any of the target's items is
     unrated. Seeded from the posterior's digest unless `seed` is given.
 
@@ -639,7 +640,7 @@ def value_of_calls(post: Posterior[Item, Instrument], target: Target[Item, Instr
         return Lookahead(picks=(), loss_now=loss_now, horizons=tuple(Horizon(h, 0, 0.0, math.inf) for h in horizons))
     root = np.random.SeedSequence(int(post.digest[16:32], 16) if seed is None else seed)
     rng, value_rng = (np.random.default_rng(s) for s in root.spawn(2))
-    p = np.clip(post.win_draws(candidates, rng, new=new), 1e-12, 1.0 - 1e-12)  # (D, C)
+    p = np.clip(post.win_draws(candidates, rng, new=new, covariates=covariates), 1e-12, 1.0 - 1e-12)  # (D, C)
     c = p.shape[1]
     # each call alone, exactly: its two verdicts
     alone = np.concatenate([p.T, 1.0 - p.T])                                  # (2C, D)
@@ -700,7 +701,12 @@ def value_of_calls(post: Posterior[Item, Instrument], target: Target[Item, Instr
 
 
 def _row(space: Space[Item, Instrument], c: Candidate[Item, Instrument]) -> dict[int, float]:
-    """`Design.of`'s row for the candidate, over `space`'s columns."""
+    """`Design.of`'s row for the candidate, over `space`'s columns. A model with a covariate's slope is refused: its
+    row would need each candidate's covariate difference, which choosing comparisons does not read yet, and a row
+    without it would score the candidate against a model that is not the fit's."""
+    if space.fit.model.slopes:
+        raise ValueError("choosing comparisons under an item covariate's slope is not supported: the candidate's row "
+                         "would omit the slope")
     row: dict[int, float] = {}
     s = c.instrument
     w, z, o = space.pair(c.first, c.second, s)

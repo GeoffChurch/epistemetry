@@ -8,9 +8,11 @@ For a comparison by instrument s with item a shown first against item b, the log
         + alpha_s + v_as                        its order advantage, and a's own sensitivity
         + o_ab * w_abs + z_abs                  this pair's intransitivity and order effect
         + gamma_s * (aff_as - aff_bs)           the affinity bonus
+        + sum over slopes c of b_cs * (x_ca - x_cb)    each declared item covariate's slope
 
     where q_t = sum_f beta_f[level_f(t)] + epsilon_t
           alpha_s = sum over order terms k of x_k[level_k(s)],  gamma_s likewise over the affinity terms
+          b_cs = b_c + sum over slope c's terms k of y_k[level_k(s)]
 
 where o_ab = +1 when a sorts before b, and -1 otherwise, so w is one number per unordered pair. An item's quality is
 its factors' level effects (`Decomposition`) plus its own residual: epsilon ~ N(0, sigma_epsilon^2) and each factor's
@@ -32,9 +34,20 @@ weight 1 or the affinity difference. The likelihood is `BernoulliContrast`. A le
 verdict: "the judge's own model family wrote this document", "this grader wrote this question". The model does not
 know which.
 
+**An item covariate's slope** (`Slope`) is an instrument's response to a number every item carries (`ItemCovariate`:
+a document's log length, standardized as the caller chose): a common slope b_c, N(0, `Slope.sd`^2), plus terms over
+the instruments' attributes that decompose it as the order advantage's do (`Fixed`, or `Learned` so the instruments'
+slopes pool), read at the two items' difference. The slope multiplies a number the data give, never an effect, so eta
+stays linear in the effects. It is the instrument's, like the affinity bonus: an item's quality is what is left once
+it is read, and `Posterior.percentiles` leaves it out as it leaves the affinity bonus out. Every item in the data
+carries every declared covariate (`ItemCovariate.values`), and a forecast of an item the data do not hold is given
+its values (`predict`'s `covariates`): a value is never imputed here, since what an unmeasured item's length is is
+the caller's question.
+
 **Decisiveness is not a term.** It multiplies quality, its scale is not identified across items no two instruments
 share, and on stored judgments it made the fit non-convex. Without it, eta is LINEAR in
-the effects: the latent mode is a convex problem and Newton's Hessian J^T W J + Q is exact.
+the effects: the latent mode is a convex problem and Newton's Hessian J^T W J + Q is exact. A covariate's slope keeps
+that: it multiplies observed numbers, not effects.
 
 **Every prior is stated by the caller** (`Priors`), since each changes a fit where the data are thin.
 The quality's spreads share one prior (`QualityPrior`, `models.spread_priors.JointDivision`): the total W has a
@@ -74,7 +87,8 @@ from scipy.special import expit, log_ndtr
 from epistemetry._shape import Float, Int
 from epistemetry.models._threads import one_blas_thread
 from epistemetry.models.declarations import (
-    ABSENT, AbsentLevel, ByCovariate, Categorical, Composed, Composite, Constant, Declarations, Factor, FixedEffect,
+    ABSENT, AbsentLevel, ByCovariate, Categorical, Composed, Composite, Constant, Covariate, Declarations, Factor,
+    FixedEffect,
     GroupedSpread, Implied, Itself, Member, Nesting, Normal, NotApplicable, Observation, Ordered, Orthogonal, Part,
     PerDistinct, PerLevel, PerLevelTimes, Raw, Read, ShiftedPart, Tree,
 )
@@ -149,6 +163,16 @@ def instrument_spread(term: int, instrument: int) -> str:
     return f"{_TERM_FACTORS[term]}[{instrument}]"
 
 
+def covariate_difference(covariate: str) -> str:
+    """The name of the comparison covariate a slope on item covariate `covariate` reads: first's value less second's."""
+    return f"{covariate} difference"
+
+
+def slope_effect(covariate: str) -> str:
+    """The name of item covariate `covariate`'s common slope, a fixed effect."""
+    return f"slope[{covariate}]"
+
+
 def new_instrument_level(k: int) -> str:
     """The level of the model's own `instrument` attribute that the k-th declared new instrument holds: no held
     instrument's (those are indices), so a term over `instrument` draws it anew."""
@@ -170,6 +194,28 @@ class Comparison:
 
 def _twice(names: Sequence[str]) -> list[str]:
     return sorted({n for n in names if names.count(n) > 1})
+
+
+@dataclass(frozen=True, kw_only=True)
+class ItemCovariate:
+    """A number every item carries, `values[t]` item t's, on whatever scale the caller chose (a slope reads it as given:
+    any log or standardization is the caller's, stated where it is configured). Each value is finite: an item without
+    one is not in the data, since imputing it is a modeling choice this model does not make."""
+
+    name: str
+    values: tuple[float, ...]
+
+    def __post_init__(self) -> None:
+        if not self.name:
+            raise ValueError("an item covariate's name must be non-empty")
+        bad = [t for t, x in enumerate(self.values) if not math.isfinite(x)]
+        if bad:
+            raise ValueError(f"item covariate {self.name!r} is not finite at item(s) {bad[:5]}: an item without a value "
+                             "is left out of the data, never imputed here")
+
+    def at(self, items: Sequence[int]) -> ItemCovariate:
+        """The covariate over `items` (indices into `values`), in their order."""
+        return ItemCovariate(name=self.name, values=tuple(self.values[t] for t in items))
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -204,12 +250,20 @@ class Decomposition:
     nestings: tuple[Nesting, ...]
     factors: tuple[QualityFactor, ...]
     levels: tuple[Mapping[str, str], ...]
+    #: Numbers every item carries, for the instruments' slopes (`Slope`); not part of the quality.
+    covariates: tuple[ItemCovariate, ...]
 
     def __post_init__(self) -> None:
         names = [a.name for a in self.attributes] + [f.name for f in self.factors] + [k for r in self.levels for k in r]
         reserved = sorted(_RESERVED & set(names))
         if reserved:
             raise ValueError(f"name(s) {reserved} are the model's own")
+        twice = _twice([c.name for c in self.covariates])
+        if twice:
+            raise ValueError(f"item covariate(s) {twice} are declared twice")
+        short = [c.name for c in self.covariates if len(c.values) != len(self.levels)]
+        if short:
+            raise ValueError(f"item covariate(s) {short} do not have one value per item ({len(self.levels)})")
         free = sorted(a.name for a in self.attributes if not isinstance(a.absent, AbsentLevel))
         if free:
             raise ValueError(f"attribute(s) {free} may not apply to an item, but every item has a quality: an item "
@@ -256,8 +310,29 @@ class Decomposition:
 
     @property
     def declared(self) -> tuple[object, ...]:
-        """Everything but the items' levels: what two decompositions of different items share."""
-        return self.attributes, self.implications, self.nestings, self.factors
+        """Everything but the items' levels and values: what two decompositions of different items share. The
+        covariates' names are among it where any is declared; a decomposition declaring none is the tuple it was
+        before covariates existed, so its digests (`canonical`) are too."""
+        head = (self.attributes, self.implications, self.nestings, self.factors)
+        return (*head, tuple(c.name for c in self.covariates)) if self.covariates else head
+
+    def canonical(self) -> tuple[object, ...]:
+        """The decomposition as plain data in a fixed order, for a digest: the covariates' values among it where any
+        is declared (`declared`)."""
+        head = (repr(self.declared), tuple(tuple(sorted(r.items())) for r in self.levels))
+        return (*head, tuple(c.values for c in self.covariates)) if self.covariates else head
+
+    def covariate(self, name: str) -> ItemCovariate:
+        """Item covariate `name`; raises if none is declared under it."""
+        for c in self.covariates:
+            if c.name == name:
+                return c
+        raise ValueError(f"no item covariate {name!r}; declared: {[c.name for c in self.covariates]}")
+
+    def at(self, items: Sequence[int]) -> Decomposition:
+        """The decomposition over `items` (indices), in their order: their levels and values."""
+        return replace(self, levels=tuple(self.levels[t] for t in items),
+                       covariates=tuple(c.at(items) for c in self.covariates))
 
     @property
     def attribute_names(self) -> tuple[str, ...]:
@@ -268,7 +343,7 @@ class Decomposition:
     def none(cls, n_items: int) -> Decomposition:
         """No factors: each item's quality is its own."""
         return cls(attributes=(), implications=(), nestings=(), factors=(),
-                   levels=tuple(MappingProxyType({}) for _ in range(n_items)))
+                   levels=tuple(MappingProxyType({}) for _ in range(n_items)), covariates=())
 
     @classmethod
     def categorical(cls, names: Sequence[str], levels: Sequence[Mapping[str, str]]) -> Decomposition:
@@ -277,11 +352,7 @@ class Decomposition:
                    nestings=(),
                    factors=tuple(QualityFactor(name=n, parts=(Part(attribute=n, kernel=Identity()),), centering=Raw())
                                  for n in names),
-                   levels=tuple(MappingProxyType(dict(sorted(r.items()))) for r in levels))
-
-    def canonical(self) -> tuple[str, tuple[tuple[tuple[str, str], ...], ...]]:
-        """The decomposition as plain data in a fixed order, for a digest."""
-        return repr(self.declared), tuple(tuple(sorted(r.items())) for r in self.levels)
+                   levels=tuple(MappingProxyType(dict(sorted(r.items()))) for r in levels), covariates=())
 
 
 # -- the instruments' terms -------------------------------------------------------------------------------------------
@@ -329,6 +400,23 @@ class _Affine:
         return f"{attribute}={level}*{_AFFINITY}"
 
 
+@dataclass(frozen=True, kw_only=True)
+class _SlopeSide:
+    """A slope's terms: read weighted by the comparison's difference in the slope's item covariate."""
+
+    covariate: str          #: the comparison covariate, `covariate_difference` of the item covariate
+
+    @property
+    def weight(self) -> ByCovariate:
+        return ByCovariate(name=self.covariate)
+
+    def columns(self, attribute: str) -> PerLevelTimes:
+        return PerLevelTimes(attribute=attribute, covariate=self.covariate)
+
+    def label(self, attribute: str, level: str) -> str:
+        return f"{attribute}={level}*{self.covariate}"
+
+
 _ORDER, _AFFINE = _Order(), _Affine()
 
 
@@ -361,6 +449,40 @@ class KeptTerm:
     term: InstrumentTerm
     columns: Mapping[str, int]
     new_level: AtSd | AtSpread
+
+
+@dataclass(frozen=True, eq=False, kw_only=True)
+class KeptSlope:
+    """A slope as the model reads it (`Slope`): its common slope's column, the terms an instrument's slope sums, each
+    held instrument's columns of them, and the items' values of its covariate."""
+
+    slope: Slope
+    common: int
+    terms: tuple[KeptTerm, ...]
+    instruments: tuple[tuple[int, ...], ...]
+    values: Float[np.ndarray, "items"]
+
+    def columns(self, i: int) -> tuple[int, ...]:
+        """Held instrument i's slope: its columns, the common one first."""
+        return self.common, *self.instruments[i]
+
+
+def difference(slope: KeptSlope, items: Mapping[Item, int], covariates: Mapping[Item, Mapping[str, float]],
+               first: Item, second: Item) -> float:
+    """`first`'s value of the slope's covariate less `second`'s: an item the data hold reads its own, one they do not
+    reads `covariates` (raising where it gives none: a value is never imputed)."""
+
+    def value(item: Item) -> float:
+        t = items.get(item)                 # open: an item the data do not hold
+        if t is not None:
+            return float(slope.values[t])
+        given = covariates.get(item, {}).get(slope.slope.covariate)
+        if given is None or not math.isfinite(given):
+            raise ValueError(f"item {item!r} is not in the data and is given no finite value of "
+                             f"{slope.slope.covariate!r}, which an instrument's slope reads")
+        return float(given)
+
+    return value(first) - value(second)
 
 
 class _TermRead(NamedTuple):
@@ -476,6 +598,27 @@ class InstrumentTerm:
 
 
 @dataclass(frozen=True, kw_only=True)
+class Slope:
+    """Each instrument's slope on item covariate `covariate` (`ItemCovariate`), read at the compared items' difference:
+    b_s = b + the sum of `terms` at the instrument's levels. The common slope b is a fixed effect, N(0, `sd`^2) on the
+    logit per unit of the covariate as the items carry it; `terms` decompose the instruments' deviations from it as an
+    order advantage's terms do (`Fixed` per level at the instrument priors' `bias_sd`, or `Learned`, pooled under their
+    penalized-complexity prior). No terms: one slope, every instrument's."""
+
+    covariate: str
+    sd: float
+    terms: tuple[InstrumentTerm, ...]
+
+    def __post_init__(self) -> None:
+        if not (math.isfinite(self.sd) and self.sd > 0.0):
+            raise ValueError(f"slope on {self.covariate!r}: its sd must be positive and finite, got {self.sd}")
+
+    @property
+    def side(self) -> _SlopeSide:
+        return _SlopeSide(covariate=covariate_difference(self.covariate))
+
+
+@dataclass(frozen=True, kw_only=True)
 class InstrumentDecomposition:
     """What each instrument's order advantage and affinity bonus decompose over, as `Decomposition` is for an item's
     quality: the attributes instruments record (a judge, its backend, its prompt version), the
@@ -489,6 +632,8 @@ class InstrumentDecomposition:
     nestings: tuple[Nesting, ...]
     order: tuple[InstrumentTerm, ...]
     affinity: tuple[InstrumentTerm, ...]
+    #: Each item covariate an instrument responds to, and how its slope decomposes over the instruments.
+    slopes: tuple[Slope, ...]
     levels: tuple[Mapping[str, str], ...]
     _declarations: Declarations = field(init=False, repr=False, compare=False)
 
@@ -504,6 +649,9 @@ class InstrumentDecomposition:
         twice = _twice(terms)
         if twice:
             raise ValueError(f"instrument term(s) {twice} are named twice")
+        twice = _twice([sl.covariate for sl in self.slopes])
+        if twice:
+            raise ValueError(f"item covariate(s) {twice} have two slopes")
         reserved = sorted(_RESERVED & set(terms))
         if reserved:
             raise ValueError(f"instrument term name(s) {reserved} are the model's own")
@@ -522,8 +670,8 @@ class InstrumentDecomposition:
 
     @property
     def terms(self) -> tuple[InstrumentTerm, ...]:
-        """The order advantage's terms, then the affinity bonus's."""
-        return *self.order, *self.affinity
+        """The order advantage's terms, then the affinity bonus's, then each slope's."""
+        return *self.order, *self.affinity, *(t for sl in self.slopes for t in sl.terms)
 
     @property
     def spreads(self) -> tuple[str, ...]:
@@ -575,8 +723,11 @@ class InstrumentDecomposition:
 
     @property
     def declared(self) -> tuple[object, ...]:
-        """Everything but the instruments' levels: what two decompositions of different instruments share."""
-        return self.attributes, self.implications, self.nestings, self.order, self.affinity
+        """Everything but the instruments' levels: what two decompositions of different instruments share. The slopes
+        are among it where any is declared; one declaring none is the tuple it was before slopes existed, so its
+        digests (`canonical`) are too."""
+        head = (self.attributes, self.implications, self.nestings, self.order, self.affinity)
+        return (*head, self.slopes) if self.slopes else head
 
     def canonical(self) -> tuple[str, tuple[tuple[tuple[str, str], ...], ...]]:
         """The decomposition as plain data in a fixed order, for a digest."""
@@ -588,7 +739,7 @@ class InstrumentDecomposition:
         named `alpha` and `gamma`, their columns labeled `alpha[instrument=s]` and `gamma[instrument=s*affinity]`."""
         return cls(attributes=(), implications=(), nestings=(),
                    order=(InstrumentTerm(name="alpha", parts=(_INSTRUMENT,), effect=Fixed()),),
-                   affinity=(InstrumentTerm(name="gamma", parts=(_INSTRUMENT,), effect=Fixed()),),
+                   affinity=(InstrumentTerm(name="gamma", parts=(_INSTRUMENT,), effect=Fixed()),), slopes=(),
                    levels=tuple(MappingProxyType({}) for _ in range(n_instruments)))
 
     @classmethod
@@ -602,7 +753,7 @@ class InstrumentDecomposition:
                           InstrumentTerm(name="alpha_instrument", parts=(_INSTRUMENT,), effect=Learned())),
                    affinity=(InstrumentTerm(name=f"gamma_{attribute}", parts=(attribute,), effect=Fixed()),
                              InstrumentTerm(name="gamma_instrument", parts=(_INSTRUMENT,), effect=Learned())),
-                   levels=tuple(MappingProxyType({attribute: lv}) for lv in levels))
+                   slopes=(), levels=tuple(MappingProxyType({attribute: lv}) for lv in levels))
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -631,6 +782,10 @@ class ComparisonData(Generic[Item_co, Instrument_co]):
                       & {t.name for t in self.instrument_decomposition.terms})
         if both:
             raise ValueError(f"name(s) {both} are both a quality factor and an instrument term")
+        carried = {c.name for c in self.decomposition.covariates}
+        missing = sorted(sl.covariate for sl in self.instrument_decomposition.slopes if sl.covariate not in carried)
+        if missing:
+            raise ValueError(f"the instruments have slopes on {missing}, which the items do not carry")
         n, s = len(self.items), len(self.instruments)
         for c in self.comparisons:
             if not (0 <= c.instrument < s and 0 <= c.first < n and 0 <= c.second < n) or c.first == c.second:
@@ -663,7 +818,7 @@ class ComparisonData(Generic[Item_co, Instrument_co]):
             [self.items[t] for t in items], [self.instruments[s] for s in instruments],
             [replace(c, instrument=instrument_at[c.instrument], first=item_at[c.first], second=item_at[c.second])
              for c in cs],
-            replace(d, levels=tuple(d.levels[t] for t in items)),
+            d.at(items),
             instrument_decomposition=replace(di, levels=tuple(di.levels[s] for s in instruments)))
 
     @classmethod
@@ -881,8 +1036,10 @@ def _per_instrument_spread(term: int, *, n_inst: int) -> GroupedSpread:
 
 
 def _sides(instruments: InstrumentDecomposition) -> tuple[tuple[InstrumentTerm, _Side], ...]:
-    """Each instrument term with the side it adds to: the order advantage's, then the affinity bonus's."""
-    return (*((t, _ORDER) for t in instruments.order), *((t, _AFFINE) for t in instruments.affinity))
+    """Each instrument term with the side it adds to: the order advantage's, then the affinity bonus's, then each
+    slope's."""
+    return (*((t, _ORDER) for t in instruments.order), *((t, _AFFINE) for t in instruments.affinity),
+            *((t, sl.side) for sl in instruments.slopes for t in sl.terms))
 
 
 def declarations(decomposition: Decomposition, instruments: InstrumentDecomposition, *,
@@ -913,8 +1070,10 @@ def declarations(decomposition: Decomposition, instruments: InstrumentDecomposit
             Factor(name="z", parts=(pair, instrument), spread=per_instrument(3), centering=Raw()),
             *(f for t, side in sides for f in t.effect.factors(t, side)),
         ),
-        fixed=tuple(e for t, side in sides for e in t.effect.fixed(t, side, bias_sd=bias_sd)),
-        covariates=(_ORIENTATION, _AFFINITY))
+        fixed=(*(e for t, side in sides for e in t.effect.fixed(t, side, bias_sd=bias_sd)),
+               *(FixedEffect(name=slope_effect(sl.covariate), columns=Covariate(name=sl.side.covariate),
+                             prior=Normal(sd=sl.sd)) for sl in instruments.slopes)),
+        covariates=(_ORIENTATION, _AFFINITY, *(sl.side.covariate for sl in instruments.slopes)))
 
 
 def _by_item_instrument(columns: Mapping[tuple[str, ...], int]) -> dict[tuple[int, int], int]:
@@ -940,10 +1099,13 @@ def observations(data: ComparisonData[Hashable, Hashable]) -> list[Composite]:
     orientation and affinity, and its two members' items and recorded levels."""
     levels = data.decomposition.levels
     instruments = data.instrument_decomposition.levels
+    x = [(sl.side.covariate, data.decomposition.covariate(sl.covariate).values)
+         for sl in data.instrument_decomposition.slopes]
     return [Composite(levels={_INSTRUMENT: str(c.instrument), **instruments[c.instrument],
                               _PAIR: _pair_label(c.first, c.second)},
                       covariates={_ORIENTATION: 1.0 if c.first < c.second else -1.0,
-                                  _AFFINITY: c.first_affine - c.second_affine},
+                                  _AFFINITY: c.first_affine - c.second_affine,
+                                  **{name: v[c.first] - v[c.second] for name, v in x}},
                       members={FIRST.name: {_ITEM: str(c.first), **levels[c.first]},
                                SECOND.name: {_ITEM: str(c.second), **levels[c.second]}})
             for c in data.comparisons]
@@ -983,6 +1145,7 @@ class BradleyTerry:
     #: itself (a merged one's columns are its kept term's; a left-out one adds nothing).
     order_terms: tuple[KeptTerm, ...]
     affinity_terms: tuple[KeptTerm, ...]                   #: the affinity bonus's, likewise
+    slopes: tuple[KeptSlope, ...]                          #: each declared slope, in the decomposition's order
     #: Every instrument term that reads columns, by declared name: its levels' columns by label (`InstrumentDecomposition
     #: .level_of`), a merged one's reading its kept term's.
     term_levels: Mapping[str, Mapping[str, int]]
@@ -1043,6 +1206,16 @@ class BradleyTerry:
         term_spreads = {name: r.spread for name, r in reads.items() if r.spread is not None}
         order = tuple(kt for t in idec.order if (kt := reads[t.name].kept) is not None)
         affine = tuple(kt for t in idec.affinity if (kt := reads[t.name].kept) is not None)
+        slopes = []
+        for sl in idec.slopes:
+            label = f"{slope_effect(sl.covariate)}[{sl.side.covariate}]"
+            if label not in fixed:
+                raise ValueError(f"the design holds no column for the common slope on {sl.covariate!r}")
+            kept_terms = tuple(kt for t in sl.terms if (kt := reads[t.name].kept) is not None)
+            slopes.append(KeptSlope(slope=sl, common=fixed[label], terms=kept_terms,
+                                    instruments=_instrument_columns(kept_terms, idec, held),
+                                    values=np.array(data.decomposition.covariate(sl.covariate).values,
+                                                    dtype=np.float64)))
         left_out = frozenset(g for g, name in enumerate(_TERM_FACTORS) if name not in columns)
         return cls(
             latent=latent, priors=priors, factors=kept, kept_as=MappingProxyType(kept_as), structure=design.structure,
@@ -1050,7 +1223,7 @@ class BradleyTerry:
             levels=MappingProxyType({f: MappingProxyType(m) for f, m in levels.items()}),
             item_levels=tuple(tuple(r) for r in item_levels),
             alpha=_instrument_columns(order, idec, held), gamma=_instrument_columns(affine, idec, held),
-            order_terms=order, affinity_terms=affine, term_levels=MappingProxyType(term_levels),
+            order_terms=order, affinity_terms=affine, slopes=tuple(slopes), term_levels=MappingProxyType(term_levels),
             term_spreads=MappingProxyType(term_spreads),
             rated=frozenset((t, c.instrument) for c in data.comparisons for t in (c.first, c.second)),
             left_out=left_out,
@@ -1260,6 +1433,17 @@ class PairwiseFit(Generic[Item, Instrument]):
         """Instrument i's affinity bonus at the mode: its affinity terms' sum."""
         return float(sum(self.theta[c] for c in self.model.gamma[i]))
 
+    def kept_slope(self, covariate: str) -> KeptSlope:
+        """The slope on item covariate `covariate`; raises if none is declared."""
+        for k in self.model.slopes:
+            if k.slope.covariate == covariate:
+                return k
+        raise ValueError(f"no slope on {covariate!r}; declared: {[k.slope.covariate for k in self.model.slopes]}")
+
+    def slope(self, i: int, covariate: str) -> float:
+        """Instrument i's slope on item covariate `covariate` at the mode: the common slope plus its terms."""
+        return float(sum(self.theta[c] for c in self.kept_slope(covariate).columns(i)))
+
     def index(self, instrument: Instrument) -> int:
         return self.data.instruments.index(instrument)
 
@@ -1290,22 +1474,30 @@ class PairwiseFit(Generic[Item, Instrument]):
                 mean += float(self.theta[col])
         return _Linear(mean=mean, variance=variance)
 
-    def _linear(self, c: Candidate[Item, Instrument], new: Mapping[Instrument, Mapping[str, str]]) -> _Linear:
+    def _linear(self, c: Candidate[Item, Instrument], new: Mapping[Instrument, Mapping[str, str]],
+                covariates: Mapping[Item, Mapping[str, float]]) -> _Linear:
         """The candidate's linear predictor at the mode: every effect with a column at its value, every other one
-        N(0, its prior variance at the mode's spreads), together one Gaussian."""
+        N(0, its prior variance at the mode's spreads), together one Gaussian. An item the data do not hold reads its
+        covariates' values from `covariates`."""
         m, th = self.model, self.theta
         s = None if c.instrument in new else self.data.instruments.index(c.instrument)
         aff = c.first_affine - c.second_affine
         if s is None:
             alpha = self._new_side(m.order_terms, new[c.instrument])
             gamma = self._new_side(m.affinity_terms, new[c.instrument])
+            slopes = [self._new_side(k.terms, new[c.instrument]) for k in m.slopes]
             sig = np.array([0.0 if g in m.left_out else m.priors.spreads.start_spread for g in range(len(TERMS))])
         else:
             alpha = _Linear(mean=self.order_advantage(s), variance=0.0)
             gamma = _Linear(mean=self.affinity_bonus(s), variance=0.0)
+            slopes = [_Linear(mean=float(sum(th[col] for col in k.instruments[s])), variance=0.0) for k in m.slopes]
             sig = self.spreads[:, s]
         mean = alpha.mean + gamma.mean * aff
         variance = alpha.variance + gamma.variance * aff ** 2
+        for k, side in zip(m.slopes, slopes, strict=True):
+            d = difference(k, self._item_index, covariates, c.first, c.second)
+            mean += (float(th[k.common]) + side.mean) * d
+            variance += side.variance * d ** 2
         ti, tj = self._item_index.get(c.first), self._item_index.get(c.second)    # open: an unseen item
         for t, sign in ((ti, 1.0), (tj, -1.0)):
             if t is None:
@@ -1336,27 +1528,32 @@ class PairwiseFit(Generic[Item, Instrument]):
 
     @one_blas_thread
     def predict(self, candidates: Sequence[Candidate[Item, Instrument]], *,
-                new: Mapping[Instrument, Mapping[str, str]]) -> Float[np.ndarray, "c"]:
+                new: Mapping[Instrument, Mapping[str, str]],
+                covariates: Mapping[Item, Mapping[str, float]]) -> Float[np.ndarray, "c"]:
         """P(the first item wins) for each candidate at the mode. Every effect with a column is at its value; every
         other one -- a new instrument's terms (`new`, each declared instrument's levels, resolved through the
         decomposition) and its spreads at the instruments' prior's `start_spread`, an unseen item's quality at the
         total W, an item under an instrument that never rated it, an uncompared pair -- is integrated over its prior
         at the mode's spreads: together they are one Gaussian, and E[expit(eta)] is taken by Gauss-Hermite quadrature
-        (`expected_win`). A candidate's instrument must be in the data or in `new`."""
+        (`expected_win`). A candidate's instrument must be in the data or in `new`. Under a slope, an item the data do
+        not hold reads its covariate's value from `covariates` (item -> covariate -> value; `{}` where no slope is
+        declared or every item is held)."""
         declared = declared_new(self.data, new)
         check_candidates(self.data, candidates, declared)
         out = np.empty(len(candidates))
         for n, c in enumerate(candidates):
-            eta = self._linear(c, declared)
+            eta = self._linear(c, declared, covariates)
             out[n] = expected_win(eta.mean, eta.variance)
         return out
 
     def win_probability(self, i: int, a: Item, b: Item) -> float:
         """P(a beats b) under instrument i: `predict`'s two presentation orders averaged, with no affinity, so a pair
-        the instrument never compared, or an item it never showed first, is integrated over its prior."""
+        the instrument never compared, or an item it never showed first, is integrated over its prior. Its slopes are
+        in it, as `predict` reads them: this is the verdict's probability, not the quality's."""
         s = self.data.instruments[i]
         p = self.predict([Candidate(instrument=s, first=a, second=b, first_affine=0.0, second_affine=0.0),
-                          Candidate(instrument=s, first=b, second=a, first_affine=0.0, second_affine=0.0)], new={})
+                          Candidate(instrument=s, first=b, second=a, first_affine=0.0, second_affine=0.0)], new={},
+                         covariates={})
         return 0.5 * (float(p[0]) + 1.0 - float(p[1]))
 
 

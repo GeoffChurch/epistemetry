@@ -48,6 +48,7 @@ from epistemetry.ratings.pairwise import (
     Spreads,
     check_candidates,
     declared_new,
+    difference,
     factor_spread,
     instrument_spread,
 )
@@ -174,12 +175,13 @@ def _prior_mass(post: np.ndarray, prior: np.ndarray) -> float:
 
 
 class NewInstrument(NamedTuple):
-    """A declared new instrument under every draw: its order advantage, its affinity bonus, and its four spreads
-    (`TERMS`' order; zero for a term the design left out)."""
+    """A declared new instrument under every draw: its order advantage, its affinity bonus, its four spreads
+    (`TERMS`' order; zero for a term the design left out), and its slopes (`model.slopes`' order)."""
 
     order_advantage: np.ndarray        #: (D,)
     affinity_bonus: np.ndarray         #: (D,)
     spreads: np.ndarray                #: (D, 4)
+    slopes: tuple[np.ndarray, ...]     #: each (D,)
 
 
 class _Normals:
@@ -454,7 +456,9 @@ class Posterior(Generic[Item, Instrument]):
                                                              normal=normal), dtype=np.float64)
         sig[:, sorted(self.model.left_out)] = 0.0       # a term the design left out stays out
         return NewInstrument(order_advantage=self._new_side(self.model.order_terms, levels, normal),
-                             affinity_bonus=self._new_side(self.model.affinity_terms, levels, normal), spreads=sig)
+                             affinity_bonus=self._new_side(self.model.affinity_terms, levels, normal), spreads=sig,
+                             slopes=tuple(self._eff[:, k.common] + self._new_side(k.terms, levels, normal)
+                                          for k in self.model.slopes))
 
     def new_instrument_draws(self, new: Mapping[Instrument, Mapping[str, str]],
                              rng: np.random.Generator) -> dict[Instrument, NewInstrument]:
@@ -465,8 +469,16 @@ class Posterior(Generic[Item, Instrument]):
         normal = _Normals(rng, self.n_draws)
         return {k: self._new_instrument(k, levels, normal) for k, levels in declared.items()}
 
+    def slope_draws(self, i: int, covariate: str) -> np.ndarray:
+        """Instrument i's slope on item covariate `covariate` under every draw: the common slope plus its terms."""
+        for k in self.model.slopes:
+            if k.slope.covariate == covariate:
+                return self._sum(k.columns(i))
+        raise ValueError(f"no slope on {covariate!r}; declared: {[k.slope.covariate for k in self.model.slopes]}")
+
     def win_draws(self, candidates: Sequence[Candidate[Item, Instrument]], rng: np.random.Generator, *,
-                  new: Mapping[Instrument, Mapping[str, str]]) -> np.ndarray:
+                  new: Mapping[Instrument, Mapping[str, str]],
+                  covariates: Mapping[Item, Mapping[str, float]]) -> np.ndarray:
         """P(the first item wins) for each candidate under each draw: (n_draws, candidates). An
         effect the data never touched -- an item's quality, at the total spread W since its
         levels are not in the data; an item under an instrument; a pair; a declared new instrument's terms and its
@@ -477,7 +489,8 @@ class Posterior(Generic[Item, Instrument]):
         fitted column (a new slot of a known judge reads the judge's), and a new level is drawn once per (term, level)
         (two new slots of one new judge share the judge's draw); its spreads are the instruments' prior's
         (`InstrumentSpreads.new_member`), and its item, pair and order effects are drawn from them. Every candidate's
-        instrument must be in the data or in `new`."""
+        instrument must be in the data or in `new`. Under a slope, an item the data do not hold reads its covariate's
+        value from `covariates` (item -> covariate -> value), never an imputed one."""
         m, D = self.model, self.n_draws
         declared = declared_new(self.data, new)
         check_candidates(self.data, candidates, declared)
@@ -496,8 +509,10 @@ class Posterior(Generic[Item, Instrument]):
                     made[c.instrument] = self._new_instrument(c.instrument, declared[c.instrument], normal)
                 held = made[c.instrument]
                 alpha, gamma, sig = held.order_advantage, held.affinity_bonus, held.spreads
+                slopes = held.slopes
             else:
                 alpha, gamma, sig = self._sum(m.alpha[s]), self._sum(m.gamma[s]), self._sig[:, :, s]
+                slopes = tuple(self._sum(k.columns(s)) for k in m.slopes)
             ti, tj = self._item_index.get(c.first), self._item_index.get(c.second)
 
             def quality(t: int | None, label: Item) -> np.ndarray:
@@ -522,15 +537,19 @@ class Posterior(Generic[Item, Instrument]):
                 pair = o * sig[:, 2] * normal((*key, "w")) + sig[:, 3] * normal((*key, "z"))
             eta = (quality(ti, c.first) - quality(tj, c.second) + alpha
                    + v + pair + gamma * (c.first_affine - c.second_affine))
+            for k, b in zip(m.slopes, slopes, strict=True):
+                eta = eta + b * difference(k, self._item_index, covariates, c.first, c.second)
             out[:, n] = expit(eta)
         return out
 
     def predict(self, candidates: Sequence[Candidate[Item, Instrument]], *,
-                new: Mapping[Instrument, Mapping[str, str]]) -> np.ndarray:
+                new: Mapping[Instrument, Mapping[str, str]],
+                covariates: Mapping[Item, Mapping[str, float]]) -> np.ndarray:
         """P(the first item wins) for each candidate, averaged over the draws: the posterior
-        predictive (`win_draws`, seeded from the digest). The instrument must be in the data or declared in `new`."""
+        predictive (`win_draws`, seeded from the digest). The instrument must be in the data or declared in `new`;
+        `covariates` as `win_draws` reads them."""
         rng = np.random.default_rng(int(self.digest[8:16], 16))
-        return np.asarray(self.win_draws(candidates, rng, new=new).mean(axis=0))
+        return np.asarray(self.win_draws(candidates, rng, new=new, covariates=covariates).mean(axis=0))
 
     # --- did the chains mix? --------------------------------------------------------------------
     def diagnostics(self) -> Diagnostics:
@@ -543,12 +562,15 @@ class Posterior(Generic[Item, Instrument]):
             kept = [g for g in range(len(TERMS)) if g not in m.left_out]
             q = {"total_spread": self._w.reshape(C, D),
                  "alpha": np.column_stack([self._sum(a) for a in m.alpha]).reshape(C, D, -1)}
-            terms = sorted({c for k in (*m.order_terms, *m.affinity_terms) for c in k.columns.values()})
+            terms = sorted({c for k in (*m.order_terms, *m.affinity_terms, *(t for sl in m.slopes for t in sl.terms))
+                            for c in k.columns.values()})
             if terms:                               # a decomposition may declare no instrument term
                 q["instrument terms"] = self._eff[:, terms].reshape(C, D, -1)
             taus = sorted(set(m.term_spreads.values()))
             if taus:
                 q["tau"] = np.column_stack([self.spread_draws(t) for t in taus]).reshape(C, D, -1)
+            if m.slopes:
+                q["slopes"] = self._eff[:, [k.common for k in m.slopes]].reshape(C, D, -1)
             if kept:                                # the drop rule can leave out all four (one judgment)
                 q["sigma"] = self._sig[:, kept].reshape(C, D, -1)
             if m.factors:

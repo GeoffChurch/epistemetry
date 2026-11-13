@@ -119,14 +119,19 @@ def _win_draws(post: Posterior[Item, Instrument], data: ComparisonData[Item, Ins
                calls: Sequence[Comparison | Unjudged]) -> Float[np.ndarray, "D n"]:
     """Each of `calls`' win probability under each of `post`'s draws, every effect `post` has no column for drawn once
     for all of them, from the stream `Posterior.predict` draws from. An instrument `post`'s data do not hold is
-    declared new with the levels `data`'s instrument decomposition records for it, which `win_draws` resolves."""
+    declared new with the levels `data`'s instrument decomposition records for it, which `win_draws` resolves; an item
+    it does not hold carries the covariates' values `data` records for it."""
     held = set(post.data.instruments)
     new = {data.instruments[c.instrument]: data.instrument_decomposition.levels[c.instrument]
            for c in calls if data.instruments[c.instrument] not in held}
     candidates = [Candidate(instrument=data.instruments[c.instrument], first=data.items[c.first],
                             second=data.items[c.second], first_affine=c.first_affine, second_affine=c.second_affine)
                   for c in calls]
-    return post.win_draws(candidates, np.random.default_rng(int(post.digest[8:16], 16)), new=new)
+    held_items = set(post.data.items)
+    unseen = sorted({t for c in calls for t in (c.first, c.second) if data.items[t] not in held_items})
+    covariates = {data.items[t]: {cv.name: cv.values[t] for cv in data.decomposition.covariates} for t in unseen}
+    return post.win_draws(candidates, np.random.default_rng(int(post.digest[8:16], 16)), new=new,
+                          covariates=covariates)
 
 
 def _log_likelihood(win: Float[np.ndarray, "D"], first_won: float) -> Float[np.ndarray, "D"]:

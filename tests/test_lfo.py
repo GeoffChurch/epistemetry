@@ -101,7 +101,7 @@ def test_refitting_always_is_sample_gated_on_each_prefix_then_predict_bit_for_bi
         label = t.data.instruments[f.comparison.instrument]
         declared = {} if label in prefix.instruments else {label: {"judge": "j0"}}
         assert (label not in prefix.instruments) == (new and i == 0)
-        expected = fit(prefix).predict([_candidate(t.data, f.comparison)], new=declared)
+        expected = fit(prefix).predict([_candidate(t.data, f.comparison)], new=declared, covariates={})
         assert f.p == float(expected[0])
         assert f.k_hat is None and f.refitted and f.effective_draws == 40.0
 
@@ -114,8 +114,8 @@ def _weighted(post: Posterior[str, str], t: Tournaments, calls: Sequence[Compari
     draws, weighted by the likelihood of the verdicts before it among `calls` and Pareto-smoothed; the first is the
     fit's own."""
     win = post.win_draws([_candidate(t.data, c) for c in calls], np.random.default_rng(int(post.digest[8:16], 16)),
-                         new=new)
-    out: list[tuple[float, float | None, float]] = [(float(post.predict([_candidate(t.data, calls[0])], new=new)[0]),
+                         new=new, covariates={})
+    out: list[tuple[float, float | None, float]] = [(float(post.predict([_candidate(t.data, calls[0])], new=new, covariates={})[0]),
                                                      None, float(post.n_draws))]
     for i in range(1, len(calls)):
         likelihood = np.prod([win[:, j] if calls[j].first_won == 1.0 else 1.0 - win[:, j] for j in range(i)], axis=0)
@@ -165,7 +165,7 @@ def test_a_new_instrument_is_declared_from_the_data_s_decomposition_and_forecast
     assert "instrument4" not in fits.asked[0].data.instruments
     assert all("instrument4" in post.data.instruments for post in fits.asked[1:]) and len(fits.asked) > 1
     assert all(0.0 < f.p < 1.0 for f in got)
-    first = fits.asked[0].predict([_candidate(t.data, t.held_out[0])], new={"instrument4": {"judge": "j0"}})
+    first = fits.asked[0].predict([_candidate(t.data, t.held_out[0])], new={"instrument4": {"judge": "j0"}}, covariates={})
     assert got[0].p == float(first[0])
 
 
@@ -190,7 +190,7 @@ def test_a_pair_the_base_never_compared_is_drawn_once_and_the_second_call_moves_
     first, second = forecasts(data, [again, again], fit=fits, refit=NEVER)
     (post,) = fits.asked
     assert second.k_hat is not None and not second.refitted and second.effective_draws < first.effective_draws
-    win = post.win_draws([_candidate(data, again)], np.random.default_rng(int(post.digest[8:16], 16)), new={})[:, 0]
+    win = post.win_draws([_candidate(data, again)], np.random.default_rng(int(post.digest[8:16], 16)), new={}, covariates={})[:, 0]
     assert first.p == pytest.approx(float(win.mean()), abs=1e-12)
     raw = win if verdict == 1.0 else 1.0 - win
     shared = float(np.sum(raw * win) / np.sum(raw))                # the unsmoothed weighted forecast
@@ -212,7 +212,7 @@ def test_the_forecasts_follow_the_held_out_order_not_the_data_s_sorted_one(fits:
     assert [f.comparison for f in backward] == list(t.held_out[::-1])
     assert forward[0].k_hat is None and backward[-1].k_hat is not None
     assert forward[0].comparison == backward[-1].comparison and forward[0].p != backward[-1].p
-    assert backward[0].p == float(fits.asked[-1].predict([_candidate(t.data, t.held_out[-1])], new={})[0])
+    assert backward[0].p == float(fits.asked[-1].predict([_candidate(t.data, t.held_out[-1])], new={}, covariates={})[0])
 
 
 def test_a_sequence_s_forecasts_are_a_function_of_the_data_the_fit_and_the_order(fits: Fits) -> None:

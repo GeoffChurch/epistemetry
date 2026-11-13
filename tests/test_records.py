@@ -321,13 +321,14 @@ LIVE = {schedule.Composition, schedule.Decomposed}
 DATA |= {schedule.Quoted, schedule._Offer}
 # The ratings' data, and what holds a fit's arrays.
 DATA |= {pairwise.Decomposition, pairwise.QualityFactor, pairwise.ComparisonData, pairwise.InstrumentDecomposition,
-         pairwise.InstrumentTerm, pairwise.Fixed, pairwise.Learned, pairwise._Order, pairwise._Affine}
+         pairwise.InstrumentTerm, pairwise.Fixed, pairwise.Learned, pairwise._Order, pairwise._Affine,
+         pairwise.ItemCovariate, pairwise.Slope, pairwise._SlopeSide}
 # A Laplace posterior's coordinates and expansion: read off a model.
 DATA |= {hyperposterior.Coordinates, hyperposterior.Expansion}
 # One comparison, a held-out call with no verdict, and a forecast of either.
 DATA |= {pairwise.Comparison, lfo.Unjudged, lfo.Forecast}
 # A compiled model's instrument terms, and a posterior's coordinates, are read off a fit.
-LIVE |= {pairwise.BradleyTerry, pairwise.CenteredCurvature, pairwise.PairwiseFit, pairwise.KeptTerm,
+LIVE |= {pairwise.BradleyTerry, pairwise.CenteredCurvature, pairwise.PairwiseFit, pairwise.KeptTerm, pairwise.KeptSlope,
          pairwise.AtSd, pairwise.AtSpread, pairwise.Coordinates}
 # A compiled latent model, its curvature and its fit at the mode; the weights a parametrization settled over one model.
 LIVE |= {laplace.Curvature, laplace.Centering, laplace.LatentModel, laplace.LaplaceFit, posterior.Settled}
