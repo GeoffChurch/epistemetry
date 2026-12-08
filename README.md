@@ -880,6 +880,8 @@ epistemetry plot --figure grid --source project.figures:verdicts --reading resid
 | `diagnostics` | did the chains mix? rank-normalized split R-hat, bulk and tail ESS, and a gate | `r_hat`, `effective_sample_size`, `diagnose`, `Gate` |
 | `belief` | the protocol every belief the decision layer reads meets, and its Gaussian core, dense and factored | `Belief`, `Revision`, `LinearGaussian`, `FactoredGaussian`, `Representation`, `GaussianRevision` |
 | `urn` | a finite population's arm means under the Bayesian bootstrap: no parametric form, exact once every unit is seen | `FinitePopulation`, `UrnRevision` |
+| `worlds` | a belief over finitely many possible worlds: a worlds matrix and its weights, in independent blocks; exact conditioning on observed variables, the exact chance of each answer (#34) | `Block`, `FiniteWorlds`, `answers`, `condition`, `chances`, `marginals` |
+| `odds` | stated chances of events over the worlds: coherence, the nearest coherent chances, the maximum-entropy fit (#35) | `support`, `coherent`, `nearest`, `maximum_entropy` |
 | `retention` | what a fit keeps of its draws: the draws, their mean and covariance, or each quantity's moments, each a monoid under merging chains | `Retention`, `KeepSample`, `KeepMeanCovariance`, `KeepMoments`, `Sample`, `MeanCovariance`, `Moments` |
 | `records` | a configuration object (a target, a stopping or escalation rule, a drop rule, a spread prior), or a statement's belief, as data: its fields, each as its annotation says (an array as its dtype, shape and elements), and its type, `<namespace>.<ClassName>` (each class declares its namespace: `class Rule(Recordable, namespace="myproject")`), rebuilt by `revive` | `Recordable`, `revive` |
 
@@ -913,6 +915,13 @@ is hard for every arm), and the arms' means are exact once every unit is seen. A
 observe next, and every draw, now or after an action, is exact through the urn's Dirichlet-multinomial counts rather
 than a reweighting of draws (whose effective share fell to 0.006 at 16 blocks there).
 
+
+`worlds` is the protocol's belief over discrete unknowns, written as what it is: a matrix of possible worlds (one row
+each, one column per variable) and their weights, in independent blocks. Conditioning keeps the rows that agree with
+what was seen and renormalizes, so it is exact whatever the dependence between variables, and an action (a set of
+variables to observe) is valued through `FiniteWorlds`, the thin adapter to `Belief`. `odds` asks, of chances stated
+for events over the same rows, whether any distribution gives them (a linear program), which nearest chances would
+(another), and the maximum-entropy distribution that gives them, for a consumer with marginals and no generative model.
 ---
 
 ## Boundaries
