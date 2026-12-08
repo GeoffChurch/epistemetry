@@ -93,6 +93,11 @@ def test_an_action_that_adds_nothing_is_worth_nothing() -> None:
     assert abs(v) < 4 * se + 1e-9
 
 
+def _now(b: LinearGaussian, d: int) -> np.ndarray:
+    """The decision's `d` draws of the three-way functionals, which a stop reads (`greedy_batch`'s `draws`)."""
+    return b.draw(np.eye(3), np.random.default_rng(0), draws=d)
+
+
 def _belief() -> LinearGaussian:
     """Two units, two forecasts each (now, later; the later one's error nested in the earlier one's), the later
     forecasts not yet taken; the later forecast of each unit requires its earlier one."""
@@ -171,7 +176,7 @@ def test_greedy_batch_stops_at_a_level_its_target_has_reached() -> None:
     b, acts = _three_units()
     target = Priced(target=ThreeWay(margin=0.1), price=1e-12)
     loose = AtLevel(level=3.0, margin=StandardErrors(k=0.0), blocks=4)      # three calls: a risk of at most 3
-    assert greedy_batch(b, np.eye(3), target, acts, loose, capacity=3, rng=np.random.default_rng(19), outer=16,
+    assert greedy_batch(b, np.eye(3), target, acts, loose, draws=_now(b, 32), capacity=3, rng=np.random.default_rng(19), outer=16,
                         inner=32, replicates=4) == []
 
 
@@ -212,7 +217,7 @@ def test_greedy_batch_of_one_is_kg_star() -> None:
     cheap = Priced(target=BestArm(), price=1e-12)                    # every action is worth its cost: never met
     single, _ = kg_star(b, np.eye(3), cheap, acts, rng=np.random.default_rng(6), outer=100, inner=200,
                         replicates=20)
-    batch = greedy_batch(b, np.eye(3), cheap, acts, never, capacity=1, rng=np.random.default_rng(6),
+    batch = greedy_batch(b, np.eye(3), cheap, acts, never, draws=_now(b, 200), capacity=1, rng=np.random.default_rng(6),
                          outer=100, inner=200, replicates=20)
     assert [p.action.label for p in batch] == [single.label]
 
@@ -221,7 +226,7 @@ def test_greedy_batch_fills_capacity_without_repeating_an_action() -> None:
     from epistemetry.design.decide import greedy_batch
     b, acts = _three_units()
     never = ValueOfInformation(margin=StandardErrors(k=0.0))
-    batch = greedy_batch(b, np.eye(3), Priced(target=BestArm(), price=1e-12), acts, never, capacity=3,
+    batch = greedy_batch(b, np.eye(3), Priced(target=BestArm(), price=1e-12), acts, never, draws=_now(b, 200), capacity=3,
                          rng=np.random.default_rng(7),
                          outer=100, inner=200, replicates=20)
     labels = [p.action.label for p in batch]
@@ -233,7 +238,7 @@ def test_greedy_batch_stops_filling_when_the_rule_is_met() -> None:
     b, acts = _three_units()
     stop = ValueOfInformation(margin=StandardErrors(k=0.0))
     dear = Priced(target=BestArm(), price=10.0)                      # nothing is worth 10 per unit cost
-    assert greedy_batch(b, np.eye(3), dear, acts, stop, capacity=3, rng=np.random.default_rng(8),
+    assert greedy_batch(b, np.eye(3), dear, acts, stop, draws=_now(b, 100), capacity=3, rng=np.random.default_rng(8),
                         outer=50, inner=100, replicates=10) == []
 
 
@@ -261,13 +266,13 @@ def test_a_gaussian_belief_s_values_and_draws_are_unchanged_by_the_revision_prot
     assert rng.random() == pytest.approx(0.26107458751027735, rel=1e-15)
     rng = np.random.default_rng(12)
     batch = greedy_batch(b, np.eye(3), Priced(target=ThreeWay(margin=0.1), price=1e-12), acts,
-                         ValueOfInformation(margin=StandardErrors(k=0.0)), capacity=3, rng=rng, outer=16, inner=32,
-                         replicates=4)
+                         ValueOfInformation(margin=StandardErrors(k=0.0)), draws=_now(b, 32), capacity=3, rng=rng,
+                         outer=16, inner=32, replicates=4)
     assert [p.action.label for p in batch] == ["unit0", "unit1", "unit2"]
     np.testing.assert_allclose([(p.valuation.value, p.valuation.se) for p in batch],
-                               [(0.10009765625, 0.010708843847393217), (0.15771484375, 0.010129139246420319),
-                                (0.14892578125, 0.01276709971942603)], rtol=1e-12)
-    assert rng.random() == pytest.approx(0.5173750498692482, rel=1e-15)
+                               [(0.10009765625, 0.010708843847393217), (0.12109375, 0.03321269776219976),
+                                (0.13720703125, 0.02611125549204343)], rtol=1e-12)
+    assert rng.random() == pytest.approx(0.03531455786337223, rel=1e-15)
     rng = np.random.default_rng(13)
     assert float(b.draw(np.eye(3), rng, draws=5).sum()) == pytest.approx(5.191991137650855, rel=1e-12)
     assert rng.random() == pytest.approx(0.40873333268977363, rel=1e-15)
@@ -370,7 +375,7 @@ class _Spy:
 def test_greedy_batch_prices_its_stop_at_its_target_s_price() -> None:
     b, acts = _three_units()
     spy = _Spy(ValueOfInformation(margin=StandardErrors(k=0.0)))
-    greedy_batch(b, np.eye(3), Priced(target=ThreeWay(margin=0.1), price=0.0123), acts, spy, capacity=3,
+    greedy_batch(b, np.eye(3), Priced(target=ThreeWay(margin=0.1), price=0.0123), acts, spy, draws=_now(b, 32), capacity=3,
                  rng=np.random.default_rng(16), outer=16, inner=32, replicates=4)
     assert spy.readings and all(r["price"] == 0.0123 for r in spy.readings)
 
@@ -385,7 +390,8 @@ def test_kg_star_and_greedy_batch_value_the_same_on_a_thread_pool_as_serially() 
         rng = np.random.default_rng(16)
         pick, vals = kg_star(b, np.eye(3), BestArm(), acts, rng=rng, outer=16, inner=32, replicates=4, pool=pool)
         picks = greedy_batch(b, np.eye(3), Priced(target=ThreeWay(margin=0.1), price=1e-12), acts,
-                             ValueOfInformation(margin=StandardErrors(k=0.0)), capacity=2, rng=rng, outer=16, inner=32,
+                             ValueOfInformation(margin=StandardErrors(k=0.0)), draws=_now(b, 32), capacity=2, rng=rng,
+                             outer=16, inner=32,
                              replicates=4, pool=pool)
         runs.append((pick.label, vals, [(p.action.label, p.valuation) for p in picks], rng.random()))
     assert runs[0] == runs[1]

@@ -476,13 +476,15 @@ class Decomposed:
     first and answers part of the same question (redundancy); an unrelated landing leaves the value as it was. Past
     the statement's horizon an offer is worth nothing. Every valuation of one step reads one set of random numbers
     (each from its own copy of `rng`, which then moves on as `kg_star`'s does), and the stop is read at the target's
-    price on the values and the draws of the belief with every pending job believed. `outer`, `inner` and
-    `replicates` are the Monte Carlo sizes of every valuation (`replicated`, `value`). Lost steering is not modeled."""
+    price on the values and on `stop_draws` draws of the statement's belief as it is, drawn once per statement (as
+    `greedy_batch` reads it). `outer`, `inner` and `replicates` are the Monte Carlo sizes of every valuation
+    (`replicated`, `value`). Lost steering is not modeled."""
 
     models: Composition
     outer: int
     inner: int
     replicates: int
+    stop_draws: int
 
     def choose(self, statements: Sequence[Statement], *, now: float, rng: np.random.Generator) -> tuple[Plan, ...]:
         return tuple(self._one(st, now=now, rng=rng) for st in statements)
@@ -498,6 +500,9 @@ class Decomposed:
         launched: list[Launch] = []
         appraisals: list[Appraisal] = []
         stopped = False
+        # The stop's draws come from a child of `rng` (`spawn` leaves `rng`'s own stream where it was), so the
+        # valuations read the random numbers they read without them, as `greedy_batch`'s do.
+        draws = st.belief.draw(st.functionals, rng.spawn(1)[0], draws=self.stop_draws)
         while True:
             offers = [_Offer(action=a, cost=menu[a].cost + quoted[a].price, arrival=quoted[a].arrival)
                       for a in remaining if not quoted[a].fits or self.models.fits([*launched, *menu[a].launches])]
@@ -505,7 +510,7 @@ class Decomposed:
                 break
             jobs = (*st.underway, *(Underway(label=c.action, take=menu[c.action].take, finish=c.arrival)
                                     for c in chosen))
-            ap = self._appraise(st, offers, jobs=jobs, rng=rng)
+            ap = self._appraise(st, offers, jobs=jobs, draws=draws, rng=rng)
             appraisals.append(ap)
             if ap.stop:
                 stopped = True
@@ -523,7 +528,7 @@ class Decomposed:
         return Plan(statement=st, appraisals=tuple(appraisals), chosen=tuple(chosen), stopped=stopped)
 
     def _appraise(self, st: Statement, offers: Sequence[_Offer], *, jobs: Sequence[Underway],
-                  rng: np.random.Generator) -> Appraisal:
+                  draws: Float[np.ndarray, "d p"], rng: np.random.Generator) -> Appraisal:
         """The offers' values, each on the statement's belief with the jobs landed by its arrival believed, and
         whether the stop is met (the class's doc)."""
         takes = {a.label: a.take for a in st.actions}
@@ -551,7 +556,7 @@ class Decomposed:
         advance(rng, p=st.functionals.shape[0], outer=self.outer, inner=self.inner, replicates=self.replicates)
         evidence = Evidence(valuations=tuple(Valuation(label=x.action, value=x.value, se=x.se, cost=x.cost)
                                              for x in valued),
-                            target=st.target, draws=believed.draw(st.functionals, rng, draws=self.inner))
+                            target=st.target, draws=draws)
         return Appraisal(valued=tuple(valued), stop=st.stop.met_reading(recorded(st.stop.reading(evidence))))
 
 

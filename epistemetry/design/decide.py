@@ -457,15 +457,21 @@ class Pick:
 
 
 def greedy_batch(b: Belief[T], functionals: Float[np.ndarray, "p n"], target: PricedTarget,
-                 actions: Sequence[Action[T]], stop: StopRule, *, capacity: int, rng: np.random.Generator,
-                 outer: int, inner: int, replicates: int, pool: Pool = SERIAL) -> list[Pick]:
+                 actions: Sequence[Action[T]], stop: StopRule, *, draws: Float[np.ndarray, "d p"], capacity: int,
+                 rng: np.random.Generator, outer: int, inner: int, replicates: int,
+                 pool: Pool = SERIAL) -> list[Pick]:
     """Fill up to `capacity` slots (free GPUs, say) greedily: each pick the best value per cost given the picks
     before it as pending (`Belief.believe`), until the capacity is full, nothing measures anything new, or `stop` is
     met on what remains, each pick's menu valued on `pool`. A Gaussian belief's covariance after a batch does not
     depend on its outcomes, so the approximation is only in valuing each pick by its own information rather than the
-    batch's joint value. `stop` reads the values at `target`'s price."""
+    batch's joint value. `stop` reads the values at `target`'s price, and `draws`: the decision's draws now, of
+    `functionals` under `b` (`b.draw`), the same at every pick. They are the caller's, sized for the stop's margin
+    and shareable with its other readings of the same decision, and not the valuation's `inner` draws, too few for a
+    stop's tail, nor the believed belief's, whose covariance the pending picks have shrunk before any is measured."""
     if capacity < 1:
         raise ValueError(f"capacity must be at least 1, got {capacity}")
+    if draws.ndim != 2 or draws.shape[1] != functionals.shape[0]:
+        raise ValueError(f"draws must be (d, {functionals.shape[0]}), one column per functional; got {draws.shape}")
     picks: list[Pick] = []
     believed = b
     remaining = list(actions)
@@ -475,7 +481,7 @@ def greedy_batch(b: Belief[T], functionals: Float[np.ndarray, "p n"], target: Pr
             break
         best, vals = kg_star(believed, functionals, target, [a for _, a in offered], rng=rng, outer=outer,
                              inner=inner, replicates=replicates, pool=pool)
-        evidence = Evidence(valuations=tuple(vals), target=target, draws=believed.draw(functionals, rng, draws=inner))
+        evidence = Evidence(valuations=tuple(vals), target=target, draws=draws)
         if stop.met_reading(recorded(stop.reading(evidence))):
             break
         j = next(k for k, (_, a) in enumerate(offered) if a is best)

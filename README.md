@@ -577,7 +577,9 @@ functionals of the units.
   error. `kg_star` picks the action with the most value per unit
   cost over a menu that includes several horizons per unit, under `Precedence`. `greedy_batch` fills parallel
   capacity, treating pending measurements as taken at their predictive mean (the kriging believer, with the noise
-  correlation in that mean). Stopping is a replayable `StopRule`, judged from recorded `Evidence`:
+  correlation in that mean); its stop reads the decision's draws as the caller passes them (`draws`: drawn once,
+  sized for the stop's margin), not a valuation's inner draws nor the believed belief's. Stopping is a replayable
+  `StopRule`, judged from recorded `Evidence`:
   `ValueOfInformation(margin)` (no action is worth its cost at the target's price, which the evidence carries from
   the target and the reading records, so no stop holds a price that could disagree with its target's),
   `AtLevel(level, margin, blocks)` (the evidence's target's risk on its draws, by batch means),

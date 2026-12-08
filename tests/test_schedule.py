@@ -149,7 +149,7 @@ def _statement(belief: StatedBelief, actions: Sequence[Action], *, functionals: 
 
 
 def _decomposed(models: Composition, *, outer: int = 20, inner: int = 50, replicates: int = 10) -> Decomposed:
-    return Decomposed(models=models, outer=outer, inner=inner, replicates=replicates)
+    return Decomposed(models=models, outer=outer, inner=inner, replicates=replicates, stop_draws=4 * inner)
 
 
 def _independent(sds: Sequence[float]) -> LinearGaussian:
@@ -213,7 +213,8 @@ def test_decomposed_picks_what_greedy_batch_picks(seed: int, capacity: int, targ
     b = _units(seed)
     takes = [np.arange(10) == 5 + u for u in range(5)]
     old = greedy_batch(b, np.eye(5), target, [DecideAction(label=f"u{u}", take=takes[u], cost=COSTS[u])
-                                               for u in range(5)], VOI, capacity=capacity,
+                                               for u in range(5)], VOI, draws=b.draw(np.eye(5), np.random.default_rng(seed + 20), draws=60),
+                       capacity=capacity,
                        rng=np.random.default_rng(seed + 10), outer=40, inner=60, replicates=10)
     st = _anchor_statement(seed, target)
     assert st.belief == b
