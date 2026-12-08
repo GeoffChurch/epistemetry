@@ -102,9 +102,10 @@ def test_an_uninformative_observation_is_worth_exactly_nothing_and_an_informativ
     assert abs(whole.value - entropy) < 0.05
 
 
-def test_believe_is_refused() -> None:
+def test_believe_is_refused_and_the_representation_is_exact() -> None:
     with pytest.raises(NotImplementedError):
         two_blocks().believe(frozenset({0}))
+    assert two_blocks().representation().exact
 
 
 def test_coherence_support_and_nearest() -> None:

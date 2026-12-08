@@ -140,7 +140,6 @@ class FiniteWorlds:
     def n(self) -> int:
         return sum(len(b.variables) for b in self.blocks)
 
-    @property
     def representation(self) -> Representation:
         return Representation(kind="worlds", exact=True, settings={})
 
